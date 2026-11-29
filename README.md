@@ -28,7 +28,7 @@ Use them at your own risk.
 
 | Extension | Module path | Status | Documentation |
 |-----------|-------------|--------|---------------|
-| _none yet_ | | | |
+| lazer: post-quantum anonymous identities | `github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer` | Experimental | [README](x/token/services/identity/lazer/README.md) |
 
 # Build and Test
 
