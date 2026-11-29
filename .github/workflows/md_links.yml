@@ -26,7 +26,7 @@ jobs:
       - name: Run lychee (offline)
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
-          args: --offline --include-fragments --no-progress 'docs/**/*.md' '*.md'
+          args: --offline --include-fragments --no-progress 'docs/**/*.md' '*.md' 'x/**/*.md'
           fail: true
 
   # Reports broken links on lines changed by the PR (filter_mode defaults to "added").

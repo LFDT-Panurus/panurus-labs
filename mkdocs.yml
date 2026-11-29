@@ -43,6 +43,8 @@ theme:
 
 markdown_extensions:
   - admonition
+  - pymdownx.arithmatex:
+      generic: true
   - pymdownx.details
   - pymdownx.superfences:
       custom_fences:
@@ -61,7 +63,15 @@ markdown_extensions:
   - toc:
       permalink: true
 
+extra_javascript:
+  - javascripts/mathjax.js
+  - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
+
 nav:
   - Home: README.md
+  - Extensions:
+      - Identity (Lazer, post-quantum): services/identity-lazer.md
+      - Lazer Anonymous Credentials: services/identity-lazer-anoncreds.md
+      - Lazer Local Patches: services/identity-lazer-patches.md
   - Development:
       - Overview: development/development.md

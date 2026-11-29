@@ -76,7 +76,7 @@ make docs         # mkdocs build --strict
 The `Check Markdown links` workflow checks the links. Run the offline check locally with:
 
 ```bash
-lychee --offline --include-fragments --no-progress 'docs/**/*.md' '*.md'
+lychee --offline --include-fragments --no-progress 'docs/**/*.md' '*.md' 'x/**/*.md'
 ```
 
 ## Commits and Pull Requests

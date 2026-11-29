@@ -28,6 +28,10 @@ shared:
     - check-success=lint
     - check-success=unit-tests
     - check-success=Analyze (actions)
+    - check-success=Analyze (go)
+    # .github/workflows/lazer-tests.yml
+    - check-success=lazer-unit-tests (amd64)
+    - check-success=lazer-unit-tests (arm64)
 
 merge_queue:
   mode: serial
