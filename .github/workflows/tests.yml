@@ -1,0 +1,86 @@
+name: Tests
+
+# Checks, lint and unit tests of the Go modules in GO_MODULES (Makefile).
+# A module outside GO_MODULES (for example, a cgo module) has its own workflow.
+# While GO_MODULES is empty, only modules-check and tidy-check do work.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  GOFLAGS: -mod=mod
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+
+  checks:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The repository root has no go.mod: every extension is its own module.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "tools/go.mod"
+          cache-dependency-path: "**/go.sum"
+
+      - name: Set up tools
+        run: make install-tools
+
+      - name: Run checks
+        run: make checks-fast
+
+  # Compile-heavy analysis (staticcheck, go vet, go fix, govulncheck, golangci-lint)
+  # runs in parallel with the unit tests, off their critical path.
+  lint:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "tools/go.mod"
+          cache-dependency-path: "**/go.sum"
+
+      - name: Set up tools
+        run: make install-tools
+
+      - name: Run heavy checks
+        run: make checks-heavy
+
+      - name: Run linter
+        run: make lint
+
+  # The Mergify queue (.mergify.yml) requires this check.
+  unit-tests:
+    needs: checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "tools/go.mod"
+          cache-dependency-path: "**/go.sum"
+
+      - name: Run unit tests
+        run: make unit-tests

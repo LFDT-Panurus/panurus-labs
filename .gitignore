@@ -1,0 +1,13 @@
+/.idea/
+.DS_Store
+*.iml
+/.bob/
+
+go.work
+go.work.sum
+/.antigravitycli/
+/site/
+/.venv/
+coverage.out
+/.codex/
+plan.md

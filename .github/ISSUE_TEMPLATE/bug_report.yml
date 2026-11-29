@@ -1,0 +1,98 @@
+name: Bug Report
+description: Create a report to help us improve.
+title: "[BUG]: <short-description>"
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Thanks for submitting a bug report! 😊
+
+        Before submitting, please:
+        1. **Search existing issues** to see if your issue has already been reported.
+        2. **Consult the Resources**:
+           - [Documentation Overview](https://github.com/LFDT-Panurus/panurus-labs/blob/main/docs/README.md)
+           - [Development Guidelines](https://github.com/LFDT-Panurus/panurus-labs/blob/main/docs/development/development.md)
+           - [Panurus Documentation](https://github.com/LFDT-Panurus/panurus/blob/main/docs/README.md)
+        3. **Join [Hyperledger Discord](https://discord.gg/hyperledger)** and ask in the `#panurus` channel if you're unsure.
+
+        ---
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 👾 Description
+      description: What happened and what did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 🛠️ Steps to reproduce
+      description: Steps to reproduce the behavior.
+      placeholder: |
+        1. Build the extension with `make ...`
+        2. Run `go test ...`
+        3. See error: `...`
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 📋 Logs and Screenshots
+      description: Attach any logs or screenshots relevant to the problem.
+      placeholder: |
+        ```bash
+        # Paste relevant logs here
+        ```
+    validations:
+      required: false
+
+  - type: input
+    id: extension
+    attributes:
+      label: 🧪 Extension
+      description: Which extension (module path under `x/`) is affected?
+      placeholder: e.g. x/token/services/identity/lazer
+    validations:
+      required: true
+
+  - type: input
+    id: sdk-version
+    attributes:
+      label: 📦 panurus-labs Commit
+      description: Which panurus-labs commit hash are you using?
+      placeholder: e.g. 5a3f2b1
+    validations:
+      required: true
+
+  - type: input
+    id: go-version
+    attributes:
+      label: 🐹 Go Version
+      description: Output of `go version`.
+      placeholder: e.g. go1.22.2 darwin/arm64
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 💻 Operating System
+      description: Which OS did the issue occur on?
+      options:
+        - Linux (Ubuntu/Debian)
+        - Linux (Other)
+        - macOS
+        - Windows (WSL2)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: ➕ Additional context
+      description: Add any other context about the problem here.
