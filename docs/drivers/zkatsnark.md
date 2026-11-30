@@ -173,7 +173,7 @@ multisig and policy owners are delegated to their typed deserializers, as in ZKA
 - the issuer matches the metadata issuer and its audit info, and is listed in `PP.Issuers()`. When
   that list is empty, issuance is open-policy and any issuer is accepted, as in the validator.
 
-For an upgrade issuance, the [upgrade checks](#auditing_1) run first.
+For an upgrade issuance, the [upgrade checks](#auditing-the-fabtoken-upgrade) run first.
 
 ### Transfer and redeem
 
@@ -475,7 +475,7 @@ Since the owners' consent is checked off-chain, anyone can then burn other parti
 re-mint their value to a recipient of their choice. This matches ZKAT-DLOG. Deployments that hold
 fabtokens should register their issuers.
 
-#### Auditing
+#### Auditing the fabtoken upgrade
 
 `AuditorService.checkUpgradeIssue` refuses an upgrade issue whose metadata does not describe it
 exactly. It runs before the [generic issue checks](#issue), which also apply:
@@ -602,7 +602,7 @@ The same four issue validators run (`validator.go` is unchanged). For a ZKAT-DLO
 from each input's ID and ledger bytes, so each ZKAT-DLOG output is redeemed at most once, and only if
 it exists on the ledger.
 
-#### Auditing
+#### Auditing the ZKAT-DLOG upgrade
 
 `checkUpgradeIssue` hands an upgrade issue of ZKAT-DLOG inputs to `checkDLogUpgradeIssue`
 (`auditor_dlog_upgrade.go`), which runs, like the fabtoken upgrade checks, before the
@@ -775,7 +775,7 @@ groth16/BN254 with `MaxBits = 8`, more for plonk and plonkfri).
 
 `setup.GeneratePublicParams(setup.GenerateOptions{...})` builds the parameters from
 `pp.DefaultPublicParams()` and the passed options, validates them, and runs `setup.SetupAll` to
-produce the circuit keys. Both [`tokengen`](https://github.com/LFDT-Panurus/panurus-labs/blob/main/x/integration/cmd/tokengen/README.md) and the NWO generator
+produce the circuit keys. Both [`tokengen`](../../x/integration/cmd/tokengen/README.md) and the NWO generator
 (`x/integration/nwo/token/generators/pp/zkatsnarkv1`) use it. `GeneratePublicParams` requires at
 least one idemix issuer public key, and rejects a `MaxBits` outside `1..64` and a precision greater
 than `MaxBits` (a zero precision means `MaxBits`). `setup.ParseProofSystem` and `setup.ParseCurve`
