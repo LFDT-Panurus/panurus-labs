@@ -1,0 +1,23 @@
+# Vulnerabilities that `make govulncheck` (ci/scripts/govulncheck.sh) is
+# allowed to report as reachable without failing the build.
+#
+# Add an entry ONLY when the OSV report has no fix available (Fixed in: N/A)
+# or a fix cannot be adopted yet, AND the reachable call path has been
+# reviewed and judged not exploitable in the extension's usage. Include the OSV ID,
+# the module it comes from, and why it's safe to ignore here. Re-review (and
+# ideally drop) each entry whenever the pulling-in dependency is upgraded.
+#
+# A second, rarer kind of entry is an "unmaintained package" advisory: one that
+# condemns an entire package no matter how it is used and ships no fixed version
+# (introduced at 0), so no upgrade ever clears it. Such a finding only applies
+# to code that chooses to import that package. Allow-list it here only after
+# confirming nothing in the repository imports it, and say so in the entry.
+
+# GO-2026-5932: golang.org/x/crypto/openpgp is unmaintained ("deprecated; do not
+# use", introduced at 0 with no fixed version, so no upgrade ever clears it).
+# Neither Panurus nor this repository imports openpgp code, and the golangci-lint
+# depguard rule forbids importing golang.org/x/crypto/openpgp and
+# github.com/ProtonMail/go-crypto/openpgp, so it cannot be introduced. Same
+# disposition as Panurus:
+# https://github.com/LFDT-Panurus/panurus/blob/main/docs/security/openpgp_unmaintained_advisory.md
+GO-2026-5932
