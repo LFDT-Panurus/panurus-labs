@@ -59,6 +59,11 @@ func newAuditorEnv(t *testing.T) *auditorEnv {
 
 // auditor returns a fresh AuditorService serving copies of auditTokens.
 func (e *auditorEnv) auditor(auditTokens map[string]*token.Token) *zkatsnark.AuditorService {
+	return e.auditorWithLimits(auditTokens, driver.ResourceLimits{})
+}
+
+// auditorWithLimits is auditor with the given TMS resource limits.
+func (e *auditorEnv) auditorWithLimits(auditTokens map[string]*token.Token, limits driver.ResourceLimits) *zkatsnark.AuditorService {
 	qe := &mock.QueryEngine{}
 	qe.ListAuditTokensStub = func(_ context.Context, ids ...*token.ID) ([]*token.Token, error) {
 		res := make([]*token.Token, len(ids))
@@ -73,7 +78,7 @@ func (e *auditorEnv) auditor(auditTokens map[string]*token.Token) *zkatsnark.Aud
 		return res, nil
 	}
 
-	return zkatsnark.NewAuditorService(logging.MustGetLogger(), &upgradePPM{pp: e.configuration.PP}, e.deserializer, qe, noop.NewTracerProvider(), common.AuditRetryConfig{NumRetries: 1})
+	return zkatsnark.NewAuditorService(logging.MustGetLogger(), &upgradePPM{pp: e.configuration.PP}, e.deserializer, qe, noop.NewTracerProvider(), common.AuditRetryConfig{NumRetries: 1}, limits)
 }
 
 // clone deep-copies a request, its metadata and its audit tokens, so that
@@ -264,11 +269,27 @@ func TestAuditorService_RealFixtures(t *testing.T) {
 // configuration is honored.
 func TestNewAuditorService_RetryConfig(t *testing.T) {
 	cfg := common.AuditRetryConfig{NumRetries: 7, RetryDelay: 42 * time.Millisecond}
-	s := zkatsnark.NewAuditorService(logging.MustGetLogger(), nil, nil, nil, noop.NewTracerProvider(), cfg)
+	s := zkatsnark.NewAuditorService(logging.MustGetLogger(), nil, nil, nil, noop.NewTracerProvider(), cfg, driver.ResourceLimits{})
 	require.Equal(t, 7, s.AuditTokensNumRetries)
 	require.Equal(t, 42*time.Millisecond, s.AuditTokensRetryDelay)
 
-	def := zkatsnark.NewAuditorService(logging.MustGetLogger(), nil, nil, nil, noop.NewTracerProvider(), common.DefaultAuditRetryConfig())
+	def := zkatsnark.NewAuditorService(logging.MustGetLogger(), nil, nil, nil, noop.NewTracerProvider(), common.DefaultAuditRetryConfig(), driver.ResourceLimits{})
 	require.Equal(t, common.DefaultAuditTokensNumRetries, def.AuditTokensNumRetries)
 	require.Equal(t, common.DefaultAuditTokensRetryDelay, def.AuditTokensRetryDelay)
+}
+
+// TestAuditorService_ResourceLimits checks that the auditor enforces the TMS
+// resource limits, not the driver defaults.
+func TestAuditorService_ResourceLimits(t *testing.T) {
+	e := newAuditorEnv(t)
+	env := e.env
+	tr, md, inputs := clone(t, env.TRWithRedeem, env.TRWithRedeemMetadata, env.TRWithRedeemInputs)
+	numOutputs := len(md.Actions[0].TransferMetadata.Outputs)
+	require.Greater(t, numOutputs, 1)
+	anchor := driver.TokenRequestAnchor(env.TRWithRedeemTxID)
+
+	require.NoError(t, e.auditorWithLimits(inputs, driver.ResourceLimits{MaxOutputs: numOutputs}).AuditorCheck(t.Context(), tr, md, anchor))
+	err := e.auditorWithLimits(inputs, driver.ResourceLimits{MaxOutputs: numOutputs - 1}).AuditorCheck(t.Context(), tr, md, anchor)
+	require.Error(t, err)
+	require.ErrorIs(t, err, snarktoken.ErrTooManyOutputs)
 }

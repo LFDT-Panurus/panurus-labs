@@ -33,7 +33,8 @@ type ProofResult struct {
 }
 
 // sortedByCommitment returns results sorted lexicographically by
-// Commitment bytes. This makes ComputeActionHash canonical regardless of
+// Commitment, then ValueCommitmentX, then ValueCommitmentY: a total order on
+// the hashed fields. This makes ComputeActionHash canonical regardless of
 // which order the Orchestrator's goroutines happen to complete in — two
 // runs proving the same logical action, in any goroutine completion order,
 // must produce the same hash.
@@ -41,7 +42,15 @@ func sortedByCommitment(results []ProofResult) []ProofResult {
 	sorted := make([]ProofResult, len(results))
 	copy(sorted, results)
 	sort.Slice(sorted, func(i, j int) bool {
-		return bytes.Compare(sorted[i].Commitment, sorted[j].Commitment) < 0
+		a, b := sorted[i], sorted[j]
+		if c := bytes.Compare(a.Commitment, b.Commitment); c != 0 {
+			return c < 0
+		}
+		if c := bytes.Compare(a.ValueCommitmentX, b.ValueCommitmentX); c != 0 {
+			return c < 0
+		}
+
+		return bytes.Compare(a.ValueCommitmentY, b.ValueCommitmentY) < 0
 	})
 
 	return sorted

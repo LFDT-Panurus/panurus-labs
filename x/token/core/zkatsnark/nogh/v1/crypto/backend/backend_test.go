@@ -6,9 +6,11 @@ SPDX-License-Identifier: Apache-2.0
 package backend_test
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark/constraint"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/consensys/gnark/frontend/cs/scs"
@@ -582,4 +584,74 @@ func TestPlonk_DeserializeVerifyingKey_CorruptBytes(t *testing.T) {
 
 	_, err = d.DeserializeVerifyingKey([]byte("garbage"))
 	require.Error(t, err)
+}
+
+// largerCircuit has more constraints than trivialCircuit, so its Plonk domain
+// is larger.
+type largerCircuit struct {
+	X frontend.Variable
+	Y frontend.Variable `gnark:",public"`
+}
+
+func (c *largerCircuit) Define(api frontend.API) error {
+	acc := c.X
+	for range 64 {
+		acc = api.Mul(acc, c.X)
+	}
+	api.AssertIsEqual(acc, c.Y)
+
+	return nil
+}
+
+// TestPlonk_SetupCircuitsOfDifferentSizes checks that one Plonk backend sets
+// up circuits of different sizes, in sequence and concurrently, and that the
+// keys of each prove and verify.
+func TestPlonk_SetupCircuitsOfDifferentSizes(t *testing.T) {
+	field := ecc.BN254.ScalarField()
+	small, err := frontend.Compile(field, scs.NewBuilder, &trivialCircuit{})
+	require.NoError(t, err)
+	large, err := frontend.Compile(field, scs.NewBuilder, &largerCircuit{})
+	require.NoError(t, err)
+	require.Greater(t, large.GetNbConstraints(), 2*small.GetNbConstraints())
+
+	b, err := backend.NewProofSystemBackend("plonk", ecc.BN254)
+	require.NoError(t, err)
+
+	smallPK, smallVK, err := b.Setup(small)
+	require.NoError(t, err)
+	largePK, largeVK, err := b.Setup(large)
+	require.NoError(t, err)
+
+	check := func(cs constraint.ConstraintSystem, pkBytes, vkBytes []byte, assignment frontend.Circuit) {
+		t.Helper()
+		pk, err := b.NewProvingKey(pkBytes)
+		require.NoError(t, err)
+		vk, err := b.NewVerifyingKey(vkBytes)
+		require.NoError(t, err)
+		w, err := frontend.NewWitness(assignment, field)
+		require.NoError(t, err)
+		proof, err := b.Prove(cs, pk, w)
+		require.NoError(t, err)
+		pub, err := w.Public()
+		require.NoError(t, err)
+		require.NoError(t, b.Verify(vk, proof, pub))
+	}
+	check(small, smallPK, smallVK, &trivialCircuit{X: 3, Y: 3})
+	check(large, largePK, largeVK, &largerCircuit{X: 1, Y: 1})
+
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	for i := range errs {
+		wg.Go(func() {
+			cs := small
+			if i%2 == 1 {
+				cs = large
+			}
+			_, _, errs[i] = b.Setup(cs)
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
 }

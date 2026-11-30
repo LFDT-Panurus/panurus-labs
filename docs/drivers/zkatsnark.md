@@ -126,7 +126,8 @@ the ZKAT-DLOG driver does:
   `token/sdk/dig` (backed by the `token.validation.limits` configuration key, see
   [Validation Resource Limits](https://github.com/LFDT-Panurus/panurus/blob/main/docs/drivers/validation-resource-limits.md)). `NewTokenService` resolves it per TMS
   and passes the limits to the validator, which stamps them onto every deserialized action. The same
-  limits bound the burn-and-re-issue split (`IssueService.maxOutputs`). Configured limits are
+  limits bound the burn-and-re-issue split (`IssueService.maxOutputs`) and the auditor's action
+  parsing (`AuditorService.Limits`). Configured limits are
   therefore enforced on the endorser side too, consistently with the standalone validator driver.
 - **Circuit breaker.** The wallet service is wrapped with
   `observability.NewWalletServiceDecoratorWithConfig`, configured from the TMS `circuitBreaker` key
@@ -164,8 +165,8 @@ multisig and policy owners are delegated to their typed deserializers, as in ZKA
   signers and issuer all match;
 - every output has metadata and an owner (an issue cannot redeem);
 - every output note opens the output's `CommitmentOut`, i.e. `MiMC(value, type, randomness)`;
-- every note has the action's cleartext `TokenType`. The validator authorizes the issuer for this
-  type, but on chain it only checks that the type commitments are homogeneous;
+- every note has the action's cleartext `TokenType`. For a plain issue the validator does not bind
+  this label to `TypeCommitment`: without an auditor, the label is not authoritative;
 - every note's `Issuer` is the action's issuer. The commitment does not bind it, but the token
   service reports it as the token's issuer;
 - every owner matches its `OutputAuditInfo`. The receivers are exactly the recipients behind the

@@ -724,6 +724,7 @@ func newAuditorService(configuration *SetupConfiguration, deserializer driver.De
 		qe,
 		noop.NewTracerProvider(),
 		common.DefaultAuditRetryConfig(),
+		resourceLimitsFor(configuration),
 	)
 }
 

@@ -17,14 +17,9 @@ unit-tests-zkatsnark-regression:
 	@cd $(ZKATSNARK_DIR); go test -race -timeout 0 -cover $$(go list ./... | grep 'regression')
 
 # ---- Integration tests (x/integration) ----
-# x/integration is its own module, kept out of GO_MODULES: its ginkgo suites need Docker and the
-# Fabric binaries, so `make unit-tests` must not run them. `make tidy` and `make tidy-check` cover it
-# once it exists. It mirrors Panurus integration/ (see docs/development/development.md).
-
-ZKATSNARK_INTEGRATION_MODULE := x/integration
-ifneq ($(wildcard $(ZKATSNARK_INTEGRATION_MODULE)/go.mod),)
-TIDY_GO_MODULES += $(ZKATSNARK_INTEGRATION_MODULE)
-endif
+# x/integration is its own module. It is in GO_MODULES, so the checks, lint and tidy cover it, but
+# unit-tests.mk filters it out: its ginkgo suites need Docker and the Fabric binaries. The targets
+# below run them. It mirrors Panurus integration/ (see docs/development/development.md).
 
 # pinned versions, same as Panurus
 FABRIC_VERSION ?= 3.1.4
@@ -44,7 +39,7 @@ GINKGO_TEST_OPTS ?=
 GINKGO_TEST_OPTS += --keep-going -cover
 TEST_FILTER ?=
 
-ZKATSNARK_ITEST_DIR := $(ZKATSNARK_INTEGRATION_MODULE)/token/fungible/zkatsnarkchaguar
+ZKATSNARK_ITEST_DIR := x/integration/token/fungible/zkatsnarkchaguar
 
 .PHONY: download-fabric
 # download the fabric binaries into $(FABRIC_BINARY_BASE)

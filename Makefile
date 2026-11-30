@@ -2,6 +2,7 @@ TOP = .
 
 # Go modules that the generic targets check, lint and test (checks.mk, unit-tests.mk, lint).
 # Add a module here when it builds and tests with plain `go build` and `go test`.
+# x/integration builds with plain `go build`; unit-tests.mk skips its Docker-based suites.
 # A module that needs a native build (for example, a cgo library) stays out of this list:
 # its own <extension>.mk adds the targets for it (see docs/development/development.md).
 GO_MODULES := x/token/core/zkatsnark x/integration

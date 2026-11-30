@@ -8,6 +8,7 @@ package validator
 import (
 	"bytes"
 	"math/big"
+	"runtime"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/backend/witness"
@@ -124,31 +125,22 @@ func (v *Validator) verifyMigrationProofs(decoded []decodedMigration, tokenType 
 		return err
 	}
 	tokenTypePed := snarktoken.TokenTypePed(tokenType)
-	ch := make(chan proofOutcome, len(decoded))
+	jobs := make([]func() error, len(decoded))
 	for i := range decoded {
-		go func() {
+		jobs[i] = func() error {
 			pw, err := publicWitnessForMigration(decoded[i], tokenTypePed, v.pp.Curve)
 			if err != nil {
-				ch <- proofOutcome{err}
-
-				return
+				return err
 			}
 			if err := v.prepared.Backend().Verify(v.prepared.VKMigration(), decoded[i].proof, pw); err != nil {
-				ch <- proofOutcome{errors.Wrapf(ErrInvalidProof, "migration input %d: %s", i, err)}
-
-				return
+				return errors.Wrapf(ErrInvalidProof, "migration input %d: %s", i, err)
 			}
-			ch <- proofOutcome{}
-		}()
-	}
-	var firstErr error
-	for range decoded {
-		if o := <-ch; o.err != nil && firstErr == nil {
-			firstErr = o.err
+
+			return nil
 		}
 	}
 
-	return firstErr
+	return runUntilFirstError(runtime.GOMAXPROCS(0), jobs)
 }
 
 // verifyDLogUpgradeCrypto runs the cryptographic checks specific to an upgrade

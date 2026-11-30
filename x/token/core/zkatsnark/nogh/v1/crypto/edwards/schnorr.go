@@ -111,7 +111,9 @@ func (c *Curve[F, PF, P]) SerializeSignature(sig Signature[F, P]) ([]byte, error
 }
 
 // DeserializeSignature reconstructs a Signature from bytes produced by
-// SerializeSignature. Every component must be a canonical field element.
+// SerializeSignature. Every component must be a canonical field element,
+// S must be smaller than the subgroup order, and R must be a point of the
+// prime-order subgroup. This makes the encoding of a valid signature unique.
 func (c *Curve[F, PF, P]) DeserializeSignature(raw []byte) (Signature[F, P], error) {
 	n := c.size
 	if len(raw) != c.SignatureSize() {
@@ -128,5 +130,16 @@ func (c *Curve[F, PF, P]) DeserializeSignature(raw []byte) (Signature[F, P], err
 		return Signature[F, P]{}, errors.Wrapf(err, "%s: invalid S", c.g.Name)
 	}
 
-	return Signature[F, P]{R: c.g.NewPoint(rx, ry), S: s}, nil
+	if PF(&s).BigInt(new(big.Int)).Cmp(c.g.Order) >= 0 {
+		return Signature[F, P]{}, errors.Errorf("%s: S must be smaller than the subgroup order", c.g.Name)
+	}
+	r := c.g.NewPoint(rx, ry)
+	if !c.g.OnCurve(r) {
+		return Signature[F, P]{}, errors.Errorf("%s: R is not on the curve", c.g.Name)
+	}
+	if !c.Equal(c.g.ScalarMul(r, c.g.Order), c.Identity()) {
+		return Signature[F, P]{}, errors.Errorf("%s: R is not in the prime-order subgroup", c.g.Name)
+	}
+
+	return Signature[F, P]{R: r, S: s}, nil
 }

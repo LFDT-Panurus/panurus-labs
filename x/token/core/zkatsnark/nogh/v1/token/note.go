@@ -7,7 +7,6 @@ package token
 
 import (
 	"crypto/rand"
-	"encoding/binary"
 	"io"
 
 	"github.com/consensys/gnark-crypto/ecc"
@@ -166,87 +165,16 @@ func (n *Note) Serialize() ([]byte, error) {
 }
 
 // Deserialize reconstructs a Note from bytes produced by Serialize.
-// It first attempts protobuf decoding; if that fails, it falls back to the
-// legacy binary format for backward compatibility.
 func Deserialize(raw []byte) (*Note, error) {
-	// Try protobuf first.
 	pb := &snarknote.Note{}
-	if err := proto.Unmarshal(raw, pb); err == nil {
-		return &Note{
-			Value:      pb.Value,
-			TokenType:  pb.TokenType,
-			Randomness: pb.Randomness,
-			Issuer:     pb.Issuer,
-		}, nil
+	if err := proto.Unmarshal(raw, pb); err != nil {
+		return nil, errors.Wrapf(err, "note: invalid protobuf encoding")
 	}
 
-	// Fall back to legacy binary format.
-	return deserializeLegacy(raw)
-}
-
-// deserializeLegacy reconstructs a Note from the legacy binary format.
-func deserializeLegacy(raw []byte) (*Note, error) {
-	if len(raw) < 16 {
-		return nil, errors.Errorf("note: serialized note too short: %d bytes", len(raw))
-	}
-
-	value := binary.BigEndian.Uint64(raw[0:8])
-	typeLen := binary.BigEndian.Uint64(raw[8:16])
-
-	if typeLen > uint64(len(raw))-16 {
-		return nil, errors.Errorf("note: length mismatch, expected at least %d got %d", 16+typeLen, len(raw))
-	}
-
-	tokenType := string(raw[16 : 16+typeLen])
-	rem := raw[16+typeLen:]
-
-	var randomness []byte
-	var issuer []byte
-
-	isLengthPrefixed := false
-	if len(rem) >= 8 {
-		rLen := binary.BigEndian.Uint64(rem[0:8])
-		if rLen > 0 && rLen <= 1024 && uint64(len(rem)) >= 8+rLen {
-			remAfterRand := rem[8+rLen:]
-			if len(remAfterRand) == 0 {
-				isLengthPrefixed = true
-			} else if len(remAfterRand) >= 8 {
-				issLen := binary.BigEndian.Uint64(remAfterRand[0:8])
-				if uint64(len(remAfterRand))-8 == issLen {
-					isLengthPrefixed = true
-				}
-			}
-		}
-	}
-
-	if isLengthPrefixed {
-		rLen := binary.BigEndian.Uint64(rem[0:8])
-		randomness = make([]byte, rLen)
-		copy(randomness, rem[8:8+rLen])
-		remAfterRand := rem[8+rLen:]
-		if len(remAfterRand) >= 8 {
-			issLen := binary.BigEndian.Uint64(remAfterRand[0:8])
-			issuer = make([]byte, issLen)
-			copy(issuer, remAfterRand[8:8+issLen])
-		}
-	} else {
-		if len(rem) < 32 {
-			return nil, errors.Errorf("note: length mismatch, expected at least 32 randomness bytes, got %d", len(rem))
-		}
-		randomness = make([]byte, 32)
-		copy(randomness, rem[:32])
-		remAfterRand := rem[32:]
-		if len(remAfterRand) >= 8 {
-			issLen := binary.BigEndian.Uint64(remAfterRand[0:8])
-			if uint64(len(remAfterRand))-8 != issLen {
-				return nil, errors.Errorf("note: length mismatch, expected %d issuer bytes got %d", 8+issLen, len(remAfterRand))
-			}
-			issuer = make([]byte, issLen)
-			copy(issuer, remAfterRand[8:8+issLen])
-		} else if len(remAfterRand) != 0 {
-			return nil, errors.Errorf("note: invalid trailing bytes: %d", len(remAfterRand))
-		}
-	}
-
-	return &Note{Value: value, TokenType: tokenType, Randomness: randomness, Issuer: issuer}, nil
+	return &Note{
+		Value:      pb.Value,
+		TokenType:  pb.TokenType,
+		Randomness: pb.Randomness,
+		Issuer:     pb.Issuer,
+	}, nil
 }

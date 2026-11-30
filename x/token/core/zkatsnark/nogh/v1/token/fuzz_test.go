@@ -19,8 +19,7 @@ import (
 
 const maxFuzzBytes = 256 << 10
 
-// FuzzNoteDeserializeNoPanic fuzzes Note deserialization (which supports both
-// protobuf and legacy binary formats) with arbitrary bytes.
+// FuzzNoteDeserializeNoPanic fuzzes Note deserialization with arbitrary bytes.
 func FuzzNoteDeserializeNoPanic(f *testing.F) {
 	note, err := snarktoken.NewRandomNote(100, "USD", ecc.BN254)
 	require.NoError(f, err)

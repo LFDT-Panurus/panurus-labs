@@ -224,10 +224,9 @@ func openNote(p *pp.PublicParams, rawNote []byte, cm []byte, index int) (*snarkt
 
 // validateIssueOutputs checks every issue output against its metadata.
 //
-// The note type is checked against the cleartext IssueAction.TokenType, which
-// the validator uses for issuer authorization: on chain, only the homogeneity
-// of the type commitments is checked, so the auditor is the only party that
-// can check the minted notes carry that type. The note issuer is not bound by
+// The note type is checked against the cleartext IssueAction.TokenType. For a
+// plain issuance the validator does not bind that label to TypeCommitment, so
+// the auditor is the only party that can check the minted notes carry that type. The note issuer is not bound by
 // the commitment, but it is what the token service reports as the token's
 // issuer, so it must be the action's issuer.
 func validateIssueOutputs(ctx context.Context, infoMatcher InfoMatcher, p *pp.PublicParams, action *snarktoken.IssueAction, outputsMetadata []*driver.IssueOutputMetadata) error {

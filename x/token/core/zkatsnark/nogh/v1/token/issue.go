@@ -109,7 +109,7 @@ func (o *OutputDescription) GetOwner() []byte {
 // validator infrastructure can be used.
 type IssueAction struct {
 	Issuer           []byte
-	TokenType        string // kept in cleartext for issuer authorization policy checks
+	TokenType        string // cleartext label; bound to TypeCommitment on chain only for an upgrade issuance
 	TypeCommitment   []byte // 32 bytes: MiMC(TokenType, TypeRandomness), shared across all outputs
 	Outputs          []OutputDescription
 	BindingSignature []byte // 96 bytes: R.X || R.Y || S

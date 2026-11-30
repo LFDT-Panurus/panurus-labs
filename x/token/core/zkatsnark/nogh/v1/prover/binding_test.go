@@ -89,6 +89,21 @@ func TestActionHashOrderIndependence(t *testing.T) {
 		"the hash canonical regardless of goroutine completion order")
 }
 
+// TestActionHashOrderIndependenceEqualCommitments checks that entries with
+// the same Commitment but different value commitments hash the same in any
+// order.
+func TestActionHashOrderIndependenceEqualCommitments(t *testing.T) {
+	pr1 := mustProofResult(t, 50)
+	pr2 := mustProofResult(t, 50)
+	pr2.Commitment = pr1.Commitment
+	require.NotEqual(t, pr1.ValueCommitmentX, pr2.ValueCommitmentX)
+	tc := mustTypeCommitment(t, "USD")
+
+	h1 := prover.ComputeActionHash("transfer", tc, []prover.ProofResult{pr1, pr2}, []prover.ProofResult{pr1, pr2})
+	h2 := prover.ComputeActionHash("transfer", tc, []prover.ProofResult{pr2, pr1}, []prover.ProofResult{pr2, pr1})
+	require.Equal(t, h1, h2)
+}
+
 func TestActionHashSensitivity(t *testing.T) {
 	in := []prover.ProofResult{mustProofResult(t, 100)}
 	out := []prover.ProofResult{mustProofResult(t, 100)}

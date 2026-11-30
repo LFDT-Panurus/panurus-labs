@@ -88,6 +88,30 @@ func testCurve[F any, PF edwards.Field[F], P any](t *testing.T, c *edwards.Curve
 		}
 		_, err = c.DeserializeSignature(bad)
 		require.Error(t, err)
+
+		n := c.ElementSize()
+		// S+order verifies like S: it must be rejected (malleability).
+		var sPlus F
+		PF(&sPlus).SetBigInt(new(big.Int).Add(PF(&sig.S).BigInt(new(big.Int)), c.Order()))
+		require.NoError(t, c.Verify(c.DerivePublicKey(sk, c.G), []byte("msg"), edwards.Signature[F, P]{R: sig.R, S: sPlus}, c.G))
+		malleated := append(append([]byte(nil), raw[:2*n]...), PF(&sPlus).Marshal()...)
+		_, err = c.DeserializeSignature(malleated)
+		require.ErrorContains(t, err, "S must be smaller than the subgroup order")
+
+		// R = (0, 2) is not on the curve.
+		var zero, one, two F
+		PF(&one).SetOne()
+		PF(&two).Add(&one, &one)
+		offCurve := append(append(append([]byte(nil), PF(&zero).Marshal()...), PF(&two).Marshal()...), raw[2*n:]...)
+		_, err = c.DeserializeSignature(offCurve)
+		require.ErrorContains(t, err, "R is not on the curve")
+
+		// R = (0, -1) has order 2.
+		var minusOne F
+		PF(&minusOne).Neg(&one)
+		smallOrder := append(append(append([]byte(nil), PF(&zero).Marshal()...), PF(&minusOne).Marshal()...), raw[2*n:]...)
+		_, err = c.DeserializeSignature(smallOrder)
+		require.ErrorContains(t, err, "R is not in the prime-order subgroup")
 	})
 	t.Run("schnorr nonces are unique", func(t *testing.T) {
 		sk, err := c.RandomScalar()

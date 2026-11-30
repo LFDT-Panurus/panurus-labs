@@ -6,6 +6,9 @@ SPDX-License-Identifier: Apache-2.0
 package validator
 
 import (
+	"runtime"
+	"sync/atomic"
+
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/backend/witness"
 	"github.com/consensys/gnark/frontend"
@@ -58,10 +61,6 @@ func publicWitnessForOutput(d decodedOutput, curve ecc.ID) (witness.Witness, err
 	return w, nil
 }
 
-type proofOutcome struct {
-	err error
-}
-
 // verifyAllProofs verifies all spend and output proofs in parallel using
 // the already-prepared backend and verifying keys. The backend handles
 // both Groth16 and Plonk transparently — the validator never touches
@@ -75,52 +74,66 @@ func verifyAllProofs(
 	outputs []snarktoken.OutputDescription,
 	decodedOutputs []decodedOutput,
 ) error {
-	total := len(inputs) + len(outputs)
-	if total == 0 {
-		return nil
-	}
 	curve := v.PP().Curve
-	ch := make(chan proofOutcome, total)
-
+	jobs := make([]func() error, 0, len(inputs)+len(outputs))
 	for i := range inputs {
-		go func() {
+		jobs = append(jobs, func() error {
 			pw, err := publicWitnessForSpend(decodedInputs[i], curve)
 			if err != nil {
-				ch <- proofOutcome{err}
-
-				return
+				return err
 			}
-
 			if err := v.Backend().Verify(v.VKSpend(), inputs[i].SpendProof, pw); err != nil {
-				ch <- proofOutcome{errors.Wrapf(ErrInvalidProof, "input %d: %s", i, err)}
-
-				return
+				return errors.Wrapf(ErrInvalidProof, "input %d: %s", i, err)
 			}
 
-			ch <- proofOutcome{}
-		}()
+			return nil
+		})
 	}
-
 	for j := range outputs {
-		go func() {
+		jobs = append(jobs, func() error {
 			pw, err := publicWitnessForOutput(decodedOutputs[j], curve)
 			if err != nil {
-				ch <- proofOutcome{err}
-
-				return
+				return err
 			}
 			if err := v.Backend().Verify(v.VKOutput(), outputs[j].OutputProof, pw); err != nil {
-				ch <- proofOutcome{errors.Wrapf(ErrInvalidProof, "output %d: %s", j, err)}
+				return errors.Wrapf(ErrInvalidProof, "output %d: %s", j, err)
+			}
+
+			return nil
+		})
+	}
+
+	return runUntilFirstError(runtime.GOMAXPROCS(0), jobs)
+}
+
+// runUntilFirstError runs jobs on at most limit goroutines and returns the
+// first error. After a job fails, the jobs that have not started are skipped,
+// so a rejected action does not keep the validator busy.
+func runUntilFirstError(limit int, jobs []func() error) error {
+	limit = max(limit, 1)
+	var failed atomic.Bool
+	sem := make(chan struct{}, limit)
+	ch := make(chan error, len(jobs))
+	for _, job := range jobs {
+		go func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if failed.Load() {
+				ch <- nil
 
 				return
 			}
-			ch <- proofOutcome{}
+			err := job()
+			if err != nil {
+				failed.Store(true)
+			}
+			ch <- err
 		}()
 	}
 
-	for range total {
-		if o := <-ch; o.err != nil {
-			return o.err
+	for range jobs {
+		if err := <-ch; err != nil {
+			return err
 		}
 	}
 

@@ -8,7 +8,9 @@ package validator
 import (
 	"math/big"
 	"reflect"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/stretchr/testify/require"
@@ -57,4 +59,40 @@ func TestPublicWitnessForSpend_BindsAllPublicInputs(t *testing.T) {
 			require.Equal(t, 4, reflect.ValueOf(w.Vector()).Len())
 		})
 	}
+}
+
+// TestRunUntilFirstError checks that runUntilFirstError returns the first
+// error and skips the jobs that have not started after a failure.
+func TestRunUntilFirstError(t *testing.T) {
+	t.Run("all succeed", func(t *testing.T) {
+		var ran atomic.Int32
+		jobs := make([]func() error, 8)
+		for i := range jobs {
+			jobs[i] = func() error {
+				ran.Add(1)
+
+				return nil
+			}
+		}
+		require.NoError(t, runUntilFirstError(2, jobs))
+		require.Equal(t, int32(8), ran.Load())
+	})
+	t.Run("stops after the first failure", func(t *testing.T) {
+		var ran atomic.Int32
+		jobs := make([]func() error, 8)
+		for i := range jobs {
+			jobs[i] = func() error {
+				ran.Add(1)
+
+				return ErrInvalidProof
+			}
+		}
+		require.ErrorIs(t, runUntilFirstError(1, jobs), ErrInvalidProof)
+		// give the skipped jobs time to run, if they were not skipped
+		time.Sleep(10 * time.Millisecond)
+		require.Equal(t, int32(1), ran.Load())
+	})
+	t.Run("no jobs", func(t *testing.T) {
+		require.NoError(t, runUntilFirstError(0, nil))
+	})
 }

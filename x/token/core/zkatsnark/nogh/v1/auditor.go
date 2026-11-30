@@ -32,7 +32,9 @@ type AuditorService struct {
 	PublicParametersManager common.PublicParametersManager[*pp.PublicParams]
 	Deserializer            driver.Deserializer
 	QueryEngine             driver.QueryEngine
-	tracer                  trace.Tracer
+	// Limits are the TMS resource limits, the same that the validator enforces.
+	Limits driver.ResourceLimits
+	tracer trace.Tracer
 
 	// AuditTokensNumRetries and AuditTokensRetryDelay control how AuditorCheck's
 	// token lookup tolerates the pending-transaction read-timing race (issue #2105).
@@ -47,6 +49,7 @@ type AuditorService struct {
 // retryConfig sets the audit-token retry/backoff behavior of AuditorCheck; pass
 // common.DefaultAuditRetryConfig() for the built-in defaults or
 // common.LoadAuditRetryConfig(tmsConfig) to honor the per-TMS configuration file.
+// limits must be the TMS resource limits given to the validator.
 func NewAuditorService(
 	logger logging.Logger,
 	publicParametersManager common.PublicParametersManager[*pp.PublicParams],
@@ -54,12 +57,14 @@ func NewAuditorService(
 	queryEngine driver.QueryEngine,
 	tracerProvider trace.TracerProvider,
 	retryConfig common.AuditRetryConfig,
+	limits driver.ResourceLimits,
 ) *AuditorService {
 	return &AuditorService{
 		Logger:                  logger,
 		PublicParametersManager: publicParametersManager,
 		Deserializer:            deserializer,
 		QueryEngine:             queryEngine,
+		Limits:                  limits,
 		tracer:                  tracerProvider.Tracer("auditor_service", tracing.WithMetricsOpts(tracing.MetricsOpts{})),
 		AuditTokensNumRetries:   retryConfig.NumRetries,
 		AuditTokensRetryDelay:   retryConfig.RetryDelay,
@@ -86,8 +91,7 @@ func (s *AuditorService) AuditorCheck(ctx context.Context, tokenRequest *driver.
 	}
 
 	p := s.PublicParametersManager.PublicParams()
-	// TODO(P3): pass the TMS-configured resource limits instead of the defaults.
-	auditor := audit.NewAuditor(s.Logger, s.tracer, s.Deserializer, p, driver.ResourceLimits{}, s.upgradeIssueValidator(p))
+	auditor := audit.NewAuditor(s.Logger, s.tracer, s.Deserializer, p, s.Limits, s.upgradeIssueValidator(p))
 	s.Logger.DebugfContext(ctx, "Start auditor check")
 	if err := auditor.Check(ctx, tokenRequest, tokenRequestMetadata, anchor, auditTokens); err != nil {
 		return errors.WithMessagef(err, "failed to perform auditor check")

@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package token_test
 
 import (
+	"encoding/binary"
 	"math/big"
 	"testing"
 
@@ -191,4 +192,17 @@ func TestFieldElementFromBytes_WideAndCanonical(t *testing.T) {
 
 	_, err = snarktoken.FieldElementFromBytes(wide, ecc.BW6_761)
 	require.Error(t, err)
+}
+
+// TestDeserialize_RejectsLegacyBinaryFormat checks that Deserialize accepts
+// only the protobuf encoding: the legacy binary layout
+// value || len(type) || type || randomness is rejected.
+func TestDeserialize_RejectsLegacyBinaryFormat(t *testing.T) {
+	legacy := binary.BigEndian.AppendUint64(nil, 250)
+	legacy = binary.BigEndian.AppendUint64(legacy, 3)
+	legacy = append(legacy, "EUR"...)
+	legacy = append(legacy, make([]byte, 32)...)
+
+	_, err := snarktoken.Deserialize(legacy)
+	require.ErrorContains(t, err, "note: invalid protobuf encoding")
 }

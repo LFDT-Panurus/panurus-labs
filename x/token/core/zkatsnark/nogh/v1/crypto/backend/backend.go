@@ -23,7 +23,6 @@ import (
 	"io"
 
 	"github.com/consensys/gnark-crypto/ecc"
-	"github.com/consensys/gnark-crypto/kzg"
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/backend/plonk"
 	"github.com/consensys/gnark/backend/witness"
@@ -245,29 +244,16 @@ func (b *groth16Backend) verifyingKey(vk *VerifyingKey) (groth16.VerifyingKey, e
 
 type plonkBackend struct {
 	curve ecc.ID
-	// srs and srsLagrange are the universal KZG structured reference string,
-	// sized once at construction. Not passed per-call since it's universal
-	// across circuits.
-	srs         kzg.SRS
-	srsLagrange kzg.SRS
 }
 
 // Setup implements ProofSystemBackend.Setup for Plonk.
-// Uses the pre-constructed KZG SRS stored in the backend.
+// It sizes a KZG SRS for cs with unsafekzg (test-only: the toxic value is
+// known), so every circuit gets an SRS of its own size. unsafekzg caches the
+// SRS per curve and size, safely for concurrent use.
 func (b *plonkBackend) Setup(cs constraint.ConstraintSystem) ([]byte, []byte, error) {
-	// If no SRS was provided at construction, generate one from the
-	// constraint system (test-only path using unsafekzg).
-	srs, srsLag := b.srs, b.srsLagrange
-	if srs == nil || srsLag == nil {
-		var err error
-		srs, srsLag, err = unsafekzg.NewSRS(cs)
-		if err != nil {
-			return nil, nil, errors.Wrapf(err, "plonk backend: SRS generation failed")
-		}
-		// Cache for subsequent Setup calls on different circuits.
-		// This is safe for test usage where all circuits share the same SRS.
-		b.srs = srs
-		b.srsLagrange = srsLag
+	srs, srsLag, err := unsafekzg.NewSRS(cs)
+	if err != nil {
+		return nil, nil, errors.Wrapf(err, "plonk backend: SRS generation failed")
 	}
 
 	pk, vk, err := plonk.Setup(cs, srs, srsLag)
