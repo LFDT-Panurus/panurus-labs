@@ -100,6 +100,16 @@ linters:
         # so that third-party packages named "driver" do not match.
         - ^github.com/LFDT-Panurus/panurus/.*driver\.[A-Z]
         - ^github.com/LFDT-Panurus/panurus-labs/.*driver\.[A-Z]
+        # gnark interfaces that the zkatsnark driver returns from its prover and backend wrappers.
+        - ^github.com/consensys/gnark/frontend\.Variable$
+        - ^github.com/consensys/gnark/backend/groth16\.(Proof|ProvingKey|VerifyingKey)$
+        - ^github.com/consensys/gnark/backend/witness\.Witness$
+        - ^github.com/consensys/gnark/constraint\.ConstraintSystem$
+        - ^github.com/consensys/gnark/backend/plonk\.(ProvingKey|VerifyingKey)$
+        # x/integration: FSC view and NWO platform factories, and the Panurus quantity.
+        - ^github.com/hyperledger-labs/fabric-smart-client/platform/view/view\.View$
+        - ^github.com/hyperledger-labs/fabric-smart-client/integration/nwo/api\.Platform$
+        - ^github.com/LFDT-Panurus/panurus/token/token\.Quantity$
     lll:
       # Max line length, lines longer will be reported.
       line-length: 240
@@ -179,6 +189,9 @@ linters:
   exclusions:
     # Mode of the generated files analysis.
     generated: lax
+    # Test-run output of the integration suites (generated node mains).
+    paths:
+      - x/integration/.*/out/
     # Log a warning if an exclusion rule is unused.
     warn-unused: true
     # Predefined exclusion rules.

@@ -1,0 +1,77 @@
+name: Integration Tests
+
+# Integration tests of the experimental zkatsnark driver (x/integration). Each matrix entry runs one
+# ginkgo label (T1, T2, ...) of the suite in x/integration/token/fungible/zkatsnarkchaguar against a
+# fabric-x (chaguar) network started in Docker. The tests run FSC nodes in-process.
+# T14 stays out of the matrix until the boolpolicy audit-info deserializer fix (Panurus #2591) is available.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  itest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # FSC's chaincode packager only detects the module root of a checkout that lives under a
+    # GOPATH-style "github.com/<org>/<repo>" path (see the same note in Panurus tests.yml).
+    defaults:
+      run:
+        working-directory: go/src/github.com/LFDT-Panurus/panurus-labs
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: [
+          zkatsnark-t1,
+          zkatsnark-t2,
+          zkatsnark-t2.1,
+          zkatsnark-t3,
+          zkatsnark-t4,
+          zkatsnark-t5,
+          zkatsnark-t6,
+          zkatsnark-t7,
+          zkatsnark-t8,
+          zkatsnark-t9,
+          zkatsnark-t11,
+          zkatsnark-t12,
+          zkatsnark-t13,
+          zkatsnark-t17,
+          zkatsnark-t18,
+        ]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: go/src/github.com/LFDT-Panurus/panurus-labs
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "go/src/github.com/LFDT-Panurus/panurus-labs/x/integration/go.mod"
+          cache-dependency-path: "**/go.sum"
+
+      - name: Install ginkgo
+        run: go install github.com/onsi/ginkgo/v2/ginkgo@v2.32.0
+
+      - name: Download fabric binaries
+        run: make download-fabric
+
+      - name: Install fabric-x tools
+        run: make fxconfig configtxgen
+
+      - name: Pull docker images
+        run: make integration-docker-images
+
+      - name: Run ${{ matrix.tests }}
+        run: make integration-tests-chaguar-${{ matrix.tests }}

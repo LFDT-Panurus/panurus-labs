@@ -29,6 +29,7 @@ Use them at your own risk.
 | Extension | Module path | Status | Documentation |
 |-----------|-------------|--------|---------------|
 | lazer: post-quantum anonymous identities | `github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer` | Experimental | [README](x/token/services/identity/lazer/README.md) |
+| zkatsnark: zero-knowledge SNARK token driver (gnark) | `github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark` | Experimental | [README](x/token/core/zkatsnark/README.md), [docs](docs/drivers/zkatsnark.md) |
 
 # Build and Test
 

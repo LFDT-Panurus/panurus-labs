@@ -73,5 +73,6 @@ nav:
       - Identity (Lazer, post-quantum): services/identity-lazer.md
       - Lazer Anonymous Credentials: services/identity-lazer-anoncreds.md
       - Lazer Local Patches: services/identity-lazer-patches.md
+      - ZKAT-SNARK Driver: drivers/zkatsnark.md
   - Development:
       - Overview: development/development.md
