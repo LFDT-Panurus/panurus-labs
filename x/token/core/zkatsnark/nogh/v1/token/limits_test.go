@@ -11,6 +11,7 @@ import (
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/driver"
+	token2 "github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/stretchr/testify/require"
 )
 
@@ -79,6 +80,8 @@ func TestActionLimits(t *testing.T) {
 			ta := &token.TransferAction{
 				TypeCommitment:   validTC,
 				BindingSignature: make([]byte, 96),
+				InputIDs:         make([]*token2.ID, len(tc.in)),
+				InputTokens:      make([][]byte, len(tc.in)),
 				Inputs:           tc.in,
 				Outputs:          tc.outs,
 				Metadata:         tc.md,

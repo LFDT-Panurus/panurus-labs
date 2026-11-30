@@ -471,10 +471,10 @@ local path behind `IssueService.VerifyIssue`, also runs them.
 Any signature beyond the issuer's is rejected as unconsumed. The translator then checks and deletes
 the key of every input, so each fabtoken is redeemed at most once, whichever path redeems it.
 
-**Open issuer policy.** If `PP.Issuers()` is empty, `IssueSignatureValidate` accepts any issuer.
-Since the owners' consent is checked off-chain, anyone can then burn other parties' fabtokens and
-re-mint their value to a recipient of their choice. This matches ZKAT-DLOG. Deployments that hold
-fabtokens should register their issuers.
+**Open issuer policy.** If `PP.Issuers()` is empty, any identity is an issuer. Since the owners'
+consent is checked off-chain, an upgrade issuance would then let anyone burn other parties' tokens.
+The validator and the auditor reject an issue action with inputs under the open policy
+(`issue.ErrOpenPolicyIssueWithInputs`), as ZKAT-DLOG does. Upgrades require registered issuers.
 
 #### Auditing the fabtoken upgrade
 

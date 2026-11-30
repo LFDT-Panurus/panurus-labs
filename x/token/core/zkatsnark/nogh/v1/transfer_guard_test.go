@@ -16,6 +16,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
+	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/driver/mock"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/LFDT-Panurus/panurus/token/token"
@@ -36,6 +37,11 @@ func TestTransferService_NilInputs(t *testing.T) {
 		{
 			name:    "empty ids and outputs",
 			wantErr: "failed to prepare transfer action: nil token id and output",
+		},
+		{
+			name:    "no token ids",
+			outputs: []*token.Token{validOut},
+			wantErr: "failed to prepare transfer action: no token ids",
 		},
 		{
 			name:    "nil token id",
@@ -128,4 +134,41 @@ func TestTransferService_InvalidOutputQuantity(t *testing.T) {
 		_, _, err := s16.Transfer(t.Context(), "anchor", nil, []*token.ID{validID}, outputs, nil)
 		require.EqualError(t, err, "quantity [0x10000] for 0th output outside valid range [1, 65535]")
 	})
+}
+
+// TestTransferService_VerifyTransferMissingMetadata checks that VerifyTransfer
+// accepts empty metadata for a redeem output only: a recipient output without
+// its opening would be unspendable by the recipient.
+func TestTransferService_VerifyTransferMissingMetadata(t *testing.T) {
+	p, _, v := setupOrchestrator(t)
+	s := zkatsnark.NewTransferService(
+		logging.MustGetLogger(),
+		&upgradePPM{pp: p},
+		nil, nil, nil, nil, nil, nil, v,
+	)
+	action := func(recipient []byte) *snarktoken.TransferAction {
+		tc := make([]byte, 32)
+
+		return &snarktoken.TransferAction{
+			TypeCommitment: tc,
+			Outputs: []snarktoken.OutputDescription{{
+				CommitmentOut:   make([]byte, 32),
+				ValueCommitOutX: make([]byte, 32),
+				ValueCommitOutY: make([]byte, 32),
+				TypeCommitment:  tc,
+				OutputProof:     make([]byte, 292),
+				Recipient:       recipient,
+			}},
+			BindingSignature: make([]byte, 96),
+		}
+	}
+
+	for _, md := range []*driver.TransferOutputMetadata{nil, {}} {
+		err := s.VerifyTransfer(t.Context(), action([]byte("alice")), []*driver.TransferOutputMetadata{md})
+		require.EqualError(t, err, "missing output metadata for output index [0]")
+
+		// a redeem output passes the metadata check and reaches the proof check
+		err = s.VerifyTransfer(t.Context(), action(nil), []*driver.TransferOutputMetadata{md})
+		require.ErrorContains(t, err, "failed to verify transfer proof")
+	}
 }

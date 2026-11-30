@@ -19,6 +19,7 @@ import (
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
+	"github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/issue"
 	drivermock "github.com/LFDT-Panurus/panurus/token/driver/mock"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
@@ -218,6 +219,36 @@ func TestIssueUpgrade_Rejections(t *testing.T) {
 	t.Run("honest", func(t *testing.T) {
 		require.NoError(t, verifyWith(t, clone()))
 	})
+}
+
+// TestIssueUpgrade_OpenPolicy checks that, under an open issuer policy (empty
+// PP.IssuerIdentities), an upgrade issuance is rejected by the validator, the
+// local VerifyIssue path and the auditor: any identity is an issuer there, so
+// it could burn other owners' tokens and re-mint their value to itself.
+func TestIssueUpgrade_OpenPolicy(t *testing.T) {
+	configurations, err := testutils.NewOpenIssuerPolicySetupConfigurations(testutils.SetupParams{
+		IdemixTestdataPath: idemixTestdataPath,
+		CurveIDs:           []ecc.ID{ecc.BN254},
+		OwnerIdentityType:  idemixnym.IdentityType,
+	})
+	require.NoError(t, err)
+	configuration, err := configurations.GetSetupConfiguration(ecc.BN254)
+	require.NoError(t, err)
+	require.Empty(t, configuration.PP.Issuers())
+
+	f, err := testutils.NewUpgradeFixture(configuration, []string{"0x10", "0x20"}, false)
+	require.NoError(t, err)
+
+	require.ErrorIs(t, f.Validator.ValidateIssue(f.Action), issue.ErrOpenPolicyIssueWithInputs)
+	require.ErrorIs(t, f.IssueService.VerifyIssue(t.Context(), f.Action, f.Metadata.Outputs), issue.ErrOpenPolicyIssueWithInputs)
+
+	tr, md, err := f.Request()
+	require.NoError(t, err)
+	require.ErrorIs(t, f.AuditorService.AuditorCheck(t.Context(), tr, md, "tx"), issue.ErrOpenPolicyIssueWithInputs)
+
+	signed, err := f.Sign("tx")
+	require.NoError(t, err)
+	require.ErrorIs(t, f.Verify("tx", signed), issue.ErrOpenPolicyIssueWithInputs)
 }
 
 // TestIssueUpgrade_Auditor checks that the auditor refuses metadata that does

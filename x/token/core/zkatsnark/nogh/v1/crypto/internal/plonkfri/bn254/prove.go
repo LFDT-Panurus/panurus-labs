@@ -190,6 +190,7 @@ func (t *transcript) afterH(h []byte) (zeta fr.Element, seed []byte, err error) 
 	return
 }
 
+// Prove generates a PLONK-FRI proof of fullWitness for spr with pk.
 func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts ...backend.ProverOption) (*Proof, error) {
 	return prove(spr, pk, fullWitness, nil, opts...)
 }

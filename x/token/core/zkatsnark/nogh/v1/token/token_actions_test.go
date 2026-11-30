@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
+	token2 "github.com/LFDT-Panurus/panurus/token/token"
 )
 
 func makeOutputDescription(recipient []byte) snarktoken.OutputDescription {
@@ -59,6 +60,8 @@ func makeValidTransferAction() *snarktoken.TransferAction {
 
 	return &snarktoken.TransferAction{
 		TypeCommitment:   tc,
+		InputIDs:         []*token2.ID{{TxId: "tx", Index: 0}},
+		InputTokens:      [][]byte{[]byte("input")},
 		Inputs:           []snarktoken.SpendDescription{in},
 		Outputs:          []snarktoken.OutputDescription{out},
 		BindingSignature: make([]byte, 96),
@@ -316,7 +319,7 @@ func TestTransferAction_Validate_WithInputOnly(t *testing.T) {
 
 func TestTransferAction_Validate_WithOutputOnly(t *testing.T) {
 	a := makeValidTransferAction()
-	a.Inputs = nil
+	a.Inputs, a.InputIDs, a.InputTokens = nil, nil, nil
 	require.NoError(t, a.Validate())
 }
 
@@ -362,6 +365,30 @@ func TestTransferAction_Validate_FieldErrors(t *testing.T) {
 		a.Outputs[0].TypeCommitment = make([]byte, 32)
 		a.Outputs[0].TypeCommitment[0] = 0xBB
 		require.Error(t, a.Validate())
+	})
+
+	t.Run("missing input ids", func(t *testing.T) {
+		a := makeValidTransferAction()
+		a.InputIDs = nil
+		require.EqualError(t, a.Validate(), "transfer action: 0 InputIDs for 1 inputs")
+	})
+
+	t.Run("extra input ids", func(t *testing.T) {
+		a := makeValidTransferAction()
+		a.InputIDs = append(a.InputIDs, &token2.ID{TxId: "tx", Index: 1})
+		require.EqualError(t, a.Validate(), "transfer action: 2 InputIDs for 1 inputs")
+	})
+
+	t.Run("missing input tokens", func(t *testing.T) {
+		a := makeValidTransferAction()
+		a.InputTokens = nil
+		require.EqualError(t, a.Validate(), "transfer action: 0 InputTokens for 1 inputs")
+	})
+
+	t.Run("extra input tokens", func(t *testing.T) {
+		a := makeValidTransferAction()
+		a.InputTokens = append(a.InputTokens, []byte("input"))
+		require.EqualError(t, a.Validate(), "transfer action: 2 InputTokens for 1 inputs")
 	})
 }
 

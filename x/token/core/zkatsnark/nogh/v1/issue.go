@@ -305,6 +305,8 @@ func (s *IssueService) issueMetadata(ctx context.Context, issuerIdentity driver.
 	}, nil
 }
 
+// VerifyIssue checks that ia is well-formed, that each output commitment opens to its
+// metadata, and that the action proofs and upgrade inputs are valid. It checks no signature.
 func (s *IssueService) VerifyIssue(ctx context.Context, ia driver.IssueAction, outputMetadata []*driver.IssueOutputMetadata) error {
 	if ia == nil {
 		return errors.Errorf("nil action")
@@ -348,6 +350,7 @@ func (s *IssueService) VerifyIssue(ctx context.Context, ia driver.IssueAction, o
 	return nil
 }
 
+// DeserializeIssueAction decodes raw into an IssueAction.
 func (s *IssueService) DeserializeIssueAction(raw []byte) (driver.IssueAction, error) {
 	issue := &snarktoken.IssueAction{}
 	err := issue.Deserialize(raw)

@@ -86,8 +86,10 @@ func newSuite[F any, PF Field[F], P any](c *Curve[F, PF, P]) Suite {
 	return suite[F, PF, P]{c}
 }
 
+// Name implements Suite.
 func (s suite[F, PF, P]) Name() string { return s.c.Name() }
 
+// CheckPoint implements Suite.
 func (s suite[F, PF, P]) CheckPoint(co Coords) error {
 	pt, err := s.c.PointFromBytes(co.X, co.Y)
 	if err != nil {
@@ -113,6 +115,7 @@ func (s suite[F, PF, P]) decode(cs []Coords) ([]P, error) {
 	return out, nil
 }
 
+// BindingKey implements Suite.
 func (s suite[F, PF, P]) BindingKey(inputs, outputs []Coords, valueBalance uint64) (Coords, error) {
 	in, err := s.decode(inputs)
 	if err != nil {
@@ -128,6 +131,7 @@ func (s suite[F, PF, P]) BindingKey(inputs, outputs []Coords, valueBalance uint6
 	return Coords{X: PF(&x).Marshal(), Y: PF(&y).Marshal()}, nil
 }
 
+// VerifyBinding implements Suite.
 func (s suite[F, PF, P]) VerifyBinding(bvk Coords, msg, sig []byte) error {
 	pk, err := s.c.PointFromBytes(bvk.X, bvk.Y)
 	if err != nil {
@@ -141,8 +145,10 @@ func (s suite[F, PF, P]) VerifyBinding(bvk Coords, msg, sig []byte) error {
 	return s.c.Verify(pk, msg, sg, s.c.R)
 }
 
+// FieldModulus implements Suite.
 func (s suite[F, PF, P]) FieldModulus() *big.Int { return new(big.Int).Set(s.c.g.Modulus) }
 
+// Generators implements Suite.
 func (s suite[F, PF, P]) Generators() (Coords, Coords) {
 	return s.coords(s.c.V), s.coords(s.c.R)
 }
@@ -153,6 +159,7 @@ func (s suite[F, PF, P]) coords(p P) Coords {
 	return Coords{X: PF(&x).Marshal(), Y: PF(&y).Marshal()}
 }
 
+// RandomScalar implements Suite.
 func (s suite[F, PF, P]) RandomScalar() ([]byte, error) {
 	k, err := s.c.RandomScalar()
 	if err != nil {
@@ -162,6 +169,7 @@ func (s suite[F, PF, P]) RandomScalar() ([]byte, error) {
 	return PF(&k).Marshal(), nil
 }
 
+// ValueCommit implements Suite.
 func (s suite[F, PF, P]) ValueCommit(value uint64, rcv []byte) (Coords, error) {
 	k, err := s.c.ScalarFromBytes(rcv)
 	if err != nil {
@@ -175,6 +183,7 @@ func (s suite[F, PF, P]) ValueCommit(value uint64, rcv []byte) (Coords, error) {
 	return s.coords(cv), nil
 }
 
+// SignBinding implements Suite.
 func (s suite[F, PF, P]) SignBinding(msg []byte, rcvsIn, rcvsOut [][]byte) ([]byte, error) {
 	// bsk is accumulated modulo the subgroup order, NOT the field modulus.
 	bsk := new(big.Int)

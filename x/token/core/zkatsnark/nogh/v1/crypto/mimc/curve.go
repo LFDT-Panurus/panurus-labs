@@ -98,12 +98,14 @@ func (s suite[E, PE]) element(b []byte) E {
 	return e
 }
 
+// FieldElement implements Suite.
 func (s suite[E, PE]) FieldElement(b []byte) []byte {
 	e := s.element(b)
 
 	return PE(&e).Marshal()
 }
 
+// RandomFieldElement implements Suite.
 func (s suite[E, PE]) RandomFieldElement() ([]byte, error) {
 	var e E
 	if _, err := PE(&e).SetRandom(); err != nil {
@@ -113,10 +115,12 @@ func (s suite[E, PE]) RandomFieldElement() ([]byte, error) {
 	return PE(&e).Marshal(), nil
 }
 
+// EncodeTokenType implements Suite.
 func (s suite[E, PE]) EncodeTokenType(tokenType string) []byte {
 	return s.FieldElement(TokenTypeBytes(tokenType))
 }
 
+// TypeCommitment implements Suite.
 func (s suite[E, PE]) TypeCommitment(tokenType string, randomness []byte) ([]byte, error) {
 	h, err := s.hash(s.element(TokenTypeBytes(tokenType)), s.element(randomness))
 	if err != nil {
@@ -126,6 +130,7 @@ func (s suite[E, PE]) TypeCommitment(tokenType string, randomness []byte) ([]byt
 	return PE(&h).Marshal(), nil
 }
 
+// NoteCommitment implements Suite.
 func (s suite[E, PE]) NoteCommitment(value uint64, tokenType string, randomness []byte) ([]byte, error) {
 	var v E
 	PE(&v).SetUint64(value)

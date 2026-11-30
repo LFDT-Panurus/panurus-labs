@@ -9,6 +9,7 @@ import (
 	"context"
 
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
+	"github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/issue"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
 
@@ -25,6 +26,10 @@ var (
 // well-formed and of the configured ZKAT-DLOG generation, and TypeCommitment
 // opening to TokenType; its values are bound by the migration proofs and the
 // binding signature verified in IssueZKValidate.
+//
+// Under an open issuer policy (PP.IssuerIdentities empty) any identity is an
+// issuer, so an issuance with inputs is rejected (issue.CheckInputsPolicy, as
+// in zkatdlog): it would let anyone burn other owners' tokens.
 //
 // It must run after IssueZKValidate (outputs are well-formed and TotalValue is
 // the value they commit to, by the binding signature). It checks that:
@@ -58,6 +63,9 @@ func (v *Validator) validateUpgradeInputs(a *snarktoken.IssueAction) error {
 		}
 
 		return nil
+	}
+	if err := issue.CheckInputsPolicy(v.pp.Issuers(), len(a.Inputs)); err != nil {
+		return errors.Wrap(err, "validator")
 	}
 
 	// a single kind of input, and a migration proof exactly for ZKAT-DLOG

@@ -143,10 +143,12 @@ type PublicParams struct {
 
 // ── driver.PublicParameters interface implementation ────────────────────────
 
+// TokenDriverName returns the driver label.
 func (pp *PublicParams) TokenDriverName() driver.TokenDriverName {
 	return driver.TokenDriverName(pp.Label)
 }
 
+// TokenDriverVersion returns the scheme version.
 func (pp *PublicParams) TokenDriverVersion() driver.TokenDriverVersion {
 	return pp.SchemeVersion
 }
@@ -158,6 +160,7 @@ func (pp *PublicParams) TokenDataHiding() bool {
 	return true
 }
 
+// GraphHiding reports whether graph hiding is enabled.
 func (pp *PublicParams) GraphHiding() bool {
 	return pp.GraphHidingEnabled
 }
@@ -175,22 +178,27 @@ func (pp *PublicParams) MaxTokenValue() uint64 {
 	return (uint64(1) << uint(pp.MaxBits)) - 1
 }
 
+// CertificationDriver returns the certifier ID.
 func (pp *PublicParams) CertificationDriver() string {
 	return pp.CertifierID
 }
 
+// Auditors returns the auditor identities.
 func (pp *PublicParams) Auditors() []driver.Identity {
 	return pp.AuditorIdentities
 }
 
+// Issuers returns the issuer identities. An empty list means an open issuer policy.
 func (pp *PublicParams) Issuers() []driver.Identity {
 	return pp.IssuerIdentities
 }
 
+// Precision returns the token quantity precision in bits.
 func (pp *PublicParams) Precision() uint64 {
 	return pp.PrecisionValue
 }
 
+// Extras returns the extra parameters.
 func (pp *PublicParams) Extras() driver.Extras {
 	return pp.ExtraParams
 }
@@ -218,6 +226,7 @@ func (pp *PublicParams) SetAuditors(ids []driver.Identity) error {
 	return nil
 }
 
+// String returns a summary of the public parameters.
 func (pp *PublicParams) String() string {
 	return fmt.Sprintf(
 		"zkatsnark public params [label=%s version=%d proofSystem=%s curve=%s "+

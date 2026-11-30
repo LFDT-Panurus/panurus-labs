@@ -78,6 +78,10 @@ func (s *TransferService) Transfer(
 	if len(tokenIDs) == 0 && len(outputTokens) == 0 {
 		return nil, nil, errors.New("failed to prepare transfer action: nil token id and output")
 	}
+	if len(tokenIDs) == 0 {
+		// the validator rejects a transfer without inputs: fail before proving
+		return nil, nil, errors.New("failed to prepare transfer action: no token ids")
+	}
 	if common.IsAnyNil(tokenIDs...) {
 		return nil, nil, errors.New("failed to prepare transfer action: nil token id")
 	}
@@ -284,6 +288,9 @@ func (s *TransferService) inputNote(loaded common.LoadedToken[[]byte, []byte], p
 	return note, outputDesc.Recipient, false, nil
 }
 
+// VerifyTransfer checks that transferAction is well-formed, that each output commitment
+// opens to its metadata (a redeem output may have none), and that the proofs are valid.
+// It checks no signature.
 func (s *TransferService) VerifyTransfer(ctx context.Context, transferAction driver.TransferAction, outputMetadata []*driver.TransferOutputMetadata) error {
 	if transferAction == nil {
 		return errors.New("nil action")
@@ -301,7 +308,11 @@ func (s *TransferService) VerifyTransfer(ctx context.Context, transferAction dri
 
 	for i := range action.Outputs {
 		if outputMetadata[i] == nil || len(outputMetadata[i].OutputMetadata) == 0 {
-			continue // redeem output might have empty metadata
+			if action.Outputs[i].IsRedeem() {
+				continue // redeem output might have empty metadata
+			}
+
+			return errors.Errorf("missing output metadata for output index [%d]", i)
 		}
 		note, err := snarktoken.Deserialize(outputMetadata[i].OutputMetadata)
 		if err != nil {
@@ -324,6 +335,7 @@ func (s *TransferService) VerifyTransfer(ctx context.Context, transferAction dri
 	return nil
 }
 
+// DeserializeTransferAction decodes raw into a TransferAction.
 func (s *TransferService) DeserializeTransferAction(raw []byte) (driver.TransferAction, error) {
 	transfer := &snarktoken.TransferAction{}
 	err := transfer.Deserialize(raw)

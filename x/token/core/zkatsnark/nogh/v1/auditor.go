@@ -16,6 +16,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
+	"github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/issue"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/LFDT-Panurus/panurus/token/token"
@@ -125,10 +126,14 @@ func (s *AuditorService) upgradeIssueValidator(p *pp.PublicParams) audit.Validat
 // describes the action exactly: the input token IDs match in order, every
 // parsed input matches the auditor's own copy of that token (owner, type and
 // quantity), and the opened output notes carry the redeemed type and total
-// value. A plain issuance is left to the generic checks.
+// value. A plain issuance is left to the generic checks. Under an open issuer
+// policy an issuance with inputs is rejected (issue.CheckInputsPolicy).
 func checkUpgradeIssue(p *pp.PublicParams, action *snarktoken.IssueAction, md *driver.IssueMetadata, auditTokens map[string]*token.Token) error {
 	if len(action.Inputs) == 0 {
 		return nil
+	}
+	if err := issue.CheckInputsPolicy(p.Issuers(), len(action.Inputs)); err != nil {
+		return err
 	}
 	if err := action.Validate(); err != nil {
 		return err

@@ -445,11 +445,11 @@ func TestTransferAuditValidate(t *testing.T) {
 				{"input IDs shorter than inputs", func(t *testing.T, f *fixture) {
 					t.Helper()
 					f.transfer.InputIDs = f.transfer.InputIDs[:1]
-				}, "expected [2] input IDs, got [1]"},
+				}, "transfer action: 1 InputIDs for 2 inputs"},
 				{"input tokens shorter than inputs", func(t *testing.T, f *fixture) {
 					t.Helper()
 					f.transfer.InputTokens = f.transfer.InputTokens[:1]
-				}, "expected [2] input tokens, got [1]"},
+				}, "transfer action: 1 InputTokens for 2 inputs"},
 				{"action spends another token", func(t *testing.T, f *fixture) {
 					t.Helper()
 					other := id2

@@ -45,6 +45,7 @@ func (o *Orchestrator) HasMigrationProver() bool {
 	return o.migrationProver != nil
 }
 
+// SpendRequest describes an input to spend in a transfer.
 type SpendRequest struct {
 	Note *snarktoken.Note
 	// Upgraded marks a legacy fabtoken output upgraded in place: the spend
@@ -52,6 +53,7 @@ type SpendRequest struct {
 	Upgraded bool
 }
 
+// OutputRequest describes an output to create.
 type OutputRequest struct {
 	Value     uint64
 	TokenType string

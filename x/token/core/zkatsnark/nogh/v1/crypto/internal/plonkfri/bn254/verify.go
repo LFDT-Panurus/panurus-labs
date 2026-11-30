@@ -30,6 +30,7 @@ var ErrInvalidAlgebraicRelation = errors.New("algebraic relation does not hold")
 
 var errInvalidWitness = errors.New("witness length is invalid")
 
+// Verify checks proof against vk and publicWitness.
 func Verify(proof *Proof, vk *VerifyingKey, publicWitness fr.Vector, opts ...backend.VerifierOption) error {
 	cfg, err := backend.NewVerifierConfig(opts...)
 	if err != nil {

@@ -105,6 +105,12 @@ func (a *TransferAction) Validate() error {
 	if len(a.BindingSignature) != signatureLen {
 		return errors.Errorf("transfer action: BindingSignature must be %d bytes, got %d", signatureLen, len(a.BindingSignature))
 	}
+	if len(a.InputIDs) != len(a.Inputs) {
+		return errors.Errorf("transfer action: %d InputIDs for %d inputs", len(a.InputIDs), len(a.Inputs))
+	}
+	if len(a.InputTokens) != len(a.Inputs) {
+		return errors.Errorf("transfer action: %d InputTokens for %d inputs", len(a.InputTokens), len(a.Inputs))
+	}
 	for i := range a.Inputs {
 		if err := a.Inputs[i].Validate(); err != nil {
 			return errors.Wrapf(err, "transfer action: input %d", i)

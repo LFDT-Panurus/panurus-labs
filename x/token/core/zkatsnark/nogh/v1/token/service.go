@@ -28,6 +28,7 @@ import (
 // OutputTokenFormat is the format of every output the zkatsnark driver creates.
 const OutputTokenFormat token.Format = "zkatsnark"
 
+// TokensService opens zkatsnark outputs and the legacy outputs the driver can upgrade.
 type TokensService struct {
 	Logger                  logging.Logger
 	PublicParametersManager common.PublicParametersManager[*pp.PublicParams]
@@ -43,6 +44,7 @@ type TokensService struct {
 	Legacy *pp.LegacyDLog
 }
 
+// NewTokensService returns a TokensService for the public parameters of publicParametersManager.
 func NewTokensService(logger logging.Logger, publicParametersManager common.PublicParametersManager[*pp.PublicParams], deserializer driver.Deserializer) (*TokensService, error) {
 	var p *pp.PublicParams
 	if publicParametersManager != nil {
@@ -102,10 +104,13 @@ func InPlaceFabtokenPrecisions(p *pp.PublicParams) []uint64 {
 	return res
 }
 
+// SupportedTokenFormats returns the token formats spendable directly.
 func (s *TokensService) SupportedTokenFormats() []token.Format {
 	return s.SupportedTokenFormatList
 }
 
+// Deobfuscate opens output with outputMetadata. It returns the clear token, the issuer,
+// the recipients and the output format.
 func (s *TokensService) Deobfuscate(ctx context.Context, output driver.TokenOutput, outputMetadata driver.TokenOutputMetadata) (*token.Token, driver.Identity, []driver.Identity, token.Format, error) {
 	if IsFabtokenOutput(output) {
 		return s.deobfuscateFabtoken(output, outputMetadata)
@@ -216,6 +221,7 @@ func (s *TokensService) deobfuscateDLog(output driver.TokenOutput, outputMetadat
 	return clear, md.Issuer, recipients, format, nil
 }
 
+// Recipients returns the recipients of output.
 func (s *TokensService) Recipients(output driver.TokenOutput) ([]driver.Identity, error) {
 	if IsDLogOutput(output) {
 		if s.Legacy == nil {

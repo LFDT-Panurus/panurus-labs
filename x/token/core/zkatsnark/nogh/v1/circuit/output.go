@@ -45,6 +45,7 @@ type OutputCircuit struct {
 	GenRX, GenRY *big.Int
 }
 
+// Define declares the output circuit constraints. It implements frontend.Circuit.
 func (c *OutputCircuit) Define(api frontend.API) error {
 	maxBits := c.MaxBits
 	if maxBits <= 0 {
