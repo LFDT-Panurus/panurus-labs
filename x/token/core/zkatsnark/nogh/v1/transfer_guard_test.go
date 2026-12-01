@@ -137,8 +137,9 @@ func TestTransferService_InvalidOutputQuantity(t *testing.T) {
 }
 
 // TestTransferService_VerifyTransferMissingMetadata checks that VerifyTransfer
-// accepts empty metadata for a redeem output only: a recipient output without
-// its opening would be unspendable by the recipient.
+// skips the opening check of an output without metadata, recipient or redeem:
+// metadata is filtered per party, so a party sees only the openings of its own
+// outputs. The action is still checked by the proof verification.
 func TestTransferService_VerifyTransferMissingMetadata(t *testing.T) {
 	p, _, v := setupOrchestrator(t)
 	s := zkatsnark.NewTransferService(
@@ -164,11 +165,10 @@ func TestTransferService_VerifyTransferMissingMetadata(t *testing.T) {
 	}
 
 	for _, md := range []*driver.TransferOutputMetadata{nil, {}} {
-		err := s.VerifyTransfer(t.Context(), action([]byte("alice")), []*driver.TransferOutputMetadata{md})
-		require.EqualError(t, err, "missing output metadata for output index [0]")
-
-		// a redeem output passes the metadata check and reaches the proof check
-		err = s.VerifyTransfer(t.Context(), action(nil), []*driver.TransferOutputMetadata{md})
-		require.ErrorContains(t, err, "failed to verify transfer proof")
+		for _, recipient := range [][]byte{[]byte("alice"), nil} {
+			// the output passes the metadata check and reaches the proof check
+			err := s.VerifyTransfer(t.Context(), action(recipient), []*driver.TransferOutputMetadata{md})
+			require.ErrorContains(t, err, "failed to verify transfer proof")
+		}
 	}
 }

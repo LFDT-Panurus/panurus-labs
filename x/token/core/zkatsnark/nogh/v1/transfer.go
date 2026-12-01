@@ -289,7 +289,7 @@ func (s *TransferService) inputNote(loaded common.LoadedToken[[]byte, []byte], p
 }
 
 // VerifyTransfer checks that transferAction is well-formed, that each output commitment
-// opens to its metadata (a redeem output may have none), and that the proofs are valid.
+// opens to its metadata, when present, and that the proofs are valid.
 // It checks no signature.
 func (s *TransferService) VerifyTransfer(ctx context.Context, transferAction driver.TransferAction, outputMetadata []*driver.TransferOutputMetadata) error {
 	if transferAction == nil {
@@ -308,11 +308,9 @@ func (s *TransferService) VerifyTransfer(ctx context.Context, transferAction dri
 
 	for i := range action.Outputs {
 		if outputMetadata[i] == nil || len(outputMetadata[i].OutputMetadata) == 0 {
-			if action.Outputs[i].IsRedeem() {
-				continue // redeem output might have empty metadata
-			}
-
-			return errors.Errorf("missing output metadata for output index [%d]", i)
+			// metadata is filtered per party (token.Metadata.FilterBy): outputs
+			// owned by other parties, and redeem outputs, may have none here
+			continue
 		}
 		note, err := snarktoken.Deserialize(outputMetadata[i].OutputMetadata)
 		if err != nil {
