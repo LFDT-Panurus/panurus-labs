@@ -46,7 +46,7 @@ This page describes only what is specific to this repository.
 | `make install-tools` | Installs the tools of `tools/tools.go` and golangci-lint. |
 | `make checks` | Runs `checks-fast` (license, gofmt, goimports, misspell, ineffassign, modules-check, tidy-check) and `checks-heavy` (go vet, go fix, staticcheck, govulncheck) on `GO_MODULES`. |
 | `make lint` | Runs golangci-lint on `GO_MODULES`. `make lint-auto-fix` also applies the fixes. |
-| `make unit-tests` | Runs the unit tests of `GO_MODULES`. `make unit-tests-race` adds the race detector. |
+| `make unit-tests` | Runs the unit tests of `GO_MODULES`, except `x/integration` (Docker suites; see `zkatsnark.mk`). `make unit-tests-race` adds the race detector. |
 | `make tidy` | Runs `go mod tidy` in `TIDY_GO_MODULES`. |
 | `make update-dep DEP=<module> VER=<version>` | Sets a dependency version in every module that requires it, then tidies. |
 | `make docs` | Builds the documentation site in strict mode (same as `make docs-build`). |

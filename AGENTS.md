@@ -10,6 +10,8 @@ See [docs/development/development.md](docs/development/development.md) for the l
 - `make unit-tests` - Unit tests of the modules in `GO_MODULES`
 - `make unit-tests-race` - Same, with the race detector
 - Extensions with a native build have their own targets (see the extension's `<name>.mk` and README)
+- `make unit-tests-zkatsnark ZKATSNARK_SHARD=<shard>` - zkatsnark driver unit tests under `-race` (CI shards)
+- `make integration-tests-chaguar-zkatsnark TEST_FILTER="T1"` - zkatsnark integration suite (needs Docker, `make download-fabric fxconfig configtxgen integration-docker-images`)
 
 ### Development & CI Preparation
 - `make install-tools` - Install development dependencies

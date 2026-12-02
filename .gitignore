@@ -12,3 +12,6 @@ go.work.sum
 coverage.out
 /.codex/
 plan.md
+/x/integration/token/fungible/zkatsnarkchaguar/out/
+/x/integration/token/fungible/zkatsnarkchaguar/testdata/
+/x/integration/token/fungible/zkatsnarkchaguar/coverprofile.out

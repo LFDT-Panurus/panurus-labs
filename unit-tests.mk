@@ -9,11 +9,14 @@ RACE_FLAG = -race
 export GORACE = history_size=7
 endif
 
+# x/integration holds Docker-based ginkgo suites; zkatsnark.mk runs them.
+UNIT_TEST_MODULES := $(filter-out x/integration,$(GO_MODULES))
+
 .PHONY: unit-tests
 # run the unit tests of every module in GO_MODULES, reporting every failing module
 unit-tests:
 	@fail=""; \
-	for m in $(GO_MODULES); do \
+	for m in $(UNIT_TEST_MODULES); do \
 		echo "Testing module $$m"; \
 		(cd $$m && go test $(RACE_FLAG) -cover ./...) || fail="$$fail $$m"; \
 	done; \

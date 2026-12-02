@@ -2,7 +2,8 @@ name: Tests
 
 # Checks, lint and unit tests of the Go modules in GO_MODULES (Makefile).
 # A module outside GO_MODULES (for example, a cgo module) has its own workflow.
-# While GO_MODULES is empty, only modules-check and tidy-check do work.
+# The zkatsnark driver unit tests also run as race-enabled shards (utest-zkatsnark).
+# Its integration tests are in integration-tests.yml.
 
 on:
   push:
@@ -84,3 +85,47 @@ jobs:
 
       - name: Run unit tests
         run: make unit-tests
+
+  # The zkatsnark driver unit tests are slow under -race (proving dominates), so they run as parallel
+  # shards, one runner each. The shards are defined in ci/scripts/zkatsnark-packages.sh; a package that
+  # no named shard claims lands in "rest".
+  utest-zkatsnark:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [validator, setup, crypto, prover, rest]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "x/token/core/zkatsnark/go.mod"
+          cache-dependency-path: "**/go.sum"
+
+      - name: Unit tests (race), shard ${{ matrix.shard }}
+        run: make unit-tests-zkatsnark ZKATSNARK_SHARD=${{ matrix.shard }}
+
+  # The regression tests are the slowest; they run in their own job.
+  utest-zkatsnark-regression:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "x/token/core/zkatsnark/go.mod"
+          cache-dependency-path: "**/go.sum"
+
+      - name: Regression tests (race)
+        run: make unit-tests-zkatsnark-regression

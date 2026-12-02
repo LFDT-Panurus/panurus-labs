@@ -2,9 +2,10 @@ TOP = .
 
 # Go modules that the generic targets check, lint and test (checks.mk, unit-tests.mk, lint).
 # Add a module here when it builds and tests with plain `go build` and `go test`.
+# x/integration builds with plain `go build`; unit-tests.mk skips its Docker-based suites.
 # A module that needs a native build (for example, a cgo library) stays out of this list:
 # its own <extension>.mk adds the targets for it (see docs/development/development.md).
-GO_MODULES :=
+GO_MODULES := x/token/core/zkatsnark x/integration
 # Go modules that `make tidy` and `make tidy-check` cover. An extension makefile that keeps its
 # module out of GO_MODULES appends the module here. `make modules-check` fails if a module is missing.
 TIDY_GO_MODULES := $(GO_MODULES) tools
@@ -17,6 +18,8 @@ include $(TOP)/unit-tests.mk
 # Extension makefiles: one include for each extension that needs its own targets.
 # the lazer (post-quantum identity) targets
 include $(TOP)/lazer.mk
+# the zkatsnark driver targets
+include $(TOP)/zkatsnark.mk
 
 all: install-tools checks unit-tests
 
