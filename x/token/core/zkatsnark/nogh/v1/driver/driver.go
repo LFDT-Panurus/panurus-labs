@@ -37,7 +37,7 @@ type Driver struct {
 	networkProvider  cdriver.NetworkProvider
 	vaultProvider    cdriver.VaultProvider
 
-	resourceLimitsProvider driver.ResourceLimitsProvider
+	resourceLimitsProvider utils.ResourceLimitsProvider
 }
 
 // NewTokenDriver returns a new factory for the zkatsnark driver.
@@ -52,7 +52,7 @@ func NewTokenDriver(
 	endpointService cdriver.NetworkBinderService,
 	networkProvider cdriver.NetworkProvider,
 	vaultProvider cdriver.VaultProvider,
-	resourceLimitsProvider driver.ResourceLimitsProvider,
+	resourceLimitsProvider utils.ResourceLimitsProvider,
 ) core.NamedFactory[driver.Driver] {
 	return core.NamedFactory[driver.Driver]{
 		Name: core.DriverIdentifier(driver.TokenDriverName("zkatsnark"), driver.TokenDriverVersion(1)),
@@ -79,7 +79,7 @@ func newTokenDriver(
 	endpointService cdriver.NetworkBinderService,
 	networkProvider cdriver.NetworkProvider,
 	vaultProvider cdriver.VaultProvider,
-	resourceLimitsProvider driver.ResourceLimitsProvider,
+	resourceLimitsProvider utils.ResourceLimitsProvider,
 ) *Driver {
 	return &Driver{
 		metricsProvider:  metricsProvider,
@@ -145,7 +145,7 @@ func (d *Driver) NewTokenService(tmsID driver.TMSID, publicParams []byte) (drive
 		qe,
 		logger,
 		d.identityProvider.DefaultIdentity(),
-		networkLocalMembership.DefaultIdentity(),
+		driver.Identity(networkLocalMembership.DefaultIdentity()),
 		ppm.PublicParams(),
 		false,
 		metricsProvider,

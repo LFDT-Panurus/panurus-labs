@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto"
 	"encoding/json"
+	"github.com/hyperledger-labs/fabric-smart-client/platform/view/view"
 	"slices"
 	"time"
 
@@ -394,7 +395,7 @@ func NewHTLCInPlaceFixture(configuration *SetupConfiguration, quantity string) (
 		return nil, err
 	}
 	hashInfo.Hash = image
-	script := &htlc.Script{Sender: sender.ID, Recipient: recipient.ID, Deadline: time.Now().Add(time.Hour), HashInfo: hashInfo}
+	script := &htlc.Script{Sender: view.Identity(sender.ID), Recipient: view.Identity(recipient.ID), Deadline: time.Now().Add(time.Hour), HashInfo: hashInfo}
 	rawScript, err := json.Marshal(script)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to marshal htlc script")

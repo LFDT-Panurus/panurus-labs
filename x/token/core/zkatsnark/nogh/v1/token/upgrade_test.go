@@ -7,6 +7,7 @@ package token_test
 
 import (
 	"context"
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"testing"
 
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
@@ -239,7 +240,7 @@ func TestIssueAction_UpgradeInputs(t *testing.T) {
 	})
 	t.Run("too many inputs", func(t *testing.T) {
 		a := base()
-		a.SetLimits(driver.ResourceLimits{MaxInputs: 2, MaxOutputs: 10}.WithDefaults())
+		a.SetLimits(putils.ResourceLimits{MaxInputs: 2, MaxOutputs: 10}.WithDefaults())
 		require.ErrorIs(t, a.Validate(), snarktoken.ErrTooManyInputs)
 	})
 	t.Run("missing input id on the wire", func(t *testing.T) {

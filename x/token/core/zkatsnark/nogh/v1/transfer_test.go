@@ -8,6 +8,7 @@ package zkatsnark_test
 
 import (
 	"context"
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"strconv"
 	"sync"
 	"testing"
@@ -82,7 +83,7 @@ func setupOrchestrator(tb testing.TB) (*pp.PublicParams, *prover.Orchestrator, *
 			return
 		}
 
-		val, err := validator.NewValidator(verifierParams, nil, driver.ResourceLimits{}.WithDefaults())
+		val, err := validator.NewValidator(verifierParams, nil, putils.ResourceLimits{}.WithDefaults())
 		if err != nil {
 			orchestratorErr = err
 

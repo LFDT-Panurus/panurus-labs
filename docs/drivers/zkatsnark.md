@@ -117,6 +117,20 @@ p, err := setup.SetupAll(p)
 
 The driver decides whether a token is owned by a local wallet (`IsMine`), was issued by a local issuer (`Issued`), and whether this node is an auditor (`AmIAnAuditor`) through `common.NewStandardAuthorization` (`token/core/common/authorization.go`), the same chain fabtoken and zkatdlog use. The chain is first-match-wins. The type-gated htlc, multisig and boolpolicy authorizations run first and record escrow-typed tokens under prefixed ownership ids (`htlc.sender<wallet>`, `htlc.recipient<wallet>`, `escrow<wallet>`, `policy<wallet>`). The wallet-based authorization runs last as the catch-all for plain owners. If it ran first, it would claim an escrow token whose composite identity is bound to a wallet under that wallet id and drop its ownership entries. See [Identity Service](https://github.com/LFDT-Panurus/panurus/blob/main/docs/services/identity.md) for how to add a new escrow type. The ordering is covered by `TestAuthorizationOrder_BoundPolicyIdentity` in `token/services/ttx/boolpolicy/auth_test.go`.
 
+## Lazer Owners
+
+Owner wallets can use the post-quantum [lazer](../services/identity-lazer.md) identity (type `7`), next to idemix and x509.
+It is always on when the public parameters list at least one lazer issuer public key (`LazerIssuerPublicKeys`, field 20 of
+`snarkpp.proto`; optional, unlike the idemix keys). Wallets prefer earlier keys, and a signature or audit info is accepted if it
+is valid under any listed key. Issuers, auditors and certifiers keep x509 (ML-DSA certificates are possible).
+
+- The circuits do not see the owner: it is the identity bytes on the output, so no new setup is needed.
+- A lazer signature is about 53 KiB. The default `ResourceLimits` (`MaxSignatureBytes` 4 KiB, `MaxRequestBytes` 256 KiB) reject it.
+  Deployments must raise them on every validating peer (the tests use 128 KiB and 4 MiB).
+- zkatsnark now needs cgo and `liblazer.a`: run `make lazer-install` before building it (see [lazer](../services/identity-lazer.md)).
+- `tokengen gen zkatsnark.v1 --lazer <dir>` puts the lazer issuer keys in the public parameters; `update` keeps them.
+- Covered by `TestGen_Lazer`, `TestUpdate_PreservesLazerKeys`, `TestNewEnv_LazerOwners`, `TestNewDeserializer_Lazer` and `TestLazerSignatureSizeVsLimits`.
+
 ## Driver Wiring
 
 `Driver.NewTokenService` (`x/token/core/zkatsnark/nogh/v1/driver/driver.go`) builds a TMS the same way
@@ -799,6 +813,7 @@ tokengen gen zkatsnark.v1 \
 | `-c`, `--curve` | `bls12_381` | `bn254` or `bls12_381` (`plonkfri` needs `bn254`) |
 | `-b`, `--bits` | `64` | `MaxBits`, the bit length of a token value (`1..64`); it shapes the circuits |
 | `--precision` | `0` (= `--bits`) | Token quantity precision, at most `--bits` |
+| `-l`, `--lazer` | none | Lazer issuer directories, each with `msp/IssuerPublicKey` (or `IssuerPublicKey`); optional, earlier keys preferred |
 | `-r`, `--aries` | `false` | Use the aries idemix backend (`BLS12_381_BBS_GURVY` idemix keys) |
 | `-v`, `--version` | `0` (= 1) | Scheme version written in the parameters |
 | `-x`, `--extra` | none | Extra data, `key=path`, repeatable |

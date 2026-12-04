@@ -6,7 +6,7 @@ the [lazer](https://github.com/lazer-crypto/lazer) library), as an alternative t
 `idemix`/`idemixnym` for owner wallets. Identity type `lazer` (7), defined in `km.go`:
 core Panurus does not reserve 7, so a future core identity type may collide with it.
 
-Status: **experimental**, not wired into any driver (see "Not done").
+Status: **experimental**. Wired into the zkatsnark driver as an owner identity (see "Not done").
 
 Documentation:
 
@@ -97,7 +97,6 @@ arm64. See `lazer.mk` and the documentation above. The module is not in `GO_MODU
 
 ## Not done
 
-Driver, public-parameter and nwo wiring (`nogh/v1/driver`, `IdemixIssuerPublicKeys`),
-SKI cleanup provider, revocation (RH is committed but never checked), a
+nwo (integration topology) wiring, SKI cleanup provider, revocation (RH is committed but never checked), a
 per-message P2 signature mode, and sending `pres` once per transaction. Verification does not
 cache presentation checks (one signature per pseudonym), so every `Verify` pays for the full check.

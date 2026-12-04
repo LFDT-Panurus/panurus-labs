@@ -36,8 +36,8 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/common"
 	fscfabric "github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fabric"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fabricx"
+	fsclogging "github.com/hyperledger-labs/fabric-smart-client/pkg/logging"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
-	fsclogging "github.com/hyperledger-labs/fabric-smart-client/platform/common/services/logging"
 	"github.com/hyperledger-labs/fabric-smart-client/platform/common/utils/assert"
 	"github.com/onsi/gomega"
 )
@@ -846,7 +846,7 @@ func concurrentEURTransfers(network *integration.Infrastructure, auditor, sender
 		v := r.Uint64() + 1
 		sum += v
 		go func() {
-			_, err := network.Client(sender.ReplicaName()).CallView("transferWithSelector", common.JSONMarshall(&views.Transfer{
+			_, err := network.Client(sender.ReplicaName()).CallView(context.Background(), "transferWithSelector", common.JSONMarshall(&views.Transfer{
 				Auditor:      auditor.Id(),
 				Wallet:       "",
 				Type:         "EUR",
@@ -881,7 +881,7 @@ func competingYUANTransfers(network *integration.Infrastructure, auditor, sender
 
 		transferError := transferErrors[i]
 		go func() {
-			txid, err := network.Client(sender.ReplicaName()).CallView("transferWithSelector", common.JSONMarshall(&views.Transfer{
+			txid, err := network.Client(sender.ReplicaName()).CallView(context.Background(), "transferWithSelector", common.JSONMarshall(&views.Transfer{
 				Auditor:      auditor.Id(),
 				Wallet:       "",
 				Type:         "YUAN",

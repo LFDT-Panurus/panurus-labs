@@ -8,6 +8,7 @@ package validator_test
 import (
 	"context"
 	cryptorand "crypto/rand"
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"sync"
 	"testing"
 
@@ -120,7 +121,7 @@ func buildFixture(cfg e2eConfig) (*e2eFixture, error) {
 		prover.NewSpendProver(proverParams),
 		prover.NewOutputProver(proverParams),
 	)
-	val, err := validator.NewValidator(verifierParams, nil, driver.ResourceLimits{}.WithDefaults())
+	val, err := validator.NewValidator(verifierParams, nil, putils.ResourceLimits{}.WithDefaults())
 	if err != nil {
 		return nil, err
 	}

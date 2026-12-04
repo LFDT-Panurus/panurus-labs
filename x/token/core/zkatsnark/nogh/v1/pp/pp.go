@@ -47,6 +47,12 @@ type IdemixIssuerPublicKey struct {
 	Curve     mathlib.CurveID
 }
 
+// LazerIssuerPublicKey contains the public key of a post-quantum lazer issuer.
+// This is used for pseudonymous owner identities in the wallet service.
+type LazerIssuerPublicKey struct {
+	PublicKey []byte
+}
+
 // PublicParams holds every parameter shared between the prover and the
 // validator for the zkatsnark driver.
 //
@@ -122,6 +128,11 @@ type PublicParams struct {
 	// pseudonymous owner identities. Wallets prefer keys earlier in the
 	// slice.
 	IdemixIssuerPublicKeys []*IdemixIssuerPublicKey
+
+	// LazerIssuerPublicKeys lists the lazer (post-quantum) issuer public keys
+	// used for pseudonymous owner identities. Optional. Wallets prefer keys
+	// earlier in the slice.
+	LazerIssuerPublicKeys []*LazerIssuerPublicKey
 
 	// ── Driver-specific extras ─────────────────────────────────────────────
 
@@ -259,6 +270,13 @@ func (pp *PublicParams) Serialize() ([]byte, error) {
 		}
 	}
 
+	lazerKeys := make([]*snarkpp.LazerIssuerPublicKey, len(pp.LazerIssuerPublicKeys))
+	for i, key := range pp.LazerIssuerPublicKeys {
+		if key != nil {
+			lazerKeys[i] = &snarkpp.LazerIssuerPublicKey{PublicKey: key.PublicKey}
+		}
+	}
+
 	raw, err := proto.Marshal(&snarkpp.PublicParameters{
 		Label:                  pp.Label,
 		SchemeVersion:          uint32(pp.SchemeVersion), // #nosec G115
@@ -279,6 +297,7 @@ func (pp *PublicParams) Serialize() ([]byte, error) {
 		IdemixIssuerPublicKeys: idemixKeys,
 		ExtraParams:            pp.ExtraParams,
 		LegacyDlogPublicParams: pp.LegacyDLogPublicParams,
+		LazerIssuerPublicKeys:  lazerKeys,
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "pp: serialize failed")
@@ -328,6 +347,13 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 		}
 	}
 
+	lazerKeys := make([]*LazerIssuerPublicKey, len(pb.LazerIssuerPublicKeys))
+	for i, key := range pb.LazerIssuerPublicKeys {
+		if key != nil {
+			lazerKeys[i] = &LazerIssuerPublicKey{PublicKey: key.PublicKey}
+		}
+	}
+
 	p := &PublicParams{
 		Label:                  pb.Label,
 		SchemeVersion:          driver.TokenDriverVersion(pb.SchemeVersion),
@@ -346,6 +372,7 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 		VKMigration:            pb.VkMigration,
 		MaxBits:                int(pb.MaxBits), // #nosec G115
 		IdemixIssuerPublicKeys: idemixKeys,
+		LazerIssuerPublicKeys:  lazerKeys,
 		ExtraParams:            pb.ExtraParams,
 		LegacyDLogPublicParams: pb.LegacyDlogPublicParams,
 	}
@@ -403,6 +430,15 @@ func (pp *PublicParams) Validate() error {
 		}
 		if len(key.PublicKey) == 0 {
 			return errors.Errorf("pp: idemix issuer public key at index %d has empty public key", i)
+		}
+	}
+
+	for i, key := range pp.LazerIssuerPublicKeys {
+		if key == nil {
+			return errors.Errorf("pp: lazer issuer public key at index %d is nil", i)
+		}
+		if len(key.PublicKey) == 0 {
+			return errors.Errorf("pp: lazer issuer public key at index %d has empty public key", i)
 		}
 	}
 

@@ -21,6 +21,7 @@ package audit
 import (
 	"bytes"
 	"context"
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"math"
 	"slices"
 
@@ -80,7 +81,7 @@ func NewAuditor(
 	tracer trace.Tracer,
 	infoMatcher InfoMatcher,
 	p *pp.PublicParams,
-	limits driver.ResourceLimits,
+	limits putils.ResourceLimits,
 	extraIssueValidators ...ValidateIssueAuditFunc,
 ) *Auditor {
 	issueValidators := append(slices.Clone(extraIssueValidators), IssueAuditValidate(infoMatcher, p))

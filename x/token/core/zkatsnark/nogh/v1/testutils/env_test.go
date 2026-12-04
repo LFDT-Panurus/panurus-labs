@@ -9,6 +9,7 @@ package testutils
 import (
 	"encoding/base64"
 	"encoding/json"
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"os"
 	"path/filepath"
 	"testing"
@@ -21,6 +22,8 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	"github.com/LFDT-Panurus/panurus/token/token"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer"
 )
 
 // idemixTestdataPath points at the idemix MSP material shared with
@@ -139,4 +142,38 @@ func TestSaveTransferToFile(t *testing.T) {
 	require.Equal(t, metadata, decodedMetadata)
 
 	require.Equal(t, inputs, payload.Inputs.Inputs)
+}
+
+// TestNewEnv_LazerOwners runs the issue, transfer, redeem and swap fixtures with lazer
+// owners through the real validator: owner signatures are lazer signatures.
+func TestNewEnv_LazerOwners(t *testing.T) {
+	configurations, err := NewSetupConfigurations(idemixTestdataPath, []ecc.ID{ecc.BN254}, lazer.IdentityType)
+	require.NoError(t, err)
+	configuration, err := configurations.GetSetupConfiguration(ecc.BN254)
+	require.NoError(t, err)
+	require.NotEmpty(t, configuration.PP.LazerIssuerPublicKeys)
+
+	env, err := NewEnv(configuration)
+	require.NoError(t, err)
+
+	assertPositiveFixture(t, env.Engine, env.Ledger, env.TRWithIssueTxID, env.TRWithIssueRaw)
+	assertPositiveFixture(t, env.Engine, env.Ledger, env.TRWithRedeemTxID, env.TRWithRedeemRaw)
+	assertPositiveFixture(t, env.Engine, env.Ledger, env.TRWithTransferTxID, env.TRWithTransferRaw)
+	assertPositiveFixture(t, env.Engine, env.Ledger, env.TRWithSwapTxID, env.TRWithSwapRaw)
+
+	_, _, err = env.Engine.VerifyTokenRequestFromRaw(t.Context(), env.Ledger.GetState, driver.TokenRequestAnchor(env.TRWithExtraSignatureTransferTxID), env.TRWithExtraSignatureTransferRaw)
+	require.Error(t, err)
+}
+
+// TestLazerSignatureSizeVsLimits pins why lazer deployments must raise the resource limits:
+// a lazer signature does not fit the default limit, but fits the raised one.
+func TestLazerSignatureSizeVsLimits(t *testing.T) {
+	owner, _, err := LoadLazerOwnerIdentity(t.Context())
+	require.NoError(t, err)
+	sig, err := owner.Signer.Sign([]byte("message"))
+	require.NoError(t, err)
+
+	require.Greater(t, len(sig), putils.DefaultResourceLimits().MaxSignatureBytes)
+	require.LessOrEqual(t, len(sig), LazerMaxSignatureBytes)
+	require.LessOrEqual(t, 4*len(sig), LazerMaxRequestBytes)
 }

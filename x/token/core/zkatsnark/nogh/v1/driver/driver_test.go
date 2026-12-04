@@ -7,6 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 package driver_test
 
 import (
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"sync"
 	"testing"
 
@@ -49,8 +50,8 @@ func wiringConfiguration(t *testing.T) *testutils.SetupConfiguration {
 // failingLimitsProvider is a ResourceLimitsProvider that always fails.
 type failingLimitsProvider struct{}
 
-func (failingLimitsProvider) ResourceLimits() (tdriver.ResourceLimits, error) {
-	return tdriver.ResourceLimits{}, errors.New("limits-error")
+func (failingLimitsProvider) ResourceLimits() (putils.ResourceLimits, error) {
+	return putils.ResourceLimits{}, errors.New("limits-error")
 }
 
 // driverFixture bundles the mocks behind a zkatsnark Driver.
@@ -64,7 +65,7 @@ type driverFixture struct {
 	name             core.TokenDriverIdentifier
 }
 
-func newDriverFixture(t *testing.T, limits tdriver.ResourceLimitsProvider) *driverFixture {
+func newDriverFixture(t *testing.T, limits putils.ResourceLimitsProvider) *driverFixture {
 	t.Helper()
 	f := &driverFixture{
 		configService:    &cdmock.ConfigService{},
@@ -116,7 +117,7 @@ func (f *driverFixture) wireSuccess(tmsID tdriver.TMSID) {
 
 // TestNewDriver checks the name of the zkatsnark driver factory.
 func TestNewDriver(t *testing.T) {
-	f := newDriverFixture(t, tdriver.StaticResourceLimits(tdriver.DefaultResourceLimits()))
+	f := newDriverFixture(t, putils.StaticResourceLimits(putils.DefaultResourceLimits()))
 	assert.NotNil(t, f.driver)
 	assert.Equal(t, core.DriverIdentifier("zkatsnark", 1), f.name)
 }
@@ -125,7 +126,7 @@ func TestNewDriver(t *testing.T) {
 // that fail before any public parameters preparation.
 func TestNewTokenService_EarlyErrors(t *testing.T) {
 	tmsID := tdriver.TMSID{Network: "n1", Channel: "c1", Namespace: "ns1"}
-	f := newDriverFixture(t, tdriver.StaticResourceLimits(tdriver.DefaultResourceLimits()))
+	f := newDriverFixture(t, putils.StaticResourceLimits(putils.DefaultResourceLimits()))
 
 	ts, err := f.driver.NewTokenService(tmsID, nil)
 	require.Error(t, err)
@@ -169,8 +170,8 @@ func TestNewTokenService_Wiring(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("configured limits", func(t *testing.T) {
-		limits := tdriver.ResourceLimits{MaxOutputs: 7, MaxInputs: 5}.WithDefaults()
-		f := newDriverFixture(t, tdriver.StaticResourceLimits(limits))
+		limits := putils.ResourceLimits{MaxOutputs: 7, MaxInputs: 5}.WithDefaults()
+		f := newDriverFixture(t, putils.StaticResourceLimits(limits))
 		f.wireSuccess(tmsID)
 
 		ts, err := f.driver.NewTokenService(tmsID, ppBytes)
@@ -201,7 +202,7 @@ func TestNewTokenService_Wiring(t *testing.T) {
 	})
 
 	t.Run("wallet service error", func(t *testing.T) {
-		f := newDriverFixture(t, tdriver.StaticResourceLimits(tdriver.DefaultResourceLimits()))
+		f := newDriverFixture(t, putils.StaticResourceLimits(putils.DefaultResourceLimits()))
 		f.wireSuccess(tmsID)
 		f.storageProvider.IdentityStoreReturns(nil, errors.New("identity-store-error"))
 

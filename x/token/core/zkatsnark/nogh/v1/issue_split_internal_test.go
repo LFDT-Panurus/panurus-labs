@@ -7,11 +7,11 @@ SPDX-License-Identifier: Apache-2.0
 package zkatsnark
 
 import (
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"math"
 	"testing"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
-	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/stretchr/testify/require"
 )
 
@@ -57,7 +57,7 @@ func TestSplitUpgradeTotal(t *testing.T) {
 // defaults, and falls back to the defaults only when no validator is set.
 func TestIssueServiceMaxOutputs(t *testing.T) {
 	s := &IssueService{Validator: &validator.Validator{
-		CommonValidator: &validator.CommonValidator{Limits: driver.ResourceLimits{MaxOutputs: 3}.WithDefaults()},
+		CommonValidator: &validator.CommonValidator{Limits: putils.ResourceLimits{MaxOutputs: 3}.WithDefaults()},
 	}}
 	require.Equal(t, 3, s.maxOutputs())
 
@@ -66,5 +66,5 @@ func TestIssueServiceMaxOutputs(t *testing.T) {
 	_, err = splitUpgradeTotal(3*255+1, 255, s.maxOutputs())
 	require.EqualError(t, err, "total value [766] needs [4] outputs of at most [255], exceeding the limit of [3] outputs")
 
-	require.Equal(t, driver.DefaultResourceLimits().MaxOutputs, (&IssueService{}).maxOutputs())
+	require.Equal(t, putils.DefaultResourceLimits().MaxOutputs, (&IssueService{}).maxOutputs())
 }

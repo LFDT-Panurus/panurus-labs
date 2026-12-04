@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package validator_test
 
 import (
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"strconv"
 	"testing"
 
@@ -98,7 +99,7 @@ func marshalLimitsTransferAction(tb testing.TB, inputs, outputs, metadataEntries
 // expectedLimitError returns the typed error that the limit checks report for
 // the given dimensions, in the order they run (inputs, outputs, metadata), or
 // nil when every dimension is within its limit.
-func expectedLimitError(inputs, outputs, metadataEntries int, limits driver.ResourceLimits) error {
+func expectedLimitError(inputs, outputs, metadataEntries int, limits putils.ResourceLimits) error {
 	switch {
 	case inputs > limits.MaxInputs:
 		return snarktoken.ErrTooManyInputs
@@ -124,7 +125,7 @@ func expectedLimitError(inputs, outputs, metadataEntries int, limits driver.Reso
 // enforces no MaxProofBytes, since a single bound would reject every plonkfri
 // proof (see docs/drivers/zkatsnark.md).
 func FuzzActionResourceLimits(f *testing.F) {
-	defaults := driver.DefaultResourceLimits()
+	defaults := putils.DefaultResourceLimits()
 	for _, isIssue := range []bool{true, false} {
 		f.Add(isIssue, 1, 1, 0)
 		f.Add(isIssue, defaults.MaxInputs, 1, 0)
@@ -137,8 +138,8 @@ func FuzzActionResourceLimits(f *testing.F) {
 	// a plain issue with no upgrade inputs
 	f.Add(true, 0, 1, 0)
 
-	custom := driver.ResourceLimits{MaxInputs: 3, MaxOutputs: 4, MaxMetadataEntries: 2}.WithDefaults()
-	limitSets := []driver.ResourceLimits{defaults, custom}
+	custom := putils.ResourceLimits{MaxInputs: 3, MaxOutputs: 4, MaxMetadataEntries: 2}.WithDefaults()
+	limitSets := []putils.ResourceLimits{defaults, custom}
 
 	f.Fuzz(func(t *testing.T, isIssue bool, inputs, outputs, metadataEntries int) {
 		inputs = boundLimitDim(inputs, 0, 512)

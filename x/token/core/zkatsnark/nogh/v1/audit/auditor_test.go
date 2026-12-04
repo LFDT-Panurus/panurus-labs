@@ -9,6 +9,7 @@ package audit_test
 import (
 	"bytes"
 	"context"
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc"
@@ -267,7 +268,7 @@ func (f *fixture) request(tb testing.TB) (*driver.TokenRequest, *driver.TokenReq
 func (f *fixture) check(tb testing.TB) error {
 	tb.Helper()
 	tr, md := f.request(tb)
-	auditor := audit.NewAuditor(logging.MustGetLogger(), noop.NewTracerProvider().Tracer("test"), newMatcher(), f.pp, driver.ResourceLimits{})
+	auditor := audit.NewAuditor(logging.MustGetLogger(), noop.NewTracerProvider().Tracer("test"), newMatcher(), f.pp, putils.ResourceLimits{})
 
 	return auditor.Check(tb.Context(), tr, md, "tx", f.auditTokens)
 }
@@ -688,7 +689,7 @@ func TestAuditor_Structure(t *testing.T) {
 	t.Run("missing metadata entry", func(t *testing.T) {
 		f := newIssueFixture(t, ecc.BN254)
 		tr, _ := f.request(t)
-		auditor := audit.NewAuditor(logging.MustGetLogger(), noop.NewTracerProvider().Tracer("test"), newMatcher(), f.pp, driver.ResourceLimits{})
+		auditor := audit.NewAuditor(logging.MustGetLogger(), noop.NewTracerProvider().Tracer("test"), newMatcher(), f.pp, putils.ResourceLimits{})
 		err := auditor.Check(t.Context(), tr, &driver.TokenRequestMetadata{}, "tx", f.auditTokens)
 		require.ErrorContains(t, err, "structural validation failed")
 	})
@@ -696,7 +697,7 @@ func TestAuditor_Structure(t *testing.T) {
 		f := newIssueFixture(t, ecc.BN254)
 		tr, _ := f.request(t)
 		md := &driver.TokenRequestMetadata{Actions: []*driver.ActionMetadataEntry{{ActionID: 0, TransferMetadata: &driver.TransferMetadata{}}}}
-		auditor := audit.NewAuditor(logging.MustGetLogger(), noop.NewTracerProvider().Tracer("test"), newMatcher(), f.pp, driver.ResourceLimits{})
+		auditor := audit.NewAuditor(logging.MustGetLogger(), noop.NewTracerProvider().Tracer("test"), newMatcher(), f.pp, putils.ResourceLimits{})
 		require.ErrorContains(t, auditor.Check(t.Context(), tr, md, "tx", f.auditTokens), "structural validation failed")
 	})
 	t.Run("extra issue validators run first", func(t *testing.T) {
@@ -708,14 +709,14 @@ func TestAuditor_Structure(t *testing.T) {
 
 			return errors.New("extra validator")
 		}
-		auditor := audit.NewAuditor(logging.MustGetLogger(), noop.NewTracerProvider().Tracer("test"), newMatcher(), f.pp, driver.ResourceLimits{}, extra)
+		auditor := audit.NewAuditor(logging.MustGetLogger(), noop.NewTracerProvider().Tracer("test"), newMatcher(), f.pp, putils.ResourceLimits{}, extra)
 		require.ErrorContains(t, auditor.Check(t.Context(), tr, md, "tx", f.auditTokens), "extra validator")
 		require.True(t, called)
 	})
 	t.Run("resource limits apply", func(t *testing.T) {
 		f := newTransferFixture(t, ecc.BN254)
 		tr, md := f.request(t)
-		auditor := audit.NewAuditor(logging.MustGetLogger(), noop.NewTracerProvider().Tracer("test"), newMatcher(), f.pp, driver.ResourceLimits{MaxOutputs: 1})
+		auditor := audit.NewAuditor(logging.MustGetLogger(), noop.NewTracerProvider().Tracer("test"), newMatcher(), f.pp, putils.ResourceLimits{MaxOutputs: 1})
 		require.ErrorIs(t, auditor.Check(t.Context(), tr, md, "tx", f.auditTokens), snarktoken.ErrTooManyOutputs)
 	})
 }

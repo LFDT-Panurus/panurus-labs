@@ -7,6 +7,7 @@ package validator_test
 
 import (
 	"context"
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"sync"
 	"testing"
 
@@ -369,7 +370,7 @@ func TestDLogUpgrade_NotConfigured(t *testing.T) {
 			tc.mutate(&p)
 			verifier, err := prepared.NewVerifier(&p)
 			require.NoError(t, err)
-			v, err := validator.NewValidator(verifier, nil, driver.ResourceLimits{}.WithDefaults())
+			v, err := validator.NewValidator(verifier, nil, putils.ResourceLimits{}.WithDefaults())
 			require.NoError(t, err)
 			require.ErrorIs(t, v.ValidateIssue(cloneIssue(t, f.Action)), validator.ErrMigrationNotConfigured)
 		})

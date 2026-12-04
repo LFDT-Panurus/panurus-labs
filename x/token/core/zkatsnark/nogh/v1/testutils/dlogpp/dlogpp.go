@@ -62,7 +62,7 @@ type Token struct {
 // under legacy, exactly as the ZKAT-DLOG driver does.
 func Mint(legacy *dlogsetup.PublicParams, owner []byte, tokenType string, value uint64) (*Token, error) {
 	c := mathlib.Curves[legacy.Curve]
-	commitments, metadata, err := dlogtoken.GetTokensWithWitness([]uint64{value}, token2.Type(tokenType), legacy.PedersenGenerators, c)
+	commitments, metadata, err := dlogtoken.GetTokensWithWitness([]uint64{value}, token2.Type(tokenType), legacy.PedersenGenerators, c, legacy.HashID)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to commit ZKAT-DLOG token")
 	}

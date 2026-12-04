@@ -16,6 +16,7 @@ import (
 	math3 "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer"
 	"github.com/LFDT-Panurus/panurus/cmd/tokengen/cobra/pp/common"
 	"github.com/LFDT-Panurus/panurus/cmd/tokengen/cobra/pp/idemix"
 	"github.com/LFDT-Panurus/panurus/token/core"
@@ -41,6 +42,9 @@ type GeneratorArgs struct {
 	// IdemixMSPDirs lists the directories containing the Idemix MSP config (Issuer Public Key).
 	// At least one is required; wallets prefer keys earlier in the list.
 	IdemixMSPDirs []string
+	// LazerMSPDirs lists the directories containing the lazer issuer public key (msp/IssuerPublicKey).
+	// Optional; wallets prefer keys earlier in the list.
+	LazerMSPDirs []string
 	// OutputDir is the directory to output the generated files
 	OutputDir string
 	// Issuers is the list of issuer MSP directories containing the corresponding issuer certificate
@@ -92,6 +96,7 @@ func Cmd() *cobra.Command {
 	flags.StringSliceVarP(&genArgs.Auditors, "auditors", "a", nil, "list of auditor MSP directories containing the corresponding auditor certificate")
 	flags.StringSliceVarP(&genArgs.Issuers, "issuers", "s", nil, "list of issuer MSP directories containing the corresponding issuer certificate")
 	flags.StringSliceVarP(&genArgs.IdemixMSPDirs, "idemix", "i", nil, "list of idemix msp dirs (at least one; earlier entries are preferred by wallets)")
+	flags.StringSliceVarP(&genArgs.LazerMSPDirs, "lazer", "l", nil, "list of lazer issuer dirs (optional; each holds msp/IssuerPublicKey; earlier entries are preferred by wallets)")
 	flags.StringVarP(&genArgs.ProofSystem, "proof-system", "p", DefaultProofSystem, "proof system: groth16, plonk or plonkfri (plonkfri supports only bn254)")
 	flags.StringVarP(&genArgs.Curve, "curve", "c", DefaultCurve, "SNARK curve: bn254 or bls12_381")
 	flags.Uint64VarP(&genArgs.MaxBits, "bits", "b", 64, "maximum bit length of a token value (1..64); changing it changes the circuits")
@@ -147,6 +152,11 @@ func Gen(args *GeneratorArgs) ([]byte, error) {
 		idemixKeys = append(idemixKeys, &pp.IdemixIssuerPublicKey{PublicKey: ipkBytes, Curve: idemixCurve})
 	}
 
+	lazerKeys, err := loadLazerIssuerPublicKeys(args.LazerMSPDirs)
+	if err != nil {
+		return nil, err
+	}
+
 	// issuers and auditors
 	auditors, err := loadIdentities(args.Auditors)
 	if err != nil {
@@ -171,6 +181,7 @@ func Gen(args *GeneratorArgs) ([]byte, error) {
 		MaxBits:                int(args.MaxBits), // #nosec G115 -- checked to be in [1, 64]
 		Precision:              args.Precision,
 		IdemixIssuerPublicKeys: idemixKeys,
+		LazerIssuerPublicKeys:  lazerKeys,
 		Issuers:                issuers,
 		Auditors:               auditors,
 		Extras:                 extras,
@@ -180,6 +191,31 @@ func Gen(args *GeneratorArgs) ([]byte, error) {
 	}
 
 	return writePublicParams(p, args.OutputDir, false)
+}
+
+// loadLazerIssuerPublicKeys reads the lazer issuer public key of every directory: dir/msp/IssuerPublicKey,
+// or dir/IssuerPublicKey. Only the public key is read.
+func loadLazerIssuerPublicKeys(dirs []string) ([]*pp.LazerIssuerPublicKey, error) {
+	keys := make([]*pp.LazerIssuerPublicKey, 0, len(dirs))
+	for _, dir := range dirs {
+		var raw []byte
+		var err error
+		for _, d := range []string{filepath.Join(dir, lazer.ExtraPathElement), dir} {
+			raw, err = os.ReadFile(filepath.Join(d, lazer.ConfigFileIssuerPublicKey))
+			if err == nil {
+				break
+			}
+		}
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to read lazer issuer public key in [%s]", dir)
+		}
+		if len(raw) == 0 {
+			return nil, errors.Errorf("empty lazer issuer public key in [%s]", dir)
+		}
+		keys = append(keys, &pp.LazerIssuerPublicKey{PublicKey: raw})
+	}
+
+	return keys, nil
 }
 
 // setupNotice returns the trust caveat that applies to the setup of the passed proof system.
