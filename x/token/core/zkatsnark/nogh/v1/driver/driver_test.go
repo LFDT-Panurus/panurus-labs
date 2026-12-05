@@ -7,9 +7,10 @@ SPDX-License-Identifier: Apache-2.0
 package driver_test
 
 import (
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"sync"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	zkatsnarkdriver "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/driver"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils"

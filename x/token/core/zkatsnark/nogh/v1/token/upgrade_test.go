@@ -7,8 +7,9 @@ package token_test
 
 import (
 	"context"
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	fabtoken "github.com/LFDT-Panurus/panurus/token/core/fabtoken/v1"

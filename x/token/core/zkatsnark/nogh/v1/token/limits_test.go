@@ -6,9 +6,10 @@ SPDX-License-Identifier: Apache-2.0
 package token_test
 
 import (
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"strings"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"

@@ -9,8 +9,9 @@ package audit_test
 import (
 	"bytes"
 	"context"
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/stretchr/testify/require"

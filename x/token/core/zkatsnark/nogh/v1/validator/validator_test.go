@@ -8,9 +8,10 @@ package validator_test
 import (
 	"context"
 	cryptorand "crypto/rand"
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"sync"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 	"github.com/stretchr/testify/require"

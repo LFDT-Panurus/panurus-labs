@@ -8,8 +8,9 @@ package regression
 
 import (
 	"context"
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"

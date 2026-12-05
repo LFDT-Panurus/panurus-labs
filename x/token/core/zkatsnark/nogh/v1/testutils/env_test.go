@@ -9,10 +9,11 @@ package testutils
 import (
 	"encoding/base64"
 	"encoding/json"
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"os"
 	"path/filepath"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/stretchr/testify/assert"

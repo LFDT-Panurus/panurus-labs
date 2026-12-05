@@ -9,9 +9,10 @@ package zkatsnark
 import (
 	"bytes"
 	"context"
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"math"
 	"time"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/audit"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"

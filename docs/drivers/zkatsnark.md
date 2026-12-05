@@ -933,4 +933,4 @@ The driver follows the Panurus documents below. The Labs copy does not change th
   [debug guide](https://github.com/LFDT-Panurus/panurus/blob/main/docs/development/debug-integration-tests.md).
   Use the `chaguar` targets above. A transient TMS (the `zkatsnark-32bits` upgrade target) shares the namespace
   of the default TMS and is not installed at bring-up. On an `integration-docker-images` failure, check that the
-  committer test-node image carries the `hyperledger/fabric-x-committer-test-node` tag.
+  committer test-node image `ghcr.io/chaguar/committer-test-node` was pulled in the version FSC expects (`CHAGUAR_COMMITTER_VERSION`).

@@ -8,10 +8,11 @@ package zkatsnark_test
 
 import (
 	"context"
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"strconv"
 	"sync"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	zkatsnark "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"

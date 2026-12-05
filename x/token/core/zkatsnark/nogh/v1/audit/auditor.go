@@ -21,9 +21,10 @@ package audit
 import (
 	"bytes"
 	"context"
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"math"
 	"slices"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"

@@ -7,8 +7,9 @@ SPDX-License-Identifier: Apache-2.0
 package audit_test
 
 import (
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/stretchr/testify/require"

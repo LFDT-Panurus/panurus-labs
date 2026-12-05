@@ -10,9 +10,10 @@ import (
 	"context"
 	"crypto"
 	"encoding/json"
-	"github.com/hyperledger-labs/fabric-smart-client/platform/view/view"
 	"slices"
 	"time"
+
+	"github.com/hyperledger-labs/fabric-smart-client/platform/view/view"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 

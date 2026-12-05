@@ -7,9 +7,10 @@ SPDX-License-Identifier: Apache-2.0
 package zkatsnark
 
 import (
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"math"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
 	"github.com/stretchr/testify/require"

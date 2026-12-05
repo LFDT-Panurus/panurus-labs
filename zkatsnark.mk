@@ -25,14 +25,14 @@ unit-tests-zkatsnark-regression:
 FABRIC_VERSION ?= 3.1.4
 FABRIC_CA_VERSION ?= 1.5.7
 FABRIC_TWO_DIGIT_VERSION = $(shell echo $(FABRIC_VERSION) | cut -d '.' -f 1,2)
-FABRIC_X_TOOLS_VERSION ?= v1.0.3
-FABRIC_X_COMMITTER_VERSION ?= 1.0.7
+CHAGUAR_TOOLS_VERSION ?= v1.0.4
+CHAGUAR_COMMITTER_VERSION ?= 1.0.8
 
 # The fabric binaries live outside the repository tree (chaincode packaging needs a stable path).
 FABRIC_BINARY_BASE ?= $(abspath $(TOP)/../fabric)
 FAB_BINS ?= $(FABRIC_BINARY_BASE)/bin
-# FSC's fabric-x network looks up fxconfig and configtxgen in the fabric-x subdirectory of FAB_BINS.
-FAB_BINS_FABRIC_X = $(FAB_BINS)/fabric-x
+# FSC's Chaguar network looks up fxconfig and configtxgen in the chaguar subdirectory of FAB_BINS.
+FAB_BINS_CHAGUAR = $(FAB_BINS)/chaguar
 
 # ginkgo options and label filter of the integration suite (labels T1, T2, ..., or "T1 && websocket")
 GINKGO_TEST_OPTS ?=
@@ -47,26 +47,25 @@ download-fabric:
 	./ci/scripts/download_fabric.sh $(FABRIC_BINARY_BASE) $(FABRIC_VERSION) $(FABRIC_CA_VERSION)
 
 .PHONY: fxconfig
-# install fxconfig into $(FAB_BINS_FABRIC_X)
+# install fxconfig into $(FAB_BINS_CHAGUAR)
 fxconfig:
-	@mkdir -p $(FAB_BINS_FABRIC_X)
-	@env GOBIN=$(FAB_BINS_FABRIC_X) go install github.com/hyperledger/fabric-x/tools/fxconfig@$(FABRIC_X_TOOLS_VERSION)
+	@mkdir -p $(FAB_BINS_CHAGUAR)
+	@env GOBIN=$(FAB_BINS_CHAGUAR) go install github.com/hyperledger/fabric-x/tools/fxconfig@$(CHAGUAR_TOOLS_VERSION)
 
 .PHONY: configtxgen
-# install the fabric-x configtxgen into $(FAB_BINS_FABRIC_X)
+# install the Chaguar configtxgen into $(FAB_BINS_CHAGUAR)
 configtxgen:
-	@mkdir -p $(FAB_BINS_FABRIC_X)
-	@env GOBIN=$(FAB_BINS_FABRIC_X) go install github.com/hyperledger/fabric-x/tools/configtxgen@$(FABRIC_X_TOOLS_VERSION)
+	@mkdir -p $(FAB_BINS_CHAGUAR)
+	@env GOBIN=$(FAB_BINS_CHAGUAR) go install github.com/hyperledger/fabric-x/tools/configtxgen@$(CHAGUAR_TOOLS_VERSION)
 
 .PHONY: integration-docker-images
-# pull the docker images of the integration tests (fabric and fabric-x committer)
+# pull the docker images of the integration tests (fabric and the Chaguar committer)
 integration-docker-images:
 	docker pull ghcr.io/hyperledger/fabric-baseos:$(FABRIC_TWO_DIGIT_VERSION)
 	docker image tag ghcr.io/hyperledger/fabric-baseos:$(FABRIC_TWO_DIGIT_VERSION) hyperledger/fabric-baseos:latest
 	docker pull ghcr.io/hyperledger/fabric-ccenv:$(FABRIC_TWO_DIGIT_VERSION)
 	docker image tag ghcr.io/hyperledger/fabric-ccenv:$(FABRIC_TWO_DIGIT_VERSION) hyperledger/fabric-ccenv:latest
-	docker pull ghcr.io/hyperledger/fabric-x-committer-test-node:$(FABRIC_X_COMMITTER_VERSION)
-	docker tag ghcr.io/hyperledger/fabric-x-committer-test-node:$(FABRIC_X_COMMITTER_VERSION) hyperledger/fabric-x-committer-test-node:$(FABRIC_X_COMMITTER_VERSION)
+	docker pull ghcr.io/chaguar/committer-test-node:$(CHAGUAR_COMMITTER_VERSION)
 
 .PHONY: integration-tests-chaguar-zkatsnark
 # run the zkatsnark integration suite. TEST_FILTER is a ginkgo label filter, e.g. TEST_FILTER="T1".

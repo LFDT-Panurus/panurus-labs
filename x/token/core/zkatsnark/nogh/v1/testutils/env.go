@@ -10,11 +10,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"maps"
 	"os"
 	"strconv"
 	"sync/atomic"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 	"go.opentelemetry.io/otel/trace/noop"

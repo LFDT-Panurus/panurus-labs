@@ -8,8 +8,9 @@ package zkatsnark_test
 
 import (
 	"context"
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	"github.com/stretchr/testify/require"
 

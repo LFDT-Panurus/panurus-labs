@@ -7,9 +7,10 @@ package validator_test
 
 import (
 	"context"
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"sync"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	mathlib "github.com/IBM/mathlib"
 	"github.com/consensys/gnark-crypto/ecc"

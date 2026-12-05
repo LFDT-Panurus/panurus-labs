@@ -10,13 +10,14 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/json"
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"maps"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"

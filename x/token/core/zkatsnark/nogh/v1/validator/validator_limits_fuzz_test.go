@@ -6,9 +6,10 @@ SPDX-License-Identifier: Apache-2.0
 package validator_test
 
 import (
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"strconv"
 	"testing"
+
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
