@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	mathlib "github.com/IBM/mathlib"
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
@@ -369,7 +371,7 @@ func TestDLogUpgrade_NotConfigured(t *testing.T) {
 			tc.mutate(&p)
 			verifier, err := prepared.NewVerifier(&p)
 			require.NoError(t, err)
-			v, err := validator.NewValidator(verifier, nil, driver.ResourceLimits{}.WithDefaults())
+			v, err := validator.NewValidator(verifier, nil, putils.ResourceLimits{}.WithDefaults())
 			require.NoError(t, err)
 			require.ErrorIs(t, v.ValidateIssue(cloneIssue(t, f.Action)), validator.ErrMigrationNotConfigured)
 		})

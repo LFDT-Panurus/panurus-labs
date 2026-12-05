@@ -9,6 +9,8 @@ package audit_test
 import (
 	"testing"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -63,7 +65,7 @@ func FuzzAuditorCheckNoPanic(f *testing.F) {
 	f.Add([]byte{0x0a, 0x00}, []byte{0x0a, 0x00})
 
 	p := newPP(ecc.BN254, issuer)
-	auditor := audit.NewAuditor(logging.MustGetLogger(), noop.NewTracerProvider().Tracer("fuzz"), newMatcher(), p, driver.ResourceLimits{})
+	auditor := audit.NewAuditor(logging.MustGetLogger(), noop.NewTracerProvider().Tracer("fuzz"), newMatcher(), p, putils.ResourceLimits{})
 
 	f.Fuzz(func(t *testing.T, rawTR, rawMD []byte) {
 		t.Helper()

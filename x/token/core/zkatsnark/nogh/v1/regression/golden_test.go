@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/proto"
@@ -161,7 +163,7 @@ func testGoldenConfig(t *testing.T, c goldenConfig) {
 // goldenLedger returns the ledger the transfer inputs of tc are looked up in:
 // tc.Ledger when frozen, otherwise (reduced configurations) the InputTokens
 // carried by the request, which the generator checked to be identical.
-func goldenLedger(t *testing.T, tc *testutils.TestCase, tr *driver.TokenRequest, limits driver.ResourceLimits) driver.Ledger {
+func goldenLedger(t *testing.T, tc *testutils.TestCase, tr *driver.TokenRequest, limits putils.ResourceLimits) driver.Ledger {
 	t.Helper()
 	state := map[string][]byte{}
 	if tc.Ledger != nil {
@@ -224,7 +226,7 @@ func checkActionKinds(t *testing.T, name string, actions []any) {
 // checkActionRoundTrip checks that the i-th action deserializes and
 // re-serializes to its frozen bytes. Protobuf map ordering is not
 // deterministic, so actions with metadata are compared as decoded messages.
-func checkActionRoundTrip(t *testing.T, i int, a *driver.TypedAction, limits driver.ResourceLimits) {
+func checkActionRoundTrip(t *testing.T, i int, a *driver.TypedAction, limits putils.ResourceLimits) {
 	t.Helper()
 	var (
 		reencoded []byte
@@ -285,7 +287,7 @@ func flipLastByte(b []byte) []byte {
 	return out
 }
 
-func checkTamperedIssue(t *testing.T, v *validator.Validator, tc *testutils.TestCase, limits driver.ResourceLimits) {
+func checkTamperedIssue(t *testing.T, v *validator.Validator, tc *testutils.TestCase, limits putils.ResourceLimits) {
 	t.Helper()
 	raw := firstAction(t, tc)
 	load := func() *snarktoken.IssueAction {
@@ -311,7 +313,7 @@ func checkTamperedIssue(t *testing.T, v *validator.Validator, tc *testutils.Test
 	require.Error(t, v.ValidateIssue(ia), "tampered output commitment")
 }
 
-func checkTamperedTransfer(t *testing.T, v *validator.Validator, tc *testutils.TestCase, limits driver.ResourceLimits) {
+func checkTamperedTransfer(t *testing.T, v *validator.Validator, tc *testutils.TestCase, limits putils.ResourceLimits) {
 	t.Helper()
 	raw := firstAction(t, tc)
 	load := func() *snarktoken.TransferAction {

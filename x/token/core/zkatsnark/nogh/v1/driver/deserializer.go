@@ -19,6 +19,8 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509"
 	htlc2 "github.com/LFDT-Panurus/panurus/token/services/interop/htlc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer"
 )
 
 // Deserializer deserializes verifiers associated with issuers, owners, and auditors.
@@ -45,6 +47,21 @@ func NewDeserializer(ppp *pp.PublicParams) (*Deserializer, error) {
 		des.AddTypedVerifierDeserializer(idemixnym.IdentityType, deserializer.NewTypedIdentityVerifierDeserializer(idemixNymDes, idemixNymDes))
 	}
 
+	if len(ppp.LazerIssuerPublicKeys) != 0 {
+		issuers := &lazerIssuers{}
+		for i, key := range ppp.LazerIssuerPublicKeys {
+			if key == nil {
+				return nil, errors.Errorf("nil lazer issuer public key at index [%d]", i)
+			}
+			lazerDes, err := lazer.NewDeserializer(key.PublicKey)
+			if err != nil {
+				return nil, errors.Wrapf(err, "failed getting lazer deserializer for issuer public key at index [%d]", i)
+			}
+			issuers.deserializers = append(issuers.deserializers, lazerDes)
+		}
+		des.AddTypedVerifierDeserializer(lazer.IdentityType, deserializer.NewTypedIdentityVerifierDeserializer(issuers, issuers))
+	}
+
 	des.AddTypedVerifierDeserializer(x509.IdentityType, deserializer.NewTypedIdentityVerifierDeserializer(&x509.IdentityDeserializer{}, &x509.AuditMatcherDeserializer{}))
 	des.AddTypedVerifierDeserializer(htlc2.ScriptType, htlc.NewTypedIdentityDeserializer(des))
 	des.AddTypedVerifierDeserializer(multisig.Multisig, multisig.NewTypedIdentityDeserializer(des, des))
@@ -69,6 +86,7 @@ func NewEIDRHDeserializer() *EIDRHDeserializer {
 	d := deserializer.NewEIDRHDeserializer()
 	d.AddDeserializer(idemix.IdentityType, &idemix.AuditInfoDeserializer{})
 	d.AddDeserializer(idemixnym.IdentityType, &idemixnym.AuditInfoDeserializer{})
+	d.AddDeserializer(lazer.IdentityType, &lazer.AuditInfoDeserializer{})
 	d.AddDeserializer(x509.IdentityType, &x509.AuditInfoDeserializer{})
 	d.AddDeserializer(htlc2.ScriptType, htlc.NewAuditDeserializer(d))
 	d.AddDeserializer(multisig.Multisig, &multisig.AuditInfoDeserializer{})

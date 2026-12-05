@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	zkatsnark "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
@@ -82,7 +84,7 @@ func setupOrchestrator(tb testing.TB) (*pp.PublicParams, *prover.Orchestrator, *
 			return
 		}
 
-		val, err := validator.NewValidator(verifierParams, nil, driver.ResourceLimits{}.WithDefaults())
+		val, err := validator.NewValidator(verifierParams, nil, putils.ResourceLimits{}.WithDefaults())
 		if err != nil {
 			orchestratorErr = err
 

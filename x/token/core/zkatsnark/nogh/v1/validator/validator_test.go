@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 	"github.com/stretchr/testify/require"
 
@@ -120,7 +122,7 @@ func buildFixture(cfg e2eConfig) (*e2eFixture, error) {
 		prover.NewSpendProver(proverParams),
 		prover.NewOutputProver(proverParams),
 	)
-	val, err := validator.NewValidator(verifierParams, nil, driver.ResourceLimits{}.WithDefaults())
+	val, err := validator.NewValidator(verifierParams, nil, putils.ResourceLimits{}.WithDefaults())
 	if err != nil {
 		return nil, err
 	}

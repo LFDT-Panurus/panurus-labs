@@ -10,6 +10,8 @@ import (
 	"context"
 	"testing"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	"github.com/stretchr/testify/require"
 
 	zkatsnark "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1"
@@ -90,7 +92,7 @@ func TestIssueService_UpgradeRejections(t *testing.T) {
 	t.Run("too many outputs", func(t *testing.T) {
 		// 0xff01 = 65281 = 256*255 + 1: 257 outputs of at most 255 are needed
 		opts := &driver.IssueOptions{TokensUpgradeRequest: fabtokenUpgradeRequest(t, "0xff01"), Wallet: wallet}
-		maxOutputs := driver.ResourceLimits{}.WithDefaults().MaxOutputs
+		maxOutputs := putils.ResourceLimits{}.WithDefaults().MaxOutputs
 		require.Equal(t, 256, maxOutputs)
 		require.ErrorContains(t, issue(newService(acceptAllUpgrades{}), recipient, opts), "total value [65281] needs [257] outputs of at most [255], exceeding the limit of [256] outputs")
 		require.Zero(t, wallet.GetIssuerIdentityCallCount(), "refused before resolving the issuer and proving")

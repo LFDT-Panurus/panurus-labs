@@ -224,7 +224,7 @@ func (s *IssueService) maxOutputs() int {
 		return s.Validator.Limits.WithDefaults().MaxOutputs
 	}
 
-	return driver.ResourceLimits{}.WithDefaults().MaxOutputs
+	return utils.ResourceLimits{}.WithDefaults().MaxOutputs
 }
 
 // splitUpgradeTotal splits total into k = ceil(total/maxValue) values, each in

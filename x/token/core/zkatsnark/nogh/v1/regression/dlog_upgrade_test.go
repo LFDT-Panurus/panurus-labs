@@ -10,6 +10,8 @@ import (
 	"context"
 	"testing"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 	"github.com/stretchr/testify/require"
@@ -19,7 +21,6 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
-	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	"github.com/LFDT-Panurus/panurus/token/services/network/common/rws/keys"
 	"github.com/LFDT-Panurus/panurus/token/services/network/common/rws/translator"
@@ -83,7 +84,7 @@ func TestDLogUpgrade_Lifecycle(t *testing.T) {
 	require.NoError(t, noAuditor.SetAuditors(nil))
 	verifier, err := prepared.NewVerifier(&noAuditor)
 	require.NoError(t, err)
-	val, err := validator.NewValidator(verifier, &testDeserializer{}, driver.ResourceLimits{}.WithDefaults())
+	val, err := validator.NewValidator(verifier, &testDeserializer{}, putils.ResourceLimits{}.WithDefaults())
 	require.NoError(t, err)
 	ledger := &testLedger{tokens: map[string][]byte{spend.InputIDs[0].String(): ser}}
 	require.NoError(t, verifyTransfer(t, val, ledger, "spend-tx", spend))

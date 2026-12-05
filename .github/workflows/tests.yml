@@ -59,6 +59,17 @@ jobs:
           go-version-file: "tools/go.mod"
           cache-dependency-path: "**/go.sum"
 
+      # zkatsnark links the lazer identity module, which uses cgo and liblazer.a.
+      # Not cached: lazer is built with -march=native.
+      - name: Install lazer build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake unzip patch git libgmp-dev libmpfr-dev
+
+      - name: Build and install lazer
+        run: make lazer-install
+
       - name: Set up tools
         run: make install-tools
 
@@ -82,6 +93,17 @@ jobs:
         with:
           go-version-file: "tools/go.mod"
           cache-dependency-path: "**/go.sum"
+
+      # zkatsnark links the lazer identity module, which uses cgo and liblazer.a.
+      # Not cached: lazer is built with -march=native.
+      - name: Install lazer build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake unzip patch git libgmp-dev libmpfr-dev
+
+      - name: Build and install lazer
+        run: make lazer-install
 
       - name: Run unit tests
         run: make unit-tests
@@ -108,6 +130,17 @@ jobs:
           go-version-file: "x/token/core/zkatsnark/go.mod"
           cache-dependency-path: "**/go.sum"
 
+      # zkatsnark links the lazer identity module, which uses cgo and liblazer.a.
+      # Not cached: lazer is built with -march=native.
+      - name: Install lazer build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake unzip patch git libgmp-dev libmpfr-dev
+
+      - name: Build and install lazer
+        run: make lazer-install
+
       - name: Unit tests (race), shard ${{ matrix.shard }}
         run: make unit-tests-zkatsnark ZKATSNARK_SHARD=${{ matrix.shard }}
 
@@ -126,6 +159,17 @@ jobs:
         with:
           go-version-file: "x/token/core/zkatsnark/go.mod"
           cache-dependency-path: "**/go.sum"
+
+      # zkatsnark links the lazer identity module, which uses cgo and liblazer.a.
+      # Not cached: lazer is built with -march=native.
+      - name: Install lazer build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake unzip patch git libgmp-dev libmpfr-dev
+
+      - name: Build and install lazer
+        run: make lazer-install
 
       - name: Regression tests (race)
         run: make unit-tests-zkatsnark-regression

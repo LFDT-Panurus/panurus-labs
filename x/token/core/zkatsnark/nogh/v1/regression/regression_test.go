@@ -18,6 +18,8 @@ import (
 	"sync"
 	"testing"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 	"github.com/stretchr/testify/require"
 
@@ -258,7 +260,7 @@ func TestIssueAction_ValidatesSuccessfully(t *testing.T) {
 
 	action, _ := buildIssueAction(t, issuer, "USD", []uint64{100}, [][]byte{owner})
 
-	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, driver.ResourceLimits{})
+	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, putils.ResourceLimits{})
 	require.NoError(t, err)
 
 	err = val.ValidateIssue(action)
@@ -277,7 +279,7 @@ func TestIssueAction_TwoOutputs_ValidatesSuccessfully(t *testing.T) {
 		[][]byte{typedID(t, "alice"), typedID(t, "bob")},
 	)
 
-	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, driver.ResourceLimits{})
+	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, putils.ResourceLimits{})
 	require.NoError(t, err)
 
 	err = val.ValidateIssue(action)
@@ -304,7 +306,7 @@ func TestTransferAction_ValidatesSuccessfully(t *testing.T) {
 		[][]byte{typedID(t, "bob"), owner},
 	)
 
-	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, driver.ResourceLimits{})
+	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, putils.ResourceLimits{})
 	require.NoError(t, err)
 
 	err = val.ValidateTransfer(action)
@@ -332,7 +334,7 @@ func TestTransferAction_MultipleInputs_ValidatesSuccessfully(t *testing.T) {
 		[][]byte{typedID(t, "bob")},
 	)
 
-	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, driver.ResourceLimits{})
+	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, putils.ResourceLimits{})
 	require.NoError(t, err)
 
 	err = val.ValidateTransfer(action)
@@ -401,7 +403,7 @@ func TestTransferAction_CommonValidator_SignaturesConsumed(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create validator via the common framework
-	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, driver.ResourceLimits{}.WithDefaults())
+	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, putils.ResourceLimits{}.WithDefaults())
 	require.NoError(t, err)
 
 	// VerifyTokenRequestFromRaw exercises the full framework path:
@@ -481,7 +483,7 @@ func TestTransferAction_CommonValidator_TwoInputs_SignaturesConsumed(t *testing.
 	raw, err := tr.Bytes()
 	require.NoError(t, err)
 
-	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, driver.ResourceLimits{}.WithDefaults())
+	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, putils.ResourceLimits{}.WithDefaults())
 	require.NoError(t, err)
 
 	_, _, err = val.VerifyTokenRequestFromRaw(
@@ -538,7 +540,7 @@ func TestTransferAction_MissingInputIDs_Fails(t *testing.T) {
 	raw, err := tr.Bytes()
 	require.NoError(t, err)
 
-	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, driver.ResourceLimits{}.WithDefaults())
+	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, putils.ResourceLimits{}.WithDefaults())
 	require.NoError(t, err)
 
 	_, _, err = val.VerifyTokenRequestFromRaw(
@@ -567,7 +569,7 @@ func typedID(t *testing.T, name string) []byte {
 func TestFabtokenInPlaceUpgrade_Lifecycle(t *testing.T) {
 	setupShared(t)
 	ledger := &testLedger{tokens: map[string][]byte{}}
-	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, driver.ResourceLimits{}.WithDefaults())
+	val, err := validator.NewValidator(sharedVerifierParams, &testDeserializer{}, putils.ResourceLimits{}.WithDefaults())
 	require.NoError(t, err)
 	alice, bob := typedID(t, "alice"), typedID(t, "bob")
 

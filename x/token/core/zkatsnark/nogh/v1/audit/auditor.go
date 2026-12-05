@@ -24,6 +24,8 @@ import (
 	"math"
 	"slices"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
@@ -80,7 +82,7 @@ func NewAuditor(
 	tracer trace.Tracer,
 	infoMatcher InfoMatcher,
 	p *pp.PublicParams,
-	limits driver.ResourceLimits,
+	limits putils.ResourceLimits,
 	extraIssueValidators ...ValidateIssueAuditFunc,
 ) *Auditor {
 	issueValidators := append(slices.Clone(extraIssueValidators), IssueAuditValidate(infoMatcher, p))

@@ -6,7 +6,7 @@ Idemix, but is built on a lattice-based anonymous credential
 ([lazer](https://github.com/lazer-crypto/lazer), CBDC scheme) instead of pairings.
 
 !!! warning "Status: experimental"
-    The module is not wired into any token driver, there is no revocation, the unforgeability of
+    The module is wired into the zkatsnark driver for owner wallets only, there is no revocation, the unforgeability of
     credentials is argued but not proven, and the commitment parameters have not been through a
     lattice-estimator review (see [Open issues](#open-issues)). Do not use it in production.
 
@@ -547,7 +547,7 @@ they differ, and `TestParamsMatchConstants`/`TestParamsCheck` fail. lazer's Pyth
 
 ## Not done
 
-Driver, public-parameter (`IdemixIssuerPublicKeys` equivalent) and integration (`nwo`) wiring, a SKI cleanup
+Integration (`nwo`) wiring, a SKI cleanup
 provider, revocation (the RH is committed but not checked against a list), a per-message presentation signature
 mode, and sending the presentation once per transaction (with one signature per pseudonym each signature carries
 its own presentation, about 36.5 KB).

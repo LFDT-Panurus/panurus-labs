@@ -61,6 +61,17 @@ jobs:
           go-version-file: "go/src/github.com/LFDT-Panurus/panurus-labs/x/integration/go.mod"
           cache-dependency-path: "**/go.sum"
 
+      # zkatsnark links the lazer identity module, which uses cgo and liblazer.a.
+      # Not cached: lazer is built with -march=native.
+      - name: Install lazer build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake unzip patch git libgmp-dev libmpfr-dev
+
+      - name: Build and install lazer
+        run: make lazer-install
+
       - name: Install ginkgo
         run: go install github.com/onsi/ginkgo/v2/ginkgo@v2.32.0
 

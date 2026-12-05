@@ -22,6 +22,8 @@ import (
 	nbenchmark "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/benchmark"
 	dlogsetup "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/setup"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer"
 )
 
 // Signer and OwnerIdentity are the generic x509/ECDSA and idemix(nym) identity
@@ -103,7 +105,7 @@ type SetupParams struct {
 	IdemixTestdataPath string
 	// CurveIDs lists the zkatsnark outer (SNARK) curves to build configurations for.
 	CurveIDs []ecc.ID
-	// OwnerIdentityType selects idemix or idemixnym owner identities.
+	// OwnerIdentityType selects idemix, idemixnym or lazer owner identities.
 	OwnerIdentityType identity.Type
 	// ProofSystem selects the ZK proof system ("groth16" or "plonk"). Empty
 	// defaults to pp.DefaultPublicParams's "groth16", preserving existing
@@ -163,7 +165,13 @@ func newSetupConfigurationsWithParams(params SetupParams, registerIssuer bool) (
 		}
 
 		idemixPath := params.IdemixTestdataPath + "/" + idemixSubdir + "/idemix"
-		oID, err := LoadOwnerIdentityByType(context.Background(), idemixPath, mathCurveID, params.OwnerIdentityType)
+		var oID *nbenchmark.OwnerIdentity
+		var lazerIPK []byte
+		if params.OwnerIdentityType == lazer.IdentityType {
+			oID, lazerIPK, err = LoadLazerOwnerIdentity(context.Background())
+		} else {
+			oID, err = LoadOwnerIdentityByType(context.Background(), idemixPath, mathCurveID, params.OwnerIdentityType)
+		}
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed loading owner identity for curve [%s]", curveID)
 		}
@@ -194,6 +202,9 @@ func newSetupConfigurationsWithParams(params SetupParams, registerIssuer bool) (
 		}
 		p.IdemixIssuerPublicKeys = []*pp.IdemixIssuerPublicKey{
 			{PublicKey: idemixIssuerPK, Curve: mathCurveID},
+		}
+		if lazerIPK != nil {
+			p.LazerIssuerPublicKeys = []*pp.LazerIssuerPublicKey{{PublicKey: lazerIPK}}
 		}
 		p, err = setup.SetupAll(p)
 		if err != nil {

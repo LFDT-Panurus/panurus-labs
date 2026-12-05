@@ -8,6 +8,7 @@ package driver
 
 import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer"
 	"github.com/LFDT-Panurus/panurus/token/core"
 	"github.com/LFDT-Panurus/panurus/token/core/common/metrics"
 	"github.com/LFDT-Panurus/panurus/token/driver"
@@ -24,7 +25,6 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/observability"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 	"github.com/hyperledger-labs/fabric-smart-client/platform/view/services/metrics/disabled"
-	"github.com/hyperledger-labs/fabric-smart-client/platform/view/view"
 )
 
 // BaseWalletServiceFactory builds zkatsnark wallet services from public parameters.
@@ -39,8 +39,8 @@ func (d *BaseWalletServiceFactory) NewWalletService(
 	storageProvider identity.StorageProvider,
 	qe driver.QueryEngine,
 	logger logging.Logger,
-	fscIdentity view.Identity,
-	networkDefaultIdentity view.Identity,
+	fscIdentity driver.Identity,
+	networkDefaultIdentity driver.Identity,
 	publicParams driver.PublicParameters,
 	ignoreRemote bool,
 	metricsProvider metrics.Provider,
@@ -82,7 +82,7 @@ func (d *BaseWalletServiceFactory) NewWalletService(
 	)
 	roleFactory.SetSignerRouter(signerRouter)
 
-	kmps := make([]membership.KeyManagerProvider, 0, len(ppp.IdemixIssuerPublicKeys)+1)
+	kmps := make([]membership.KeyManagerProvider, 0, len(ppp.IdemixIssuerPublicKeys)+len(ppp.LazerIssuerPublicKeys)+1)
 	for _, key := range ppp.IdemixIssuerPublicKeys {
 		idemixKeyStore, err := msp2.NewKeyStore(key.Curve, baseKeyStore)
 		if err != nil {
@@ -96,6 +96,9 @@ func (d *BaseWalletServiceFactory) NewWalletService(
 			identityDB,
 		)
 		kmps = append(kmps, kmp)
+	}
+	for _, key := range ppp.LazerIssuerPublicKeys {
+		kmps = append(kmps, lazer.NewKeyManagerProvider(key.PublicKey, baseKeyStore, identityDB, identityConfig, ignoreRemote))
 	}
 	keyStore := x509.NewKeyStore(baseKeyStore)
 	kmps = append(kmps, x509.NewKeyManagerProvider(identityConfig, keyStore, ignoreRemote))
