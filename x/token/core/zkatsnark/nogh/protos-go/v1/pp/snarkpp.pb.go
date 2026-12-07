@@ -83,6 +83,53 @@ func (x *IdemixIssuerPublicKey) GetCurveId() uint64 {
 	return 0
 }
 
+// LazerIssuerPublicKey contains the public key of a post-quantum lazer issuer.
+// This is used for pseudonymous owner identities in the wallet service.
+type LazerIssuerPublicKey struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// public_key is the serialized lazer issuer public key
+	PublicKey     []byte `protobuf:"bytes,1,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LazerIssuerPublicKey) Reset() {
+	*x = LazerIssuerPublicKey{}
+	mi := &file_snarkpp_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LazerIssuerPublicKey) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LazerIssuerPublicKey) ProtoMessage() {}
+
+func (x *LazerIssuerPublicKey) ProtoReflect() protoreflect.Message {
+	mi := &file_snarkpp_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LazerIssuerPublicKey.ProtoReflect.Descriptor instead.
+func (*LazerIssuerPublicKey) Descriptor() ([]byte, []int) {
+	return file_snarkpp_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *LazerIssuerPublicKey) GetPublicKey() []byte {
+	if x != nil {
+		return x.PublicKey
+	}
+	return nil
+}
+
 // PublicParameters holds every parameter shared between the prover and the
 // validator for the zkatsnark driver.
 //
@@ -132,13 +179,16 @@ type PublicParameters struct {
 	// public parameters whose outputs can be upgraded to zkatsnark; empty when
 	// ZKAT-DLOG upgrades are not supported
 	LegacyDlogPublicParams []byte `protobuf:"bytes,19,opt,name=legacy_dlog_public_params,json=legacyDlogPublicParams,proto3" json:"legacy_dlog_public_params,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// lazer_issuer_public_keys lists lazer issuer public keys for post-quantum owner identities.
+	// Wallets should prefer keys with lower array indices.
+	LazerIssuerPublicKeys []*LazerIssuerPublicKey `protobuf:"bytes,20,rep,name=lazer_issuer_public_keys,json=lazerIssuerPublicKeys,proto3" json:"lazer_issuer_public_keys,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *PublicParameters) Reset() {
 	*x = PublicParameters{}
-	mi := &file_snarkpp_proto_msgTypes[1]
+	mi := &file_snarkpp_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -150,7 +200,7 @@ func (x *PublicParameters) String() string {
 func (*PublicParameters) ProtoMessage() {}
 
 func (x *PublicParameters) ProtoReflect() protoreflect.Message {
-	mi := &file_snarkpp_proto_msgTypes[1]
+	mi := &file_snarkpp_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -163,7 +213,7 @@ func (x *PublicParameters) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublicParameters.ProtoReflect.Descriptor instead.
 func (*PublicParameters) Descriptor() ([]byte, []int) {
-	return file_snarkpp_proto_rawDescGZIP(), []int{1}
+	return file_snarkpp_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *PublicParameters) GetLabel() string {
@@ -299,6 +349,13 @@ func (x *PublicParameters) GetLegacyDlogPublicParams() []byte {
 	return nil
 }
 
+func (x *PublicParameters) GetLazerIssuerPublicKeys() []*LazerIssuerPublicKey {
+	if x != nil {
+		return x.LazerIssuerPublicKeys
+	}
+	return nil
+}
+
 var File_snarkpp_proto protoreflect.FileDescriptor
 
 const file_snarkpp_proto_rawDesc = "" +
@@ -307,7 +364,10 @@ const file_snarkpp_proto_rawDesc = "" +
 	"\x15IdemixIssuerPublicKey\x12\x1d\n" +
 	"\n" +
 	"public_key\x18\x01 \x01(\fR\tpublicKey\x12\x19\n" +
-	"\bcurve_id\x18\x02 \x01(\x04R\acurveId\"\xe8\a\n" +
+	"\bcurve_id\x18\x02 \x01(\x04R\acurveId\"5\n" +
+	"\x14LazerIssuerPublicKey\x12\x1d\n" +
+	"\n" +
+	"public_key\x18\x01 \x01(\fR\tpublicKey\"\xdc\b\n" +
 	"\x10PublicParameters\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12%\n" +
 	"\x0escheme_version\x18\x02 \x01(\rR\rschemeVersion\x120\n" +
@@ -328,7 +388,8 @@ const file_snarkpp_proto_rawDesc = "" +
 	"\bmax_bits\x18\x10 \x01(\rR\amaxBits\x12u\n" +
 	"\x19idemix_issuer_public_keys\x18\x11 \x03(\v2:.fabric_token_sdk.token.zkatsnark.v1.IdemixIssuerPublicKeyR\x16idemixIssuerPublicKeys\x12i\n" +
 	"\fextra_params\x18\x12 \x03(\v2F.fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntryR\vextraParams\x129\n" +
-	"\x19legacy_dlog_public_params\x18\x13 \x01(\fR\x16legacyDlogPublicParams\x1a>\n" +
+	"\x19legacy_dlog_public_params\x18\x13 \x01(\fR\x16legacyDlogPublicParams\x12r\n" +
+	"\x18lazer_issuer_public_keys\x18\x14 \x03(\v29.fabric_token_sdk.token.zkatsnark.v1.LazerIssuerPublicKeyR\x15lazerIssuerPublicKeys\x1a>\n" +
 	"\x10ExtraParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01BRZPgithub.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/protos-go/v1/ppb\x06proto3"
@@ -345,23 +406,25 @@ func file_snarkpp_proto_rawDescGZIP() []byte {
 	return file_snarkpp_proto_rawDescData
 }
 
-var file_snarkpp_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_snarkpp_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_snarkpp_proto_goTypes = []any{
 	(*IdemixIssuerPublicKey)(nil), // 0: fabric_token_sdk.token.zkatsnark.v1.IdemixIssuerPublicKey
-	(*PublicParameters)(nil),      // 1: fabric_token_sdk.token.zkatsnark.v1.PublicParameters
-	nil,                           // 2: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntry
-	(*v1.Identity)(nil),           // 3: fabric_token_sdk.token.driver.v1.Identity
+	(*LazerIssuerPublicKey)(nil),  // 1: fabric_token_sdk.token.zkatsnark.v1.LazerIssuerPublicKey
+	(*PublicParameters)(nil),      // 2: fabric_token_sdk.token.zkatsnark.v1.PublicParameters
+	nil,                           // 3: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntry
+	(*v1.Identity)(nil),           // 4: fabric_token_sdk.token.driver.v1.Identity
 }
 var file_snarkpp_proto_depIdxs = []int32{
-	3, // 0: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.auditor_identities:type_name -> fabric_token_sdk.token.driver.v1.Identity
-	3, // 1: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.issuer_identities:type_name -> fabric_token_sdk.token.driver.v1.Identity
+	4, // 0: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.auditor_identities:type_name -> fabric_token_sdk.token.driver.v1.Identity
+	4, // 1: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.issuer_identities:type_name -> fabric_token_sdk.token.driver.v1.Identity
 	0, // 2: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.idemix_issuer_public_keys:type_name -> fabric_token_sdk.token.zkatsnark.v1.IdemixIssuerPublicKey
-	2, // 3: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.extra_params:type_name -> fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntry
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	3, // 3: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.extra_params:type_name -> fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntry
+	1, // 4: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.lazer_issuer_public_keys:type_name -> fabric_token_sdk.token.zkatsnark.v1.LazerIssuerPublicKey
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_snarkpp_proto_init() }
@@ -375,7 +438,7 @@ func file_snarkpp_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_snarkpp_proto_rawDesc), len(file_snarkpp_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

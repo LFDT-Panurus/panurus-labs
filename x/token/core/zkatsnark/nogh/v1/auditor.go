@@ -12,6 +12,8 @@ import (
 	"math"
 	"time"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/audit"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
@@ -34,7 +36,7 @@ type AuditorService struct {
 	Deserializer            driver.Deserializer
 	QueryEngine             driver.QueryEngine
 	// Limits are the TMS resource limits, the same that the validator enforces.
-	Limits driver.ResourceLimits
+	Limits putils.ResourceLimits
 	tracer trace.Tracer
 
 	// AuditTokensNumRetries and AuditTokensRetryDelay control how AuditorCheck's
@@ -58,7 +60,7 @@ func NewAuditorService(
 	queryEngine driver.QueryEngine,
 	tracerProvider trace.TracerProvider,
 	retryConfig common.AuditRetryConfig,
-	limits driver.ResourceLimits,
+	limits putils.ResourceLimits,
 ) *AuditorService {
 	return &AuditorService{
 		Logger:                  logger,

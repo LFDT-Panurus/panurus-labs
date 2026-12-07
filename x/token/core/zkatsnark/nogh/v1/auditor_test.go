@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -59,11 +61,11 @@ func newAuditorEnv(t *testing.T) *auditorEnv {
 
 // auditor returns a fresh AuditorService serving copies of auditTokens.
 func (e *auditorEnv) auditor(auditTokens map[string]*token.Token) *zkatsnark.AuditorService {
-	return e.auditorWithLimits(auditTokens, driver.ResourceLimits{})
+	return e.auditorWithLimits(auditTokens, putils.ResourceLimits{})
 }
 
 // auditorWithLimits is auditor with the given TMS resource limits.
-func (e *auditorEnv) auditorWithLimits(auditTokens map[string]*token.Token, limits driver.ResourceLimits) *zkatsnark.AuditorService {
+func (e *auditorEnv) auditorWithLimits(auditTokens map[string]*token.Token, limits putils.ResourceLimits) *zkatsnark.AuditorService {
 	qe := &mock.QueryEngine{}
 	qe.ListAuditTokensStub = func(_ context.Context, ids ...*token.ID) ([]*token.Token, error) {
 		res := make([]*token.Token, len(ids))
@@ -269,11 +271,11 @@ func TestAuditorService_RealFixtures(t *testing.T) {
 // configuration is honored.
 func TestNewAuditorService_RetryConfig(t *testing.T) {
 	cfg := common.AuditRetryConfig{NumRetries: 7, RetryDelay: 42 * time.Millisecond}
-	s := zkatsnark.NewAuditorService(logging.MustGetLogger(), nil, nil, nil, noop.NewTracerProvider(), cfg, driver.ResourceLimits{})
+	s := zkatsnark.NewAuditorService(logging.MustGetLogger(), nil, nil, nil, noop.NewTracerProvider(), cfg, putils.ResourceLimits{})
 	require.Equal(t, 7, s.AuditTokensNumRetries)
 	require.Equal(t, 42*time.Millisecond, s.AuditTokensRetryDelay)
 
-	def := zkatsnark.NewAuditorService(logging.MustGetLogger(), nil, nil, nil, noop.NewTracerProvider(), common.DefaultAuditRetryConfig(), driver.ResourceLimits{})
+	def := zkatsnark.NewAuditorService(logging.MustGetLogger(), nil, nil, nil, noop.NewTracerProvider(), common.DefaultAuditRetryConfig(), putils.ResourceLimits{})
 	require.Equal(t, common.DefaultAuditTokensNumRetries, def.AuditTokensNumRetries)
 	require.Equal(t, common.DefaultAuditTokensRetryDelay, def.AuditTokensRetryDelay)
 }
@@ -288,8 +290,8 @@ func TestAuditorService_ResourceLimits(t *testing.T) {
 	require.Greater(t, numOutputs, 1)
 	anchor := driver.TokenRequestAnchor(env.TRWithRedeemTxID)
 
-	require.NoError(t, e.auditorWithLimits(inputs, driver.ResourceLimits{MaxOutputs: numOutputs}).AuditorCheck(t.Context(), tr, md, anchor))
-	err := e.auditorWithLimits(inputs, driver.ResourceLimits{MaxOutputs: numOutputs - 1}).AuditorCheck(t.Context(), tr, md, anchor)
+	require.NoError(t, e.auditorWithLimits(inputs, putils.ResourceLimits{MaxOutputs: numOutputs}).AuditorCheck(t.Context(), tr, md, anchor))
+	err := e.auditorWithLimits(inputs, putils.ResourceLimits{MaxOutputs: numOutputs - 1}).AuditorCheck(t.Context(), tr, md, anchor)
 	require.Error(t, err)
 	require.ErrorIs(t, err, snarktoken.ErrTooManyOutputs)
 }

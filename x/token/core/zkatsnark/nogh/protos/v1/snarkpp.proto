@@ -21,6 +21,13 @@ message IdemixIssuerPublicKey {
   uint64 curve_id = 2;
 }
 
+// LazerIssuerPublicKey contains the public key of a post-quantum lazer issuer.
+// This is used for pseudonymous owner identities in the wallet service.
+message LazerIssuerPublicKey {
+  // public_key is the serialized lazer issuer public key
+  bytes public_key = 1;
+}
+
 // PublicParameters holds every parameter shared between the prover and the
 // validator for the zkatsnark driver.
 //
@@ -69,4 +76,7 @@ message PublicParameters {
   // public parameters whose outputs can be upgraded to zkatsnark; empty when
   // ZKAT-DLOG upgrades are not supported
   bytes legacy_dlog_public_params = 19;
+  // lazer_issuer_public_keys lists lazer issuer public keys for post-quantum owner identities.
+  // Wallets should prefer keys with lower array indices.
+  repeated LazerIssuerPublicKey lazer_issuer_public_keys = 20;
 }

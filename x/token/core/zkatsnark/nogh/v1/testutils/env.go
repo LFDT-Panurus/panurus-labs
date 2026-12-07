@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 	"go.opentelemetry.io/otel/trace/noop"
 
@@ -1125,15 +1127,29 @@ func auditorEndorse(signer *Signer, tokenRequest *driver.TokenRequest, txID stri
 // well under 1 KiB); a plonkfri proof is roughly 840 KiB and a transfer carries
 // one per input and output, so its fixtures need larger request, action and
 // proof limits.
-func resourceLimitsFor(configuration *SetupConfiguration) driver.ResourceLimits {
-	return ResourceLimitsFor(configuration.ProofSystem)
+func resourceLimitsFor(configuration *SetupConfiguration) putils.ResourceLimits {
+	l := ResourceLimitsFor(configuration.ProofSystem)
+	if len(configuration.PP.LazerIssuerPublicKeys) != 0 {
+		// a lazer signature is about 53 KiB, far over the default 4 KiB, and a request carries one per input
+		l.MaxSignatureBytes = LazerMaxSignatureBytes
+		l.MaxRequestBytes = max(l.MaxRequestBytes, LazerMaxRequestBytes)
+	}
+
+	return l
 }
+
+// Resource limits that fit lazer owners: a lazer signature is about 53 KiB, and a request carries
+// one signature per input. The limits are consensus-relevant, so every validating peer must use them.
+const (
+	LazerMaxSignatureBytes = 128 << 10
+	LazerMaxRequestBytes   = 4 << 20
+)
 
 // ResourceLimitsFor returns the validator resource limits used by the fixtures
 // of the given proof system (see resourceLimitsFor), so that tests replaying
 // frozen fixtures validate them under the same limits they were built with.
-func ResourceLimitsFor(proofSystem string) driver.ResourceLimits {
-	var l driver.ResourceLimits
+func ResourceLimitsFor(proofSystem string) putils.ResourceLimits {
+	var l putils.ResourceLimits
 	if proofSystem == "plonkfri" {
 		l.MaxRequestBytes = 16 << 20
 		l.MaxActionBytes = 16 << 20

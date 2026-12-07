@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package validator
 
 import (
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
@@ -47,7 +48,7 @@ type Validator struct {
 
 // NewValidator creates a new Validator over already-prepared public
 // parameters for a verifying role.
-func NewValidator(p *prepared.Verifier, deserializer driver.Deserializer, limits driver.ResourceLimits) (*Validator, error) {
+func NewValidator(p *prepared.Verifier, deserializer driver.Deserializer, limits putils.ResourceLimits) (*Validator, error) {
 	v := &Validator{pp: p.PP(), prepared: p}
 	legacyDLog, err := p.PP().LegacyDLog()
 	switch {

@@ -12,6 +12,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
 	"github.com/LFDT-Panurus/panurus/token/core"
 	"github.com/LFDT-Panurus/panurus/token/driver"
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
 
@@ -32,7 +33,7 @@ func NewValidatorDriver() core.NamedFactory[driver.ValidatorDriver] {
 // parameters. Prepares a verifier-only prepared.Verifier internally — no
 // proving keys are deserialized on this path, since a validator never
 // proves.
-func (d ValidatorDriver) NewValidator(params driver.PublicParameters, limits driver.ResourceLimits) (driver.Validator, error) {
+func (d ValidatorDriver) NewValidator(params driver.PublicParameters, limits putils.ResourceLimits) (driver.Validator, error) {
 	ppp, ok := params.(*pp.PublicParams)
 	if !ok {
 		return nil, errors.Errorf("invalid public parameters type [%T]", params)

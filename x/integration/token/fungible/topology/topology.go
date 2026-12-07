@@ -24,6 +24,7 @@ import (
 	token2 "github.com/LFDT-Panurus/panurus/integration/token"
 	"github.com/LFDT-Panurus/panurus/integration/token/common"
 	endorsementfsc "github.com/LFDT-Panurus/panurus/token/services/network/fabric/endorsement/fsc"
+	"github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/api"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fabric"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fabricx"
@@ -33,7 +34,30 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/platform/view/services/tracing"
 )
 
-func Topology(opts common.Opts) []api.Topology {
+// Option customizes the token topology and its default TMS.
+type Option func(tokenTopology *token.Topology, tms *ttopology.TMS)
+
+// LazerMaxSignatureBytes and LazerMaxRequestBytes are the validation limits of a topology with lazer
+// owners: a lazer signature is about 53 KiB, over the default 4 KiB, and a request carries one per input.
+const (
+	LazerMaxSignatureBytes = 128 << 10
+	LazerMaxRequestBytes   = 4 << 20
+)
+
+// WithLazerOwners makes the owner wallets of the default TMS lazer (post-quantum) wallets, and raises
+// the validation limits of every node so that their signatures fit. It only applies to the ZKAT-SNARK driver.
+func WithLazerOwners() Option {
+	return func(tokenTopology *token.Topology, tms *ttopology.TMS) {
+		zkatsnarkv1.WithLazerOwners(tms)
+		tokenTopology.SetValidationLimits(utils.ResourceLimits{
+			MaxSignatureBytes: LazerMaxSignatureBytes,
+			MaxRequestBytes:   LazerMaxRequestBytes,
+		})
+	}
+}
+
+// Topology returns the topologies of the fungible integration tests, configured by opts.
+func Topology(opts common.Opts, options ...Option) []api.Topology {
 	// the token topology rejects drivers it does not know
 	zkatsnarkplatform.Register()
 
@@ -61,6 +85,9 @@ func Topology(opts common.Opts) []api.Topology {
 	tokenTopology.TokenSelector = opts.TokenSelector
 	tms := tokenTopology.AddTMS(fscTopology.ListNodes(), backendTopology, backendChannel, opts.DefaultTMSOpts.TokenSDKDriver)
 	configureDefaultTMS(tms, opts, orgs, endorserIDs)
+	for _, option := range options {
+		option(tokenTopology, tms)
+	}
 	nodeList := fscTopology.ListNodes()
 
 	if !opts.NoAuditor {

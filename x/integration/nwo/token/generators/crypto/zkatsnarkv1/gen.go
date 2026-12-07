@@ -16,6 +16,7 @@ import (
 
 	idemix "github.com/IBM/idemix/msp"
 	mathlib "github.com/IBM/mathlib"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/commands"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/crypto/fabtokenv1"
@@ -51,6 +52,29 @@ func IsAries(tms *topology.TMS) bool {
 	}
 
 	return false
+}
+
+// WithLazerOwners notifies the backend to issue the owner wallets as lazer (post-quantum) wallets.
+// The idemix CA is still created: the public parameters require an idemix issuer public key.
+// Remote owner wallets are not supported with lazer.
+func WithLazerOwners(tms *topology.TMS) {
+	tms.BackendParams["lazer.owners"] = true
+}
+
+// IsLazerOwners returns true if this TMS requires lazer owner wallets.
+func IsLazerOwners(tms *topology.TMS) bool {
+	boxed, ok := tms.BackendParams["lazer.owners"]
+	if ok {
+		return boxed.(bool)
+	}
+
+	return false
+}
+
+// LazerCADir returns the directory of the lazer issuer keys of the TMS, given its idemix CA directory
+// (the one Setup returns).
+func LazerCADir(idemixRoot string) string {
+	return filepath.Join(filepath.Dir(idemixRoot), "lazer")
 }
 
 // WithCSP notifies the backend to generate public parameters that use the
@@ -124,6 +148,13 @@ func (d *CryptoMaterialGenerator) Setup(tms *topology.TMS) (string, error) {
 	}
 	gomega.Eventually(sess, d.EventuallyTimeout).Should(gexec.Exit(0))
 
+	if IsLazerOwners(tms) {
+		sk, pk := lazer.NewIssuerKey()
+		if err := lazer.WriteIssuerKeys(LazerCADir(output), sk, pk); err != nil {
+			return "", err
+		}
+	}
+
 	return output, nil
 }
 
@@ -137,6 +168,10 @@ func (d *CryptoMaterialGenerator) GenerateOwnerIdentities(tms *topology.TMS, n *
 	curveID := d.DefaultCurve
 	if IsAries(tms) {
 		curveID = mathlib.CurveIDToString(mathlib.BLS12_381_BBS_GURVY)
+	}
+
+	if IsLazerOwners(tms) {
+		return d.generateLazerOwnerIdentities(tms, n, owners...)
 	}
 
 	var res []topology.Identity
@@ -207,6 +242,28 @@ func (d *CryptoMaterialGenerator) GenerateOwnerIdentities(tms *topology.TMS, n *
 			ID:   owner,
 			Path: userOutput,
 		})
+	}
+	d.RevocationHandlerIndex++
+
+	return res
+}
+
+// generateLazerOwnerIdentities issues a lazer wallet to each owner, under the lazer CA of the TMS.
+func (d *CryptoMaterialGenerator) generateLazerOwnerIdentities(tms *topology.TMS, n *node.Node, owners ...string) []topology.Identity {
+	tmsID := tms.ID()
+	caDir := LazerCADir(filepath.Join(d.TokenPlatform.TokenDir(), "crypto", tmsID, "idemix"))
+	isk, ipk, err := lazer.ReadIssuerKeys(caDir)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+
+	var res []topology.Identity
+	for i, owner := range owners {
+		gomega.Expect(topology.ToOptions(n.Options).IsRemoteOwner(owner)).To(gomega.BeFalse(), "remote owner wallets are not supported with lazer")
+
+		userOutput := filepath.Join(d.TokenPlatform.TokenDir(), "crypto", tmsID, "lazer-owners", owner)
+		signer, err := lazer.IssueSignerConfig(isk, ipk, tmsID+".example.com", "member", owner, fmt.Sprintf("1%d%d", d.RevocationHandlerIndex, i))
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(lazer.WriteSignerConfig(userOutput, signer, false)).To(gomega.Succeed())
+		res = append(res, topology.Identity{ID: owner, Path: userOutput})
 	}
 	d.RevocationHandlerIndex++
 

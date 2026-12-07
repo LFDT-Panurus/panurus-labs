@@ -21,7 +21,7 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/integration"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fabricx"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fsc"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/node"
+	"github.com/hyperledger-labs/fabric-smart-client/node"
 	. "github.com/onsi/ginkgo/v2"
 )
 
@@ -36,6 +36,8 @@ const (
 	HSM
 	WebEnabled
 	WithEndorsers
+	// LazerOwners issues lazer (post-quantum) owner wallets.
+	LazerOwners
 )
 
 var _ = Describe("EndToEnd", func() {
@@ -133,6 +135,15 @@ var _ = Describe("EndToEnd", func() {
 			})
 		})
 
+		// Owner wallets are lazer (post-quantum) wallets. Not in ZKATSNARK_ITEST_LABELS: it has never run (it needs Docker and the Fabric binaries).
+		// WithLazerOwners raises token.validation.limits on the nodes, a lazer signature being about 53 KiB.
+		Describe("Redeem with lazer owners", t.Label, func() {
+			ts, selector := newTestSuite(t.CommType, Aries|WithEndorsers|LazerOwners, t.ReplicationFactor, "", "alice", "bob", "charlie")
+			BeforeEach(ts.Setup)
+			AfterEach(ts.TearDown)
+			It("Test redeem", Label("T15"), func() { fungible.TestRedeem(ts.II, selector, "default") })
+		})
+
 		Describe("Redeem to yourself", t.Label, func() {
 			ts, selector := newTestSuite(t.CommType, Aries|WithEndorsers, t.ReplicationFactor, "", "alice", "bob", "charlie")
 			BeforeEach(ts.Setup)
@@ -228,7 +239,12 @@ func newTestSuite(commType fsc.P2PCommunicationType, mask int, factor int, token
 		TokenSelector:       tokenSelector,
 	}
 
-	return newSuite(tmsOpts), selector
+	var topologyOpts []topology.Option
+	if mask&LazerOwners > 0 {
+		topologyOpts = append(topologyOpts, topology.WithLazerOwners())
+	}
+
+	return newSuite(tmsOpts, topologyOpts...), selector
 }
 
 // newUpgradeTestSuite returns a suite running on fabricx a network that starts with fabtoken public
@@ -261,10 +277,10 @@ func newUpgradeTestSuite(commType fsc.P2PCommunicationType, fabtokenPrecision in
 }
 
 // newSuite returns a suite whose infrastructure runs the topology described by tmsOpts on fabricx.
-func newSuite(tmsOpts common.Opts) *testSuite {
+func newSuite(tmsOpts common.Opts, topologyOpts ...topology.Option) *testSuite {
 	ts := &testSuite{}
 	ts.TestSuite = integration.NewTestSuite(func() (*integration.Infrastructure, error) {
-		i, err := integration.New(StartPortZkatsnark(), "./testdata", topology.Topology(tmsOpts)...)
+		i, err := integration.New(StartPortZkatsnark(), "./testdata", topology.Topology(tmsOpts, topologyOpts...)...)
 		if err != nil {
 			return nil, err
 		}

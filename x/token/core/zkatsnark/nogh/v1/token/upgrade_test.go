@@ -9,6 +9,8 @@ import (
 	"context"
 	"testing"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	fabtoken "github.com/LFDT-Panurus/panurus/token/core/fabtoken/v1"
 	"github.com/LFDT-Panurus/panurus/token/core/fabtoken/v1/actions"
@@ -239,7 +241,7 @@ func TestIssueAction_UpgradeInputs(t *testing.T) {
 	})
 	t.Run("too many inputs", func(t *testing.T) {
 		a := base()
-		a.SetLimits(driver.ResourceLimits{MaxInputs: 2, MaxOutputs: 10}.WithDefaults())
+		a.SetLimits(putils.ResourceLimits{MaxInputs: 2, MaxOutputs: 10}.WithDefaults())
 		require.ErrorIs(t, a.Validate(), snarktoken.ErrTooManyInputs)
 	})
 	t.Run("missing input id on the wire", func(t *testing.T) {

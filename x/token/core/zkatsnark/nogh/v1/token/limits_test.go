@@ -9,8 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
-	"github.com/LFDT-Panurus/panurus/token/driver"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/stretchr/testify/require"
 )
@@ -40,7 +41,7 @@ func TestActionMetadata(t *testing.T) {
 func TestActionLimits(t *testing.T) {
 	t.Parallel()
 
-	limits := driver.ResourceLimits{MaxInputs: 1, MaxOutputs: 1, MaxMetadataEntries: 1, MaxMetadataKeyBytes: 2, MaxMetadataValueBytes: 2}
+	limits := putils.ResourceLimits{MaxInputs: 1, MaxOutputs: 1, MaxMetadataEntries: 1, MaxMetadataKeyBytes: 2, MaxMetadataValueBytes: 2}
 	validTC := make([]byte, 32)
 	validProof := make([]byte, 292)
 	out := token.OutputDescription{

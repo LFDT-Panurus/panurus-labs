@@ -8,6 +8,8 @@ package token
 import (
 	"bytes"
 
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+
 	snarkactions "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/protos-go/v1/actions"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	protosv1 "github.com/LFDT-Panurus/panurus/token/driver/protos-go/v1"
@@ -114,7 +116,7 @@ type IssueAction struct {
 	Outputs          []OutputDescription
 	BindingSignature []byte // 96 bytes: R.X || R.Y || S
 	TotalValue       []byte
-	limits           *driver.ResourceLimits
+	limits           *putils.ResourceLimits
 	Metadata         map[string][]byte `json:"Metadata,omitempty"` // action metadata, set from the issue options
 	// Inputs are the legacy fabtoken or ZKAT-DLOG outputs redeemed by an
 	// upgrade issuance, all of the same kind; empty otherwise.
@@ -127,7 +129,7 @@ type IssueAction struct {
 // ── driver.Action ──────────────────────────────────────────────────────────────
 
 // SetLimits configures the resource limits enforced by Validate and Deserialize.
-func (a *IssueAction) SetLimits(limits driver.ResourceLimits) {
+func (a *IssueAction) SetLimits(limits putils.ResourceLimits) {
 	a.limits = &limits
 }
 

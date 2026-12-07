@@ -8,13 +8,14 @@ package validator
 import (
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/driver"
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 )
 
 // ActionDeserializer unpacks a TokenRequest into typed zkatsnark actions.
 // It implements driver.ActionDeserializer[*snarktoken.TransferAction, *snarktoken.IssueAction].
 type ActionDeserializer struct {
 	// Limits are the resource limits stamped onto each action before it is deserialized.
-	Limits driver.ResourceLimits
+	Limits putils.ResourceLimits
 }
 
 // DeserializeActions deserializes the actions from the token request.
