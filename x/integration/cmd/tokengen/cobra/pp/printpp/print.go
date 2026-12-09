@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"os"
 
-	cfabtoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/driver"
+	cfabtoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/driver"
 	zkatsnark "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/driver"
 	"github.com/LFDT-Panurus/panurus/token/core"
 	fabtoken "github.com/LFDT-Panurus/panurus/token/core/fabtoken/v1/driver"

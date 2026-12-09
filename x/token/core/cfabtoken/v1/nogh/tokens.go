@@ -9,9 +9,9 @@ package v1
 import (
 	"context"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/identity"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/setup"
-	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/token"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/identity"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/setup"
+	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/token"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/LFDT-Panurus/panurus/token/token"

@@ -21,7 +21,7 @@ import (
 	gcfabtokenv1 "github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/generators/crypto/cfabtokenv1"
 	gzkatsnarkv1 "github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/generators/crypto/zkatsnarkv1"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible/views"
-	cfabtokensetup "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/setup"
+	cfabtokensetup "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/setup"
 	zkatsnarkpp "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	tplatform "github.com/LFDT-Panurus/panurus/integration/nwo/token"
 	gfabtokenv1 "github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/crypto/fabtokenv1"

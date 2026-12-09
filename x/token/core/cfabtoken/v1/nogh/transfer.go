@@ -10,9 +10,9 @@ import (
 	"context"
 	"math/bits"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/actions"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/setup"
-	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/token"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/actions"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/setup"
+	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/token"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	"github.com/LFDT-Panurus/panurus/token/core/common/meta"
 	"github.com/LFDT-Panurus/panurus/token/driver"

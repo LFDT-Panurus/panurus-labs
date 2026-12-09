@@ -10,8 +10,8 @@ import (
 	"context"
 	"testing"
 
-	cfab "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/actions"
+	cfab "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/actions"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/driver/protos-go/v1/request"

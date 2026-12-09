@@ -9,8 +9,8 @@ package v1_test
 import (
 	"testing"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/actions"
-	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/token"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/actions"
+	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/token"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
 	"github.com/stretchr/testify/assert"

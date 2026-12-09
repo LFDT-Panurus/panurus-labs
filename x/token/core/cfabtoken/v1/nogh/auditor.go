@@ -12,9 +12,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/actions"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/setup"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/validator"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/actions"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/setup"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/validator"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"

@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	cdriver "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/driver"
-	cid "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/identity"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/setup"
+	cdriver "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/driver"
+	cid "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/identity"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/setup"
 	"github.com/LFDT-Panurus/panurus/token/core"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"

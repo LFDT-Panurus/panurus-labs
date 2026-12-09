@@ -8,7 +8,7 @@ package actions
 
 import (
 	math "github.com/IBM/mathlib"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/token"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/token"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
 

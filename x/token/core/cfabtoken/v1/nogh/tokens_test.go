@@ -9,9 +9,9 @@ package v1_test
 import (
 	"testing"
 
-	cfab "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/setup"
-	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/token"
+	cfab "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/setup"
+	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/token"
 	"github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

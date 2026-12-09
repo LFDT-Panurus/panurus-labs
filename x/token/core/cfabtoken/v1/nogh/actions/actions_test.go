@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	math "github.com/IBM/mathlib"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/actions"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/token"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/actions"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/token"
 	"github.com/LFDT-Panurus/panurus/token/services/utils"
 	tok "github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/stretchr/testify/assert"

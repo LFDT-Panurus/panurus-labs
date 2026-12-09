@@ -9,7 +9,7 @@ package driver
 import (
 	"encoding/pem"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/setup"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/setup"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )

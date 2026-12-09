@@ -14,8 +14,8 @@ import (
 	"strconv"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/generators/crypto/cfabtokenv1"
-	cdriver "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/driver"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/setup"
+	cdriver "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/driver"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/setup"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/topology"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"

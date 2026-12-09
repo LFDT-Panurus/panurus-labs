@@ -9,7 +9,7 @@ package driver
 import (
 	"context"
 
-	v1 "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1"
+	v1 "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh"
 	"github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )

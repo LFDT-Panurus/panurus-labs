@@ -16,13 +16,13 @@
 
 | Package | Content |
 |---------|---------|
-| `v1/setup` | Public parameters, generators |
-| `v1/token` | Token commitment, opening, ledger token |
-| `v1/identity` | eid commitment, signature, key manager, audit info |
-| `v1/actions` | Issue and transfer actions |
-| `v1/validator` | Commitment, balance, owner and signature checks |
-| `v1` | Issue, transfer, auditor and tokens services |
-| `v1/driver` | Driver, wallet service, deserializers |
+| `v1/nogh/setup` | Public parameters, generators |
+| `v1/nogh/token` | Token commitment, opening, ledger token |
+| `v1/nogh/identity` | eid commitment, signature, key manager, audit info |
+| `v1/nogh/actions` | Issue and transfer actions |
+| `v1/nogh/validator` | Commitment, balance, owner and signature checks |
+| `v1/nogh` | Issue, transfer, auditor and tokens services |
+| `v1/nogh/driver` | Driver, wallet service, deserializers |
 
 ## Limits
 

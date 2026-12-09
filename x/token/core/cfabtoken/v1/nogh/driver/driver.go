@@ -7,8 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 package driver
 
 import (
-	v1 "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/setup"
+	v1 "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/setup"
 	"github.com/LFDT-Panurus/panurus/token/core"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	cdriver "github.com/LFDT-Panurus/panurus/token/core/common/driver"
