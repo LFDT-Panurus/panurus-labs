@@ -13,8 +13,8 @@ import (
 	"os"
 	"path/filepath"
 
-	cdriver "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/driver"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/setup"
+	cdriver "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/driver"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/setup"
 	"github.com/LFDT-Panurus/panurus/cmd/tokengen/cobra/pp/common"
 	"github.com/LFDT-Panurus/panurus/token/core"
 	"github.com/LFDT-Panurus/panurus/token/driver"

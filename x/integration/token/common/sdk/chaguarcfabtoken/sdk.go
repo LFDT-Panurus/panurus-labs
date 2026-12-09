@@ -11,7 +11,7 @@ package chaguarcfabtoken
 import (
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
-	cfabtoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/nogh/driver"
+	cfabtoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/driver"
 	"github.com/LFDT-Panurus/panurus/token/sdk"
 	tokensdk "github.com/LFDT-Panurus/panurus/token/sdk/dig"
 	"github.com/LFDT-Panurus/panurus/token/services/network/chaguar"

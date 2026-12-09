@@ -371,35 +371,35 @@ jobs:
         include:
           - name: cfabtoken-token-opening-deserialize
             dir: ./x/token/core/cfabtoken
-            pkg: ./v1/nogh/token
+            pkg: ./nogh/v1/token
             func: FuzzOpeningDeserialize
           - name: cfabtoken-token-token-deserialize
             dir: ./x/token/core/cfabtoken
-            pkg: ./v1/nogh/token
+            pkg: ./nogh/v1/token
             func: FuzzTokenDeserialize
           - name: cfabtoken-identity-sig-deserialize
             dir: ./x/token/core/cfabtoken
-            pkg: ./v1/nogh/identity
+            pkg: ./nogh/v1/identity
             func: FuzzSigDeserialize
           - name: cfabtoken-identity-deserialize
             dir: ./x/token/core/cfabtoken
-            pkg: ./v1/nogh/identity
+            pkg: ./nogh/v1/identity
             func: FuzzIdentityDeserialize
           - name: cfabtoken-identity-audit-info-deserialize
             dir: ./x/token/core/cfabtoken
-            pkg: ./v1/nogh/identity
+            pkg: ./nogh/v1/identity
             func: FuzzAuditInfoDeserialize
           - name: cfabtoken-actions-issue-action-deserialize
             dir: ./x/token/core/cfabtoken
-            pkg: ./v1/nogh/actions
+            pkg: ./nogh/v1/actions
             func: FuzzIssueActionDeserialize
           - name: cfabtoken-actions-transfer-action-deserialize
             dir: ./x/token/core/cfabtoken
-            pkg: ./v1/nogh/actions
+            pkg: ./nogh/v1/actions
             func: FuzzTransferActionDeserialize
           - name: cfabtoken-setup-public-params
             dir: ./x/token/core/cfabtoken
-            pkg: ./v1/nogh/setup
+            pkg: ./nogh/v1/setup
             func: FuzzPublicParams
 
     steps:
