@@ -89,8 +89,9 @@ type PublicParams struct {
 
 	// ── Proof system and curve ─────────────────────────────────────────────
 
-	// ProofSystem selects the ZK proof system: "plonk" or "plonkfri"
-	// (plonkfri is transparent, needs no SRS, and supports only BN254).
+	// ProofSystem selects the ZK proof system: "plonk", "plonkfri" or
+	// "hyperplonk" (plonkfri and hyperplonk are transparent, need no SRS, and
+	// support only BN254).
 	ProofSystem string
 
 	// Curve is the outer pairing curve. BLS12-381 or BN254.
@@ -427,13 +428,15 @@ func (pp *PublicParams) Validate() error {
 	if pp.SchemeVersion <= 0 {
 		return errors.Errorf("pp: SchemeVersion must be positive, got %d", pp.SchemeVersion)
 	}
-	if pp.ProofSystem != "plonk" && pp.ProofSystem != "plonkfri" {
+	switch pp.ProofSystem {
+	case "plonk", "plonkfri", "hyperplonk":
+	default:
 		return errors.Errorf("pp: unsupported ProofSystem %q", pp.ProofSystem)
 	}
 	if pp.Curve != ecc.BLS12_381 && pp.Curve != ecc.BN254 {
 		return errors.Errorf("pp: unsupported Curve %s", pp.Curve)
 	}
-	if pp.ProofSystem == "plonkfri" && pp.Curve != ecc.BN254 {
+	if bn254Only(pp.ProofSystem) && pp.Curve != ecc.BN254 {
 		return errors.Errorf("pp: ProofSystem %q supports only Curve %s, got %s", pp.ProofSystem, ecc.BN254, pp.Curve)
 	}
 	switch pp.CommitmentScheme {
@@ -516,4 +519,11 @@ func DefaultPublicParams() *PublicParams {
 			},
 		},
 	}
+}
+
+// bn254Only reports whether the zkatsnark driver supports proofSystem only on
+// BN254: the transparent systems plonkfri and hyperplonk are vendored for
+// that curve only.
+func bn254Only(proofSystem string) bool {
+	return proofSystem == "plonkfri" || proofSystem == "hyperplonk"
 }

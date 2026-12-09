@@ -1,0 +1,720 @@
+// Copyright 2020-2026 Consensys Software Inc.
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0. See the LICENSE file for details.
+
+package piop
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"sort"
+	"testing"
+
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/testcircuits"
+	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr/polynomial"
+	"github.com/consensys/gnark/backend"
+	cs "github.com/consensys/gnark/constraint/bn254"
+	"github.com/consensys/gnark/constraint/solver"
+	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/frontend/cs/scs"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/cbip"
+)
+
+// hashCommit commits to a table by hashing all of it. Binding follows from
+// collision resistance; the "opening" is the whole table. Not succinct —
+// a stand-in for WHIR that makes the PIOP testable end to end.
+func hashCommit(t polynomial.MultiLin) Commitment {
+	return Commitment{Bytes: hashTable(t), OOD: func(z fr.Element) fr.Element { return t.Evaluate(powers(z, len(t)), nil) }}
+}
+
+func hashTable(t polynomial.MultiLin) []byte {
+	h := sha256.New()
+	for i := range t {
+		b := t[i].Bytes()
+		h.Write(b[:])
+	}
+
+	return h.Sum(nil)
+}
+
+// powers returns (z, z², z⁴, …) with log₂(size) coordinates.
+func powers(z fr.Element, size int) []fr.Element {
+	var p []fr.Element
+	for n := 1; n < size; n *= 2 {
+		p = append(p, z)
+		z.Square(&z)
+	}
+
+	return p
+}
+
+var (
+	errCommitment = errors.New("opened table does not match the commitment")
+	errOracle     = errors.New("evaluation claim is false for the committed polynomial")
+	errConstraint = errors.New("a linear constraint does not hold for the committed pad")
+)
+
+// checkClaims is the opening check of the stand-in commitment.
+func checkClaims(idx *Index, proof *Proof, t *Tables, claims []Claim, linear []cbip.Affine) error {
+	if !bytes.Equal(hashTable(t.W), proof.WCommit) {
+		return errCommitment
+	}
+	oracles := map[Oracle]polynomial.MultiLin{
+		OracleQL: idx.QL, OracleQR: idx.QR, OracleQM: idx.QM, OracleQO: idx.QO, OracleQC: idx.QC,
+		OracleSigma: idx.Sigma, OracleW: t.W,
+	}
+	for _, c := range claims {
+		point := c.Point
+		if c.OOD {
+			point = powers(c.Z, len(oracles[c.Oracle]))
+		}
+		if got := oracles[c.Oracle].Evaluate(point, nil); !got.Equal(&c.Value) {
+			return errOracle
+		}
+	}
+	// the pad is committed as part of w, in the fourth column
+	slots := idx.PadSlots()
+	pad := make([]fr.Element, len(slots))
+	for j, s := range slots {
+		pad[j] = t.W[s]
+	}
+	for _, l := range linear {
+		if v := l.Eval(pad); !v.IsZero() {
+			return errConstraint
+		}
+	}
+
+	return nil
+}
+
+func verifyFull(idx *Index, public []fr.Element, proof *Proof, t *Tables) error {
+	claims, linear, _, err := Verify(idx, public, proof)
+	if err != nil {
+		return err
+	}
+
+	return checkClaims(idx, proof, t, claims, linear)
+}
+
+// TestCircuitSuite runs the local test circuits (internal/testcircuits)
+// through the PIOP.
+func TestCircuitSuite(t *testing.T) {
+	suite := testcircuits.Circuits()
+	names := make([]string, 0, len(suite))
+	for k := range suite {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	ran, skipped := 0, 0
+	for _, name := range names {
+		tc := suite[name]
+		if tc.Curves != nil {
+			ok := false
+			for _, c := range tc.Curves {
+				ok = ok || c == ecc.BN254
+			}
+			if !ok {
+				continue
+			}
+		}
+		t.Run(name, func(t *testing.T) {
+			ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, tc.Circuit)
+			if err != nil {
+				t.Fatalf("compile: %v", err)
+			}
+			spr := ccs.(*cs.SparseR1CS)
+			idx, err := NewIndex(spr, 0)
+			if errors.Is(err, ErrCommitmentsUnsupported) {
+				skipped++
+				t.Skip(err)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ran++
+			opts := backend.WithSolverOptions(solver.WithHints(tc.HintFunctions...))
+
+			var honest *Proof
+			var honestTables *Tables
+			var honestPublic fr.Vector
+			for i, a := range tc.ValidAssignments {
+				w, err := frontend.NewWitness(a, ecc.BN254.ScalarField())
+				if err != nil {
+					t.Fatalf("valid[%d] witness: %v", i, err)
+				}
+				pw, _ := w.Public()
+				public := pw.Vector().(fr.Vector)
+				proof, tables, _, err := Prove(spr, idx, w, hashCommit, opts)
+				if err != nil {
+					t.Fatalf("valid[%d] prove: %v", i, err)
+				}
+				if err := verifyFull(idx, public, proof, tables); err != nil {
+					t.Fatalf("valid[%d]: honest proof rejected: %v", i, err)
+				}
+				honest, honestTables, honestPublic = proof, tables, public
+			}
+
+			for i, a := range tc.InvalidAssignments {
+				w, err := frontend.NewWitness(a, ecc.BN254.ScalarField())
+				if err != nil {
+					continue
+				}
+				if _, _, _, err := Prove(spr, idx, w, hashCommit, opts); err == nil {
+					t.Errorf("invalid[%d]: Prove succeeded on an invalid witness", i)
+				}
+				// an honest proof must not verify for other public inputs
+				pw, err := w.Public()
+				if err != nil || idx.NbPublic == 0 || honest == nil {
+					continue
+				}
+				public := pw.Vector().(fr.Vector)
+				same := true
+				for k := range public {
+					same = same && public[k].Equal(&honestPublic[k])
+				}
+				if same {
+					continue
+				}
+				if err := verifyFull(idx, public, honest, honestTables); err == nil {
+					t.Errorf("invalid[%d]: honest proof verified for different public inputs", i)
+				}
+			}
+		})
+	}
+	t.Logf("circuits run: %d, skipped (commitments): %d", ran, skipped)
+}
+
+// x²·y = out, out public.
+type squareMul struct {
+	X, Y frontend.Variable
+	Out  frontend.Variable `gnark:",public"`
+}
+
+func (c *squareMul) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(api.Mul(c.X, c.X), c.Y), c.Out)
+
+	return nil
+}
+
+type fixture struct {
+	idx    *Index
+	public []fr.Element
+	w      [4][]fr.Element
+}
+
+func newFixture(t *testing.T) fixture {
+	t.Helper()
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &squareMul{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spr := ccs.(*cs.SparseR1CS)
+	idx, err := NewIndex(spr, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, _ := frontend.NewWitness(&squareMul{X: 3, Y: 2, Out: 18}, ecc.BN254.ScalarField())
+	sol, err := spr.Solve(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := sol.(*cs.SparseR1CSSolution)
+	wires, err := idx.Wires(s.L, s.R, s.O)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := append([]fr.Element(nil), w.Vector().(fr.Vector)[:idx.NbPublic]...)
+
+	return fixture{idx, public, wires}
+}
+
+func (f fixture) run(public []fr.Element) error {
+	proof, tables, _, err := ProveWires(f.idx, f.public, f.w, hashCommit)
+	if err != nil {
+		return err
+	}
+
+	return verifyFull(f.idx, public, proof, tables)
+}
+
+// slot returns a pointer to slot i of a ‖ b ‖ c ‖ pad.
+func (f fixture) slot(i int) *fr.Element {
+	n := len(f.w[0])
+
+	return &f.w[i/n][i%n]
+}
+
+// Cheating provers; each sub-test names the check that rejects.
+func TestCheaters(t *testing.T) {
+	var one fr.Element
+	one.SetOne()
+
+	t.Run("honest", func(t *testing.T) {
+		f := newFixture(t)
+		if err := f.run(f.public); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// The value of one variable is changed in all its slots: every copy
+	// constraint still holds, a gate does not.
+	t.Run("gate violated, wiring intact: gate constraint", func(t *testing.T) {
+		f := newFixture(t)
+		n := len(f.w[0])
+		// pick a slot of a real gate row (not a public-input or padding row)
+		start := f.idx.NbPublic // column a of the first gate
+		for i := start; ; {
+			f.slot(i).Add(f.slot(i), &one)
+			i = f.idx.perm[i]
+			if i == start {
+				break
+			}
+		}
+		_ = n
+		err := f.run(f.public)
+		if !errors.Is(err, errConstraint) {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	// Slot b of public-input row 0 has selector 0 (no gate looks at it) but
+	// is wired to variable 0. Changing it breaks only the wiring.
+	t.Run("copy constraint broken, gates intact: products differ", func(t *testing.T) {
+		f := newFixture(t)
+		if f.idx.NbPublic == 0 || f.idx.perm[len(f.w[0])] == len(f.w[0]) {
+			t.Fatal("test setup: expected a wired, gate-free slot")
+		}
+		f.w[1][0].Add(&f.w[1][0], &one)
+		if err := f.run(f.public); !errors.Is(err, errConstraint) {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	// The next cheaters deviate inside the wiring argument with valid or
+	// invalid wires; each leaves all constraints but one satisfied (see the
+	// type cheat). The honest verifier code is unchanged.
+	for name, c := range map[string]cheat{
+		"first tree built from the wrong table: its leaf constraint":  cheatSameTree1,
+		"second tree built from the wrong table: its leaf constraint": cheatSameTree2,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			testCheat = c
+			defer func() { testCheat = honest }()
+			if err := f.run(f.public); !errors.Is(err, errConstraint) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+	for name, c := range map[string]cheat{
+		"copy constraint broken, second product reported equal: layer constraint":               cheatRoot,
+		"copy constraint broken, false product carried into the root layer: product constraint": cheatRootAndProduct,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.w[1][0].Add(&f.w[1][0], &one)
+			testCheat = c
+			defer func() { testCheat = honest }()
+			if err := f.run(f.public); !errors.Is(err, errConstraint) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+
+	t.Run("verified for another public input", func(t *testing.T) {
+		f := newFixture(t)
+		other := append([]fr.Element(nil), f.public...)
+		other[0].Add(&other[0], &one)
+		if err := f.run(other); err == nil {
+			t.Fatal("accepted")
+		}
+	})
+
+	// The prover claims a false public input and uses it consistently: the
+	// transcript matches, the public-input row a₀ = pub₀ does not hold.
+	t.Run("false public input used by the prover: gate constraint", func(t *testing.T) {
+		f := newFixture(t)
+		f.public[0].Add(&f.public[0], &one)
+		if err := f.run(f.public); !errors.Is(err, errConstraint) {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("wrong number of public inputs", func(t *testing.T) {
+		f := newFixture(t)
+		proof, _, _, err := ProveWires(f.idx, f.public, f.w, hashCommit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := Verify(f.idx, nil, proof); !errors.Is(err, ErrPublicInputs) {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	for i := range 8 {
+		t.Run("one gate evaluation changed: gate final check", func(t *testing.T) {
+			f := newFixture(t)
+			proof, tables, _, _ := ProveWires(f.idx, f.public, f.w, hashCommit)
+			proof.GateEvals[i].Add(&proof.GateEvals[i], &one)
+			err := verifyFull(f.idx, f.public, proof, tables)
+			// q_R, q_O may be zero-weighted at the point only by chance; the
+			// change must be caught by the final check or, if the term it
+			// multiplies cancels, by the oracle.
+			if !errors.Is(err, errConstraint) && !errors.Is(err, errOracle) {
+				t.Fatalf("evaluation %d: got %v", i, err)
+			}
+		})
+	}
+
+	t.Run("out-of-domain answer for w changed: oracle", func(t *testing.T) {
+		f := newFixture(t)
+		proof, tables, _, _ := ProveWires(f.idx, f.public, f.w, hashCommit)
+		proof.WOOD.Add(&proof.WOOD, &one)
+		if err := verifyFull(f.idx, f.public, proof, tables); err == nil {
+			t.Fatal("accepted")
+		}
+	})
+
+	t.Run("other wire table opened than committed", func(t *testing.T) {
+		f := newFixture(t)
+		proof, tables, _, _ := ProveWires(f.idx, f.public, f.w, hashCommit)
+		tables.W[1].Add(&tables.W[1], &one)
+		if err := verifyFull(f.idx, f.public, proof, tables); !errors.Is(err, errCommitment) {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("proof for another circuit", func(t *testing.T) {
+		f := newFixture(t)
+		proof, tables, _, _ := ProveWires(f.idx, f.public, f.w, hashCommit)
+		other := *f.idx
+		other.Digest[0] ^= 1
+		if err := verifyFull(&other, f.public, proof, tables); err == nil {
+			t.Fatal("accepted")
+		}
+	})
+}
+
+// PI(r) computed by the verifier is the multilinear extension of the public
+// input table (S7).
+func TestPublicInputAt(t *testing.T) {
+	const mu = 4
+	public := make([]fr.Element, 5)
+	table := make(polynomial.MultiLin, 1<<mu)
+	for i := range public {
+		public[i].MustSetRandom()
+		table[i] = public[i]
+	}
+	r := make([]fr.Element, mu)
+	for i := range r {
+		r[i].MustSetRandom()
+	}
+	got, want := publicInputAt(public, r), table.Evaluate(r, nil)
+	if !got.Equal(&want) {
+		t.Fatal("PI(r) is not the multilinear extension of the public input table")
+	}
+}
+
+// The index reproduces the circuit: on a solved witness every row satisfies
+// the gate identity and every slot the wiring identity.
+func TestIndexMatchesSolver(t *testing.T) {
+	f := newFixture(t)
+	n := len(f.w[0])
+	for i := range n {
+		var pi fr.Element
+		if i < f.idx.NbPublic {
+			pi = f.public[i]
+		}
+		v := gate.Eval([]fr.Element{f.idx.QL[i], f.idx.QR[i], f.idx.QM[i], f.idx.QO[i], f.idx.QC[i], pi, f.w[0][i], f.w[1][i], f.w[2][i]})
+		if !v.IsZero() {
+			t.Fatalf("row %d does not satisfy the gate identity", i)
+		}
+	}
+	for i := range 4 * n {
+		if !f.slot(i).Equal(f.slot(f.idx.perm[i])) {
+			t.Fatalf("slot %d does not satisfy the wiring identity", i)
+		}
+	}
+}
+
+// The first challenge must depend on the public inputs and on the circuit.
+//
+// Why a separate test: with unbound public inputs the other tests still pass,
+// because PI(r) enters the final check. But the proof would be forgeable
+// (weak Fiat–Shamir, ePrint 2023/691): the prover runs the gate zerocheck
+// with an arbitrary table PI* in place of the public inputs, obtains r, and
+// only then solves the single linear equation PI_pub(r) = PI*(r) for the
+// public inputs it claims.
+func TestStatementIsBound(t *testing.T) {
+	f := newFixture(t)
+	ref := start(f.idx, f.public).Challenge("c")
+
+	other := append([]fr.Element(nil), f.public...)
+	other[0].SetUint64(7)
+	if c := start(f.idx, other).Challenge("c"); c.Equal(&ref) {
+		t.Fatal("challenges do not depend on the public inputs")
+	}
+	idx := *f.idx
+	idx.Digest[0] ^= 1
+	if c := start(&idx, f.public).Challenge("c"); c.Equal(&ref) {
+		t.Fatal("challenges do not depend on the circuit digest")
+	}
+}
+
+// Step 1 of docs/hyperplonk/ZK-SECURITY.md: the values of w that a proof opens
+// are linear functions of the random slots, with full rank. Then they are
+// uniform and independent of the witness. Checked on the points of real
+// proofs, for several circuits; the test also shows that without the random
+// rows of a, b, c the rank is too small, so that it cannot pass vacuously.
+func TestOpenedValuesAreUniform(t *testing.T) {
+	for _, nb := range []int{1, 5, 30} {
+		ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &chainCircuit{N: nb})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spr := ccs.(*cs.SparseR1CS)
+		idx, err := NewIndex(spr, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 1 << idx.NumVars
+		if n-idx.Used < MinRandomRows {
+			t.Fatalf("only %d random rows", n-idx.Used)
+		}
+		var x, y fr.Element
+		x.SetUint64(3)
+		y = x
+		for range nb {
+			y.Square(&y)
+		}
+		w, _ := frontend.NewWitness(&chainCircuit{N: nb, X: x, Y: y}, ecc.BN254.ScalarField())
+		pw, _ := w.Public()
+		proof, tables, _, err := Prove(spr, idx, w, hashCommit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims, _, _, err := Verify(idx, pw.Vector().(fr.Vector), proof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// one row per opened value of w: its coefficients on the table of w
+		var rows [][]fr.Element
+		for _, c := range claims {
+			if c.Oracle != OracleW {
+				continue
+			}
+			point := c.Point
+			if c.OOD {
+				point = powers(c.Z, len(tables.W))
+			}
+			row := make(polynomial.MultiLin, len(tables.W))
+			row[0].SetOne()
+			row.Eq(point)
+			rows = append(rows, row)
+		}
+		restrict := func(slots []int) [][]fr.Element {
+			out := make([][]fr.Element, len(rows))
+			for i, row := range rows {
+				for _, s := range slots {
+					out[i] = append(out[i], row[s])
+				}
+			}
+
+			return out
+		}
+		all := idx.RandomSlots()
+		if got := rank(restrict(all)); got != len(rows) {
+			t.Fatalf("%d constraints: %d opened values of w, rank %d on the %d random slots", nb, len(rows), got, len(all))
+		}
+		// the least configuration an index can have: MinRandomRows random
+		// rows per column, plus the fourth column
+		var least []int
+		for col := range 3 {
+			for i := n - MinRandomRows; i < n; i++ {
+				least = append(least, col*n+i)
+			}
+		}
+		for i := range n {
+			least = append(least, 3*n+i)
+		}
+		if got := rank(restrict(least)); got != len(rows) {
+			t.Fatalf("%d constraints: rank %d of %d with only %d random row(s)", nb, got, len(rows), MinRandomRows)
+		}
+		// control: the fourth column alone cannot hide a(r), b(r), c(r)
+		var pad []int
+		for i := range n {
+			pad = append(pad, 3*n+i)
+		}
+		if got := rank(restrict(pad)); got >= len(rows) {
+			t.Fatalf("control: rank %d from the fourth column alone", got)
+		}
+		t.Logf("%d constraints, 2^%d rows, %d random rows: %d opened values of w, rank %d", nb, idx.NumVars, n-idx.Used, len(rows), len(rows))
+	}
+}
+
+type chainCircuit struct {
+	N int
+	X frontend.Variable
+	Y frontend.Variable `gnark:",public"`
+}
+
+func (c *chainCircuit) Define(api frontend.API) error {
+	x := c.X
+	for range c.N {
+		x = api.Mul(x, x)
+	}
+	api.AssertIsEqual(x, c.Y)
+
+	return nil
+}
+
+// rank of a matrix over the field (Gaussian elimination).
+func rank(m [][]fr.Element) int {
+	if len(m) == 0 || len(m[0]) == 0 {
+		return 0
+	}
+	rows := make([][]fr.Element, len(m))
+	for i := range m {
+		rows[i] = append([]fr.Element(nil), m[i]...)
+	}
+	r := 0
+	for col := 0; r < len(rows) && col < len(rows[0]); col++ {
+		piv := -1
+		for i := r; i < len(rows); i++ {
+			if !rows[i][col].IsZero() {
+				piv = i
+
+				break
+			}
+		}
+		if piv < 0 {
+			continue
+		}
+		rows[r], rows[piv] = rows[piv], rows[r]
+		var inv fr.Element
+		inv.Inverse(&rows[r][col])
+		for i := r + 1; i < len(rows); i++ {
+			if rows[i][col].IsZero() {
+				continue
+			}
+			var f, t fr.Element
+			f.Mul(&rows[i][col], &inv)
+			for j := col; j < len(rows[0]); j++ {
+				t.Mul(&f, &rows[r][j])
+				rows[i][j].Sub(&rows[i][j], &t)
+			}
+		}
+		r++
+	}
+
+	return r
+}
+
+// Wires copies the used rows and fills every random slot with a fresh random
+// value: two calls agree on the used rows and differ on every random slot.
+func TestWiresAreRandomized(t *testing.T) {
+	f := newFixture(t)
+	n := len(f.w[0])
+	l, r, o := f.w[0][:f.idx.Used], f.w[1][:f.idx.Used], f.w[2][:f.idx.Used]
+	w1, err := f.idx.Wires(l, r, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, _ := f.idx.Wires(l, r, o)
+	random := map[int]bool{}
+	for _, s := range append(f.idx.RandomSlots(), f.idx.PadSlots()...) {
+		random[s] = true
+		if w1[s/n][s%n].Equal(&w2[s/n][s%n]) || w1[s/n][s%n].IsZero() {
+			t.Fatalf("slot %d is not randomized", s)
+		}
+	}
+	for s := range 4 * n {
+		if !random[s] && !w1[s/n][s%n].Equal(f.slot(s)) {
+			t.Fatalf("used slot %d changed", s)
+		}
+	}
+	if len(random) != 3*(n-f.idx.Used)+n {
+		t.Fatalf("%d random slots", len(random))
+	}
+}
+
+// Stage S2: every message that depends on the witness and is not an opened
+// value is masked by its own pad coordinate. Run the prover twice with the
+// same wires except for the pad, under identical challenges: the difference
+// of the masked messages must be exactly the difference of the pads,
+// coordinate by coordinate and in tape order. With a uniform pad the
+// messages are therefore uniform.
+func TestMessagesAreOneTimePadded(t *testing.T) {
+	f := newFixture(t)
+	tau := PadSize(f.idx.NumVars)
+	n := 1 << f.idx.NumVars
+	challenges := make([]fr.Element, 4096)
+	for i := range challenges {
+		challenges[i].MustSetRandom()
+	}
+	run := func(pad []fr.Element) (*Proof, []fr.Element) {
+		w := make(polynomial.MultiLin, 4*n)
+		for c, col := range f.w {
+			copy(w[c*n:], col)
+		}
+		pi := make(polynomial.MultiLin, n)
+		copy(pi, f.public)
+		proof := &Proof{}
+		side := &proverSide{idx: f.idx, w: w, pi: pi}
+		if err := run(&fixedChallenger{seq: challenges}, cbip.NewProverTape(pad), f.idx.NumVars, proof, side); err != nil {
+			t.Fatal(err)
+		}
+		// the masked messages in tape order, except the linearization's,
+		// which depend on the pad in a different way (tested in cbip)
+		var m []fr.Element
+		for _, r := range proof.Gate {
+			m = append(m, r...)
+		}
+		m = append(m, proof.Roots[:]...)
+		for _, l := range proof.Layers {
+			for _, r := range l.Rounds {
+				m = append(m, r...)
+			}
+			m = append(m, l.Vals[:]...)
+		}
+
+		return proof, m
+	}
+	pad1, pad2 := make([]fr.Element, tau), make([]fr.Element, tau)
+	for i := range pad1 {
+		pad1[i].MustSetRandom()
+		pad2[i].MustSetRandom()
+	}
+	p1, m1 := run(pad1)
+	p2, m2 := run(pad2)
+	for i := range m1 {
+		var dm, dp fr.Element
+		dm.Sub(&m1[i], &m2[i])
+		dp.Sub(&pad1[i], &pad2[i])
+		if !dm.Equal(&dp) {
+			t.Fatalf("masked message %d of %d is not (message) + pad[%d]", i, len(m1), i)
+		}
+	}
+	// everything sent in clear is independent of the pad
+	if p1.GateEvals != p2.GateEvals || p1.WAt != p2.WAt || p1.SigmaAt != p2.SigmaAt {
+		t.Fatal("a value sent in clear depends on the pad")
+	}
+	t.Logf("2^%d rows: %d masked messages, pad of %d coordinates (the rest is used by the linearization)", f.idx.NumVars, len(m1), tau)
+}
+
+type fixedChallenger struct {
+	seq []fr.Element
+	i   int
+}
+
+func (f *fixedChallenger) AppendElements(string, ...fr.Element) {}
+func (f *fixedChallenger) Challenge(string) fr.Element {
+	f.i++
+
+	return f.seq[f.i-1]
+}
