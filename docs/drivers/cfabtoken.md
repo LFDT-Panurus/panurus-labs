@@ -2,7 +2,7 @@
 
 !!! warning "Experimental"
     This driver lives in [Panurus Labs](../README.md). It is experimental, not audited and not
-    production-ready. See the [module README](https://github.com/LFDT-Panurus/panurus-labs/blob/main/x/token/core/cfabtoken/README.md) for the limits.
+    production-ready. See the [module README](../../x/token/core/cfabtoken/README.md) for the limits.
 
 The `cfabtoken` driver (`x/token/core/cfabtoken`) gives privacy against the readers of the ledger, not against the endorsers.
 
