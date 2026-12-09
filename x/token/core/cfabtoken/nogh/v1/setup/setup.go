@@ -372,10 +372,13 @@ func (p *PublicParams) Precision() uint64 {
 // It recomputes the generators and rejects any difference.
 func (p *PublicParams) Validate() error {
 	if p.QuantityPrecision > 64 {
-		return errors.Errorf("invalid precision [%d], must be less than 64", p.QuantityPrecision)
+		return errors.Errorf("invalid precision [%d], must be at most 64", p.QuantityPrecision)
 	}
 	if p.QuantityPrecision == 0 {
 		return errors.New("invalid precision, must be greater than 0")
+	}
+	if p.MaxToken == 0 {
+		return errors.New("invalid max token value, must be greater than 0")
 	}
 	if mt := maxToken(p.QuantityPrecision); p.MaxToken > mt {
 		return errors.Errorf("max token value is invalid [%d]>[%d]", p.MaxToken, mt)

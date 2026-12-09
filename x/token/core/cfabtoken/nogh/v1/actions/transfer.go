@@ -188,10 +188,16 @@ func (t *TransferAction) Validate() error {
 		return errors.Wrapf(ErrTooManyInputs, "limit [%d]", limits.MaxInputs)
 	}
 	ops := make([]*token.Opening, 0, len(t.Inputs)+len(t.Outputs))
+	seen := make(map[tok.ID]struct{}, len(t.Inputs))
 	for i, in := range t.Inputs {
 		if err := validateTransferInput(i, in); err != nil {
 			return err
 		}
+		id := *in.ID
+		if _, dup := seen[id]; dup {
+			return errors.Errorf("duplicate input [%s:%d] at index [%d]", id.TxId, id.Index, i)
+		}
+		seen[id] = struct{}{}
 		ops = append(ops, in.Input.Op)
 	}
 	if err := validateOutputs(t.Outputs, limits.MaxOutputs, false); err != nil {

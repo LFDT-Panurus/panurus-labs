@@ -21,7 +21,7 @@ The generators come from `HashToG1` with fixed labels. The public parameters val
 The validator, for every action:
 
 1. Opens every input and output commitment and compares it with the ledger value.
-2. Checks one token type, non-zero outputs, and `sum(inputs) == sum(outputs)` with overflow checks.
+2. Checks one token type, non-zero outputs, no duplicate input, and `sum(inputs) == sum(outputs)` with overflow checks.
 3. Checks that every output owner is an eid-commitment identity or an HTLC script made of them.
 4. Verifies each input signature: the cert chains to the owner CAs, `Com(eid of cert, r) == owner`, and `sigma` verifies.
 5. For an issue: the issuer is in the public parameters and signed. For a redeem: the same, when issuers are set.

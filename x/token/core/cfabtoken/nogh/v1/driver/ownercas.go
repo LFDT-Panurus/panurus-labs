@@ -83,7 +83,8 @@ func concat(items [][]byte) []byte {
 	return out
 }
 
-// splitPEM splits raw into PEM blocks, one entry per block. It rejects bytes around the blocks.
+// splitPEM splits raw into PEM blocks, one entry per block. It rejects trailing bytes.
+// Bytes before a block stay in its chunk; the strict certificate parser rejects them.
 func splitPEM(raw []byte) ([][]byte, error) {
 	if len(raw) > maxOwnerCAPEMLength {
 		return nil, errors.Errorf("too long [%d]", len(raw))

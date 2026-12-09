@@ -29,6 +29,8 @@
 - Endorsers and auditors see types, values, and enrollment IDs. The token request, with certs and openings, is not on the ledger. Panurus must store only its hash (verified by the T10 integration test).
 - The identity type is `8`. Panurus uses `1` to `6`, lazer uses `7`. A future collision is possible.
 - The driver reads the owner CAs from the public parameters extras `x509_owner_roots` and `x509_owner_intermediates`. Without them, it fails closed.
+- A certificate is checked against the owner CAs. There is no revocation check, and the identity binds the enrollment ID, not a key. Any valid certificate of the same enrollment ID can sign if the signer knows `r`.
+- HTLC deadlines are checked against each endorser's clock. The endorsers must have synchronized clocks.
 - No token upgrade from other drivers. No range proofs: values are bounded by the public parameters.
 
 ## Test

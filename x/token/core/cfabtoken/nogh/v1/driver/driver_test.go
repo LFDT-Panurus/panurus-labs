@@ -136,6 +136,10 @@ func TestOwnerCAs(t *testing.T) {
 	e.pp.ExtraData[cdriver.OwnerRootsKey] = append(append([]byte{}, e.root.PEM...), "trailing"...)
 	_, err = cdriver.OwnerCAsFromPP(e.pp)
 	require.Error(t, err)
+
+	e.pp.ExtraData[cdriver.OwnerRootsKey] = append([]byte("leading\n"), e.root.PEM...)
+	_, err = cdriver.OwnerCAsFromPP(e.pp)
+	require.Error(t, err)
 }
 
 func TestDeserializerRegistry(t *testing.T) {

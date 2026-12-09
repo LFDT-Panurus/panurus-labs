@@ -191,6 +191,12 @@ func TestTransferValidate(t *testing.T) {
 		{"zero output", func(a *actions.TransferAction) { a.Outputs[0].Op.Value = 0 }, "zero value"},
 		{"mixed output types", func(a *actions.TransferAction) { a.Outputs[0].Op.Type = "X" }, "mixed"},
 		{"input type differs", func(a *actions.TransferAction) { a.Inputs[0].Input.Op.Type = "X" }, "mixed"},
+		{"duplicate input", func(a *actions.TransferAction) {
+			a.Inputs = append(a.Inputs, &actions.TransferActionInput{
+				ID:    &tok.ID{TxId: a.Inputs[0].ID.TxId, Index: a.Inputs[0].ID.Index},
+				Input: a.Inputs[0].Input,
+			})
+		}, "duplicate"},
 		{"too many inputs", func(a *actions.TransferAction) {
 			a.SetLimits(lim(func(l *utils.ResourceLimits) { l.MaxInputs = 1 }))
 			a.Inputs = append(a.Inputs, a.Inputs[0], a.Inputs[0])

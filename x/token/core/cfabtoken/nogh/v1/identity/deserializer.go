@@ -52,6 +52,7 @@ func NewDeserializer(curve *math.Curve, gens []*math.G1, cas *crypto.OwnerCAs) (
 }
 
 // payload returns the commitment bytes of id, a payload or a typed identity of type IdentityType.
+// The two forms cannot be confused: the typed encoding wraps the point, so it is longer than pointLen.
 func (d *Deserializer) payload(id []byte) ([]byte, error) {
 	if len(id) == d.pointLen {
 		return id, nil

@@ -51,6 +51,7 @@ func verifyCommitment(pp *setup.PublicParams, out *actions.Output) error {
 
 // checkOwner checks that owner is an eid-commitment identity, or an HTLC script whose
 // sender and recipient are eid-commitment identities. A redeem has no owner.
+// now is the endorser clock. The endorsers must be in sync on HTLC deadlines.
 func checkOwner(pp *setup.PublicParams, owner []byte, now time.Time) error {
 	typed, err := identity.UnmarshalTypedIdentity(owner)
 	if err != nil {

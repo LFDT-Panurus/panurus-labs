@@ -155,6 +155,7 @@ func TestValidateRejects(t *testing.T) {
 		{"precision zero", func(p *PublicParams) { p.QuantityPrecision = 0 }},
 		{"precision too big", func(p *PublicParams) { p.QuantityPrecision = 65 }},
 		{"max token too big", func(p *PublicParams) { p.MaxToken = 1 << 40 }},
+		{"max token zero", func(p *PublicParams) { p.MaxToken = 0 }},
 		{"wrong curve", func(p *PublicParams) { p.CurveID = math.BLS12_381 }},
 		{"altered token gen", func(p *PublicParams) { p.TokenGens[1] = c.GenG1.Copy() }},
 		{"altered eid gen", func(p *PublicParams) { p.EIDGens[0] = p.EIDGens[1] }},
@@ -171,6 +172,15 @@ func TestValidateRejects(t *testing.T) {
 			require.Error(t, p.Validate())
 		})
 	}
+}
+
+func TestValidatePrecisionMessage(t *testing.T) {
+	p, err := Setup(16)
+	require.NoError(t, err)
+	p.QuantityPrecision = 65
+	err = p.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "at most 64")
 }
 
 func TestDeserializedAlteredGeneratorRejected(t *testing.T) {

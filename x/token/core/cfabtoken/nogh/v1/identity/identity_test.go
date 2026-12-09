@@ -278,6 +278,7 @@ func TestDeserializerAndMatcher(t *testing.T) {
 	td := NewTypedDeserializer(d)
 	typed, err := identity.WrapWithType(IdentityType, e)
 	require.NoError(t, err)
+	assert.Greater(t, len(typed), len(e), "Deserializer.payload tells the forms apart by length")
 
 	// verifier: payload, typed, and typed-level
 	for _, id := range []driver.Identity{e, typed} {
