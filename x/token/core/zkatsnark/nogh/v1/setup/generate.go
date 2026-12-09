@@ -20,8 +20,9 @@ import (
 
 // Supported proof system identifiers, as stored in pp.PublicParams.ProofSystem.
 const (
-	ProofSystemPlonk    = "plonk"
-	ProofSystemPlonkFRI = "plonkfri"
+	ProofSystemPlonk      = "plonk"
+	ProofSystemPlonkFRI   = "plonkfri"
+	ProofSystemHyperPlonk = "hyperplonk"
 )
 
 // Supported commitment scheme identifiers, as stored in
@@ -40,7 +41,7 @@ const (
 type GenerateOptions struct {
 	// Version is the scheme version of the public parameters. Zero means 1.
 	Version driver.TokenDriverVersion
-	// ProofSystem is one of plonk, plonkfri. Empty means params.DefaultProofSystem.
+	// ProofSystem is one of plonk, plonkfri, hyperplonk. Empty means params.DefaultProofSystem.
 	ProofSystem string
 	// Curve is the outer SNARK curve (BN254 or BLS12-381). ecc.UNKNOWN means params.DefaultCurve.
 	Curve ecc.ID
@@ -70,8 +71,8 @@ type GenerateOptions struct {
 // and deployed.
 //
 // SetupAll is a single-party setup: plonk uses an unsafe (test) KZG SRS unless
-// PublicParams.PlonkSRS is pre-populated; plonkfri is transparent and needs no
-// trusted setup.
+// PublicParams.PlonkSRS is pre-populated; plonkfri and hyperplonk are
+// transparent and need no trusted setup.
 func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 	p := pp.DefaultPublicParams()
 	if opts.Version != 0 {
@@ -132,14 +133,14 @@ func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 }
 
 // ParseProofSystem normalizes and validates a proof system name
-// (plonk or plonkfri, case-insensitive).
+// (plonk, plonkfri or hyperplonk, case-insensitive).
 func ParseProofSystem(s string) (string, error) {
 	ps := strings.ToLower(strings.TrimSpace(s))
 	switch ps {
-	case ProofSystemPlonk, ProofSystemPlonkFRI:
+	case ProofSystemPlonk, ProofSystemPlonkFRI, ProofSystemHyperPlonk:
 		return ps, nil
 	default:
-		return "", errors.Errorf("setup: unsupported proof system [%s], expected one of plonk, plonkfri", s)
+		return "", errors.Errorf("setup: unsupported proof system [%s], expected one of plonk, plonkfri, hyperplonk", s)
 	}
 }
 

@@ -1,9 +1,9 @@
 # zkatsnark: ZKAT-SNARK token driver
 
 A Panurus token driver (`zkatsnark`, `nogh` v1) that proves transfers, issues and upgrades
-with SNARKs (gnark, plonk-FRI over BN254) and a setup-time configurable commitment
-scheme (`poseidon2` default, `mimc`, `sha256`, `sha3`, `keccak256`, `pedersen`) instead of the
-Bulletproof-style proofs of `zkatdlog`. It is a port of Panurus pull request
+with SNARKs (gnark: groth16, plonk, and the transparent plonk-FRI and HyperPlonk + WHIR
+over BN254) and a setup-time configurable commitment scheme (`poseidon2` default, `mimc`,
+`sha256`, `sha3`, `keccak256`, `pedersen`) instead of the Bulletproof-style proofs of `zkatdlog`. It is a port of Panurus pull request
 [#2540](https://github.com/LFDT-Panurus/panurus/pull/2540), rebased onto Panurus `main`
 (`v0.28.1-0.20261130092825-8c17a088210e`).
 
@@ -13,8 +13,9 @@ Status: **experimental**. Do not use it in production.
 
 - The port follows an open, unmerged pull request. The driver, the wire formats, the
   public-parameter layout and the circuits can change without notice.
-- Not security reviewed. The in-tree plonk-FRI prover and verifier
-  (`nogh/v1/crypto/internal/plonkfri`, derived from ConsenSys gnark) have no audit.
+- Not security reviewed. The in-tree plonk-FRI and HyperPlonk + WHIR provers and verifiers
+  (`nogh/v1/crypto/internal/plonkfri` and `nogh/v1/crypto/internal/hyperplonk`, derived from
+  ConsenSys gnark) have no audit.
 - Proving is slow. Under the race detector the unit tests take many minutes, so CI shards them
   (`make unit-tests-zkatsnark ZKATSNARK_SHARD=<validator|setup|crypto|prover|rest|all>`).
 - Panurus is not changed. Panurus `session.DefaultReceiveTimeout` (10 s) is shorter than in the

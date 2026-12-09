@@ -63,6 +63,7 @@ var (
 		{ProofSystem: "plonk", Curve: ecc.BN254, MaxBits: 16, Cases: fullCases},
 		{ProofSystem: "plonk", Curve: ecc.BLS12_381, MaxBits: 64, Cases: fullCases},
 		{ProofSystem: "plonkfri", Curve: ecc.BN254, MaxBits: 16, Cases: reducedCases},
+		{ProofSystem: "hyperplonk", Curve: ecc.BN254, MaxBits: 16, Cases: reducedCases},
 	}
 )
 

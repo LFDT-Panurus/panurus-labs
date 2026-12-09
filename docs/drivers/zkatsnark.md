@@ -25,6 +25,7 @@ a single abstraction, `crypto/backend.ProofSystemBackend`
 |---------------|--------|-----------------|---------------|------------------------------------|
 | `plonk`       | BLS12-381, BN254 | SparseR1CS | universal KZG SRS | ~520 B (1 proof/action) |
 | `plonkfri`    | BN254 only       | SparseR1CS | none (transparent) | ~790 KiB (1 proof/action) |
+| `hyperplonk`  | BN254 only       | SparseR1CS | none (transparent) | ~1001 KiB (1 proof/action) |
 
 ### `plonkfri`
 
@@ -112,6 +113,55 @@ p.Curve = ecc.BN254
 p, err := setup.SetupAll(p)
 ```
 
+### `hyperplonk`
+
+HyperPlonk ([ePrint 2022/1355](https://eprint.iacr.org/2022/1355)) with WHIR
+([ePrint 2024/1586](https://eprint.iacr.org/2024/1586)) as the commitment to every multilinear polynomial.
+The circuit is checked on the boolean hypercube with sumcheck instead of a quotient polynomial, so the prover
+needs no FFT over the constraint domain. Like `plonkfri` it needs no structured reference string: `Setup` is
+deterministic. Proofs are honest-verifier zero-knowledge. WHIR runs in the unique-decoding regime, the regime its
+paper proves sound.
+
+`hyperplonk` is not part of upstream gnark. Its implementation lives in the zkatsnark module, in
+`nogh/v1/crypto/internal/hyperplonk` (`bn254` for the prover and verifier, `internal/*` for WHIR, sumcheck and the
+PIOP), on top of plain upstream `github.com/consensys/gnark`. It is a copy of the HyperPlonk backend of the gnark fork
+`github.com/dewindtk/gnark-fork`, branch `hyperplonk-whir-zk2`, commit `27918738d9d2`. The package documentation
+(`bn254/hyperplonk.go`) lists the differences from that source. The theory, the decisions and the zero-knowledge
+argument are recorded in the fork's `docs/hyperplonk/`; part of that argument is the authors' own. It has **not been
+externally reviewed**, so treat it as experimental.
+
+#### Constraints and trade-offs
+
+- **BN254 only**, like `plonkfri`: `pp.Validate` rejects any other curve, and ZKAT-DLOG upgrades are unavailable.
+- **Plain PLONK gates only.** No BSB22 commitments (`api.Commit`); the same circuit restrictions as `plonkfri` apply.
+- **Measured** on the spend/output circuit size (about 10.75k constraints, 2^14 rows, BN254, laptop):
+
+  | | Proof | Prove | Verify | Verifying key | Proving key |
+  |---|---|---|---|---|---|
+  | `plonkfri`   | 841 KiB  | 536 ms | 4.1 ms  | 172 B | ~2.9 MiB |
+  | `hyperplonk` | 1001 KiB | 149 ms | 16.8 ms | 81 B  | ~4.5 MiB |
+
+  Proving is about 3.6x faster than `plonkfri`; verifying is about 4x slower and proofs about 20 % larger.
+- **Resource limits.** As for `plonkfri`, operators must raise `maxRequestBytes` and `maxActionBytes`; the test
+  fixtures use the same limits for both systems (`testutils.ResourceLimitsFor`).
+
+#### Serialization
+
+Keys and proofs are encoded by `crypto/internal/hyperplonk/bn254`. Every object starts with a 4-byte magic and a
+version byte; field elements must be canonical; every length is checked against a fixed bound before allocation;
+keys above 2^17 rows are rejected (`MaxLogSize`). `ProvingKey.ReadFrom` recomputes the commitment and rejects a key
+that does not match its verifying key. `FuzzHyperPlonkVerifyNoPanic` and `FuzzNewKeysNoPanic` (through the backend)
+and `FuzzProofReadFrom` (on the decoder) cover them; see `.github/workflows/nightly-fuzz.yml`.
+
+#### Selecting it
+
+```go
+p := pp.DefaultPublicParams()
+p.ProofSystem = "hyperplonk"
+p.Curve = ecc.BN254
+p, err := setup.SetupAll(p)
+```
+
 ### Commitment Schemes
 
 The commitment scheme used for note commitments, type commitments, and migration salted value
@@ -128,8 +178,8 @@ commitments is configurable at setup time via `PublicParams.CommitmentScheme` (`
 | `keccak256` | Legacy Keccak-256 over canonical 32-byte big-endian field elements, digest reduced mod `r` | 32 B | Bit-oriented; default PLONK SRS domain `2^21` |
 
 All six commitment schemes are implemented with plain PLONK gates only (no `api.Commit` / BSB22
-commitments), so they are compatible with `plonk` and `plonkfri`. Note that serialized `plonkfri`
-keys still enforce a `2^17` row cap (`MaxLogSize`) on decode.
+commitments), so they are compatible with `plonk`, `plonkfri`, and `hyperplonk`. Note that serialized
+`plonkfri` and `hyperplonk` keys still enforce a `2^17` row cap (`MaxLogSize`) on decode.
 ## Ownership Authorization
 
 The driver decides whether a token is owned by a local wallet (`IsMine`), was issued by a local issuer (`Issued`), and whether this node is an auditor (`AmIAnAuditor`) through `common.NewStandardAuthorization` (`token/core/common/authorization.go`), the same chain fabtoken and zkatdlog use. The chain is first-match-wins. The type-gated htlc, multisig and boolpolicy authorizations run first and record escrow-typed tokens under prefixed ownership ids (`htlc.sender<wallet>`, `htlc.recipient<wallet>`, `escrow<wallet>`, `policy<wallet>`). The wallet-based authorization runs last as the catch-all for plain owners. If it ran first, it would claim an escrow token whose composite identity is bound to a wallet under that wallet id and drop its ownership entries. See [Identity Service](https://github.com/LFDT-Panurus/panurus/blob/main/docs/services/identity.md) for how to add a new escrow type. The ordering is covered by `TestAuthorizationOrder_BoundPolicyIdentity` in `token/services/ttx/boolpolicy/auth_test.go`.
@@ -570,11 +620,11 @@ For an **in-place ZKAT-DLOG transfer**:
   generators and fills `PKMigration`/`VKMigration`. It is not part of `SetupAll`.
 - **Curves and proof systems.** Both deployments must be on BLS12-381: the ZKAT-SNARK `Curve` must be
   `BLS12_381`, and the ZKAT-DLOG curve one of `BLS12_381`, `BLS12_381_GURVY`, `BLS12_381_BBS` and
-  `BLS12_381_BBS_GURVY`. The proof system must be `plonk`, not `plonkfri`. ZKAT-DLOG
+  `BLS12_381_BBS_GURVY`. The proof system must be `plonk`, not `plonkfri` or `hyperplonk`. ZKAT-DLOG
   deployments on BN254 (the tokengen and NWO default) cannot be upgraded.
 - **Fail closed.** `pp.Validate` refuses migration keys without ZKAT-DLOG parameters, and ZKAT-DLOG
-  parameters that are malformed, on another curve, combined with a non-BLS12-381 ZKAT-SNARK curve or
-  `plonkfri`, or without `VKMigration`. The validator refuses any ZKAT-DLOG upgrade with
+  parameters that are malformed, on another curve, combined with a non-BLS12-381 ZKAT-SNARK curve,
+  `plonkfri` or `hyperplonk`, or without `VKMigration`. The validator refuses any ZKAT-DLOG upgrade with
   `ErrMigrationNotConfigured` when `VKMigration` or the ZKAT-DLOG parameters are absent, and the
   issuer refuses it without a migration prover.
 
@@ -712,7 +762,7 @@ upgraded. Without ZKAT-DLOG parameters they return an error.
     another token's point, zero and overflowing values, and the type swap (an honest `"USD"`
     opening against the public type scalar of `"EUR"`).
   - `setup/setup_test.go`, `pp/migration_test.go`: generators read from a BBS ZKAT-DLOG deployment,
-    refusal of BN254, `plonkfri` and missing ZKAT-DLOG parameters, every `pp.Validate` rule, and the
+    refusal of BN254, `plonkfri`, `hyperplonk` and missing ZKAT-DLOG parameters, every `pp.Validate` rule, and the
     field-19 round trip.
   - `token/dlog_test.go`: parsing and opening ZKAT-DLOG outputs, the resolver, the services, the
     input structure and the ledger key.
@@ -759,16 +809,17 @@ Each configuration has its own directory, `<proof system>-<curve>-<MaxBits>`:
 | `plonk-bn254-16`       | plonk on BN254 with a small range check | all |
 | `plonk-bls12_381-64`   | the production default (`pp.DefaultPublicParams`) | all |
 | `plonkfri-bn254-16`    | the transparent proof system | `issues_0`, `transfers_0` |
+| `hyperplonk-bn254-16`  | the transparent multilinear proof system | `issues_0`, `transfers_0` |
 
 Each directory contains two files:
 
 - `params.txt`: the base64-encoded serialized public parameters. The proving keys are stripped,
-  because validation needs only the verifying keys. This keeps the vectors small (about 5 MiB in total,
-  most of it the plonkfri proofs, which are about 841 KiB each).
+  because validation needs only the verifying keys. This keeps the vectors small (about 10 MiB in total,
+  most of it the plonkfri and hyperplonk proofs, which are about 841 KiB and 1001 KiB each).
 - `testdata.json`: one `testutils.TestCase` per fixture, keyed by name. Each case holds:
   - the serialized token request (`req_raw`) and its anchor (`txid`);
   - the request metadata and the audit inputs;
-  - the ledger entries its transfer inputs are looked up in (`ledger`). For plonkfri this field is
+  - the ledger entries its transfer inputs are looked up in (`ledger`). For plonkfri and hyperplonk this field is
     omitted, because it equals the request's `InputTokens`, and the test rebuilds the ledger from
     them.
   - the expected outcome (`expected_error`). It is empty for a request that must validate.
@@ -815,7 +866,7 @@ ZKAT-SNARK public parameters (`x/token/core/zkatsnark/nogh/v1/pp.PublicParams`, 
 `zkatsnark.v1`) carry the proof system, the SNARK curve, the commitment scheme (`CommitmentScheme`),
 `MaxBits`, the precision, the idemix issuer
 public keys, the issuer and auditor identities, extras, and the proving and verification keys of the
-spend and output circuits (plus the universal KZG SRS for `plonk`). The circuit keys make a file several MB in size.
+universal KZG SRS (for `plonk`) and optional migration keys. The `plonk` SRS makes a file several MB in size; transparent proof systems (`plonkfri` and `hyperplonk`) need no action circuit keys.
 
 ### Generation
 
@@ -840,8 +891,8 @@ tokengen gen zkatsnark.v1 \
 | `-i`, `--idemix` | (required) | Idemix MSP directories, one or more; wallets prefer earlier keys |
 | `-s`, `--issuers` | none | Issuer MSP directories (X.509) |
 | `-a`, `--auditors` | none | Auditor MSP directories (X.509) |
-| `-p`, `--proof-system` | `plonk` | `plonk` or `plonkfri` |
-| `-c`, `--curve` | `bls12_381` | `bn254` or `bls12_381` (`plonkfri` needs `bn254`) |
+| `-p`, `--proof-system` | `plonk` | `plonk`, `plonkfri` or `hyperplonk` |
+| `-c`, `--curve` | `bls12_381` | `bn254` or `bls12_381` (`plonkfri` and `hyperplonk` need `bn254`) |
 | `--commitment-scheme` | `poseidon2` | Commitment scheme: `poseidon2`, `mimc`, `sha256`, `sha3`, `keccak256` or `pedersen` |
 | `-b`, `--bits` | `64` | `MaxBits`, the bit length of a token value (`1..64`); it shapes the circuits |
 | `--precision` | `0` (= `--bits`) | Token quantity precision, at most `--bits` |
@@ -857,7 +908,7 @@ chaincode does not register the zkatsnark driver.
 `tokengen` runs a single-party setup, so its output is meant for development and testing:
 
 - `plonk` generates its KZG SRS locally with gnark's `unsafekzg`;
-- `plonkfri` is transparent and needs no trusted setup.
+- `plonkfri` and `hyperplonk` are transparent and need no trusted setup.
 
 ### Update
 

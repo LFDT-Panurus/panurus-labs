@@ -190,6 +190,9 @@ func TestPedersenGeneratorCoordsFromDLog(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestCompileMigrationCircuit_RejectsBN254AndPlonkFRI checks that the
+// migration circuit is only compiled over the BLS12-381 scalar field, and not
+// with plonkfri or hyperplonk.
 func TestCompileMigrationCircuit_RejectsBN254AndPlonkFRI(t *testing.T) {
 	p := pp.DefaultPublicParams()
 	p.Curve = ecc.BN254
@@ -198,6 +201,11 @@ func TestCompileMigrationCircuit_RejectsBN254AndPlonkFRI(t *testing.T) {
 
 	p = pp.DefaultPublicParams()
 	p.ProofSystem = "plonkfri"
+	_, err = setup.CompileMigrationCircuit(p, validGens())
+	require.Error(t, err)
+
+	p = pp.DefaultPublicParams()
+	p.ProofSystem = "hyperplonk"
 	_, err = setup.CompileMigrationCircuit(p, validGens())
 	require.Error(t, err)
 
@@ -235,5 +243,34 @@ func TestSetupAll_BN254_And_PlonkFRI(t *testing.T) {
 	badPF.ProofSystem = "plonkfri"
 	badPF.Curve = ecc.BLS12_381
 	_, err = setup.SetupAll(badPF)
+	require.Error(t, err)
+}
+// ── HyperPlonk compile/setup tests ──────────────────────────────────────────
+
+func hyperPlonkPP() *pp.PublicParams {
+	p := pp.DefaultPublicParams()
+	p.ProofSystem = "hyperplonk"
+	p.Curve = ecc.BN254
+
+	return p
+}
+
+func TestCompileCircuits_HyperPlonk_Success(t *testing.T) {
+	cs, err := setup.CompileActionCircuit(hyperPlonkPP(), 1, 0, 2)
+	require.NoError(t, err)
+	require.Positive(t, cs.GetNbConstraints(), "HyperPlonk ActionCircuit must have constraints")
+}
+
+func TestSetupAll_HyperPlonk_Transparent(t *testing.T) {
+	p, err := setup.SetupAll(hyperPlonkPP())
+	require.NoError(t, err)
+	require.Empty(t, p.PlonkSRS, "HyperPlonk is transparent and must not populate PlonkSRS")
+}
+
+func TestSetupAll_HyperPlonk_UnsupportedCurve_Error(t *testing.T) {
+	p := pp.DefaultPublicParams()
+	p.ProofSystem = "hyperplonk"
+	p.Curve = ecc.BLS12_381
+	_, err := setup.SetupAll(p)
 	require.Error(t, err)
 }

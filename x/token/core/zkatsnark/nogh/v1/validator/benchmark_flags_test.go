@@ -23,7 +23,7 @@ const defaultBenchmarkProofSystem = "plonk"
 const defaultBenchmarkCommitmentScheme = setup.CommitmentPoseidon2
 
 var (
-	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk or plonkfri (default plonk)")
+	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk, plonkfri or hyperplonk (default plonk)")
 	benchCommitmentScheme = flag.String("commitment_scheme", "", "commitment scheme to benchmark: poseidon2, mimc, sha256, sha3, keccak256 or pedersen (default poseidon2)")
 )
 
@@ -37,10 +37,10 @@ func benchmarkProofSystem() (string, error) {
 	}
 
 	switch strings.ToLower(str) {
-	case "plonk", "plonkfri":
+	case "plonk", "plonkfri", "hyperplonk":
 		return strings.ToLower(str), nil
 	default:
-		return "", errors.Errorf("invalid proof_system [%s]: want plonk or plonkfri", str)
+		return "", errors.Errorf("invalid proof_system [%s]: want plonk, plonkfri or hyperplonk", str)
 	}
 }
 

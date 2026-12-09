@@ -1,0 +1,182 @@
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
+
+package backend
+
+import (
+	"github.com/consensys/gnark-crypto/ecc"
+	fr_bn254 "github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	"github.com/consensys/gnark/backend/witness"
+	"github.com/consensys/gnark/constraint"
+	cs_bn254 "github.com/consensys/gnark/constraint/bn254"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+
+	hyperplonk "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/bn254"
+)
+
+const systemHyperPlonk = "hyperplonk"
+
+// hyperPlonkBackend implements ProofSystemBackend for HyperPlonk (ePrint
+// 2022/1355) with WHIR (ePrint 2024/1586) as the commitment to every
+// multilinear polynomial. Like plonkfri it needs no SRS: the setup is
+// transparent and deterministic, and proofs are honest-verifier
+// zero-knowledge. Only bn254 is supported by the vendored implementation
+// (package crypto/internal/hyperplonk/bn254), and the constraint system must
+// be a SparseR1CS (scs builder). WHIR runs in the unique-decoding regime, the
+// one its paper proves sound.
+type hyperPlonkBackend struct {
+	curve ecc.ID
+}
+
+func newHyperPlonkBackend(curve ecc.ID) (*hyperPlonkBackend, error) {
+	if curve != ecc.BN254 {
+		return nil, errors.Errorf("backend: proof system %q supports only curve %s, got %s", systemHyperPlonk, ecc.BN254, curve)
+	}
+
+	return &hyperPlonkBackend{curve: curve}, nil
+}
+
+// sparseR1CS returns cs as the bn254 SparseR1CS hyperplonk requires.
+func (b *hyperPlonkBackend) sparseR1CS(cs constraint.ConstraintSystem) (*cs_bn254.SparseR1CS, error) {
+	// In gnark, cs_bn254.R1CS and cs_bn254.SparseR1CS are aliases of the same
+	// Go type, so the type assertion alone cannot tell them apart: the system
+	// kind must be checked too, or an R1CS would be fed to hyperplonk.Setup.
+	spr, ok := cs.(*cs_bn254.SparseR1CS)
+	if !ok || spr.Type != constraint.SystemSparseR1CS {
+		return nil, errors.Errorf("hyperplonk backend: constraint system must be a bn254 SparseR1CS (scs builder), got %T", cs)
+	}
+
+	return spr, nil
+}
+
+// Setup implements ProofSystemBackend.Setup for HyperPlonk. It is
+// deterministic and needs no trusted setup material.
+func (b *hyperPlonkBackend) Setup(cs constraint.ConstraintSystem) ([]byte, []byte, error) {
+	spr, err := b.sparseR1CS(cs)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	pk, vk, err := hyperplonk.Setup(spr, hyperplonk.UniqueDecoding)
+	if err != nil {
+		return nil, nil, errors.Wrapf(err, "hyperplonk backend: setup failed")
+	}
+
+	pkBytes, err := serializeWriterTo(pk)
+	if err != nil {
+		return nil, nil, errors.Wrapf(err, "hyperplonk backend: proving key serialization")
+	}
+
+	vkBytes, err := serializeWriterTo(vk)
+	if err != nil {
+		return nil, nil, errors.Wrapf(err, "hyperplonk backend: verifying key serialization")
+	}
+
+	return pkBytes, vkBytes, nil
+}
+
+// NewProvingKey implements ProofSystemBackend.NewProvingKey for HyperPlonk.
+// Decoding recomputes the derived key material and checks it against the
+// embedded verifying key, so it is considerably more expensive than for the
+// other systems: call it once per key.
+func (b *hyperPlonkBackend) NewProvingKey(raw []byte) (*ProvingKey, error) {
+	pk := &hyperplonk.ProvingKey{}
+	if err := readFromExact(pk, raw); err != nil {
+		return nil, errors.Wrapf(err, "hyperplonk backend: proving key deserialization")
+	}
+
+	return &ProvingKey{system: systemHyperPlonk, curve: b.curve, key: pk}, nil
+}
+
+// NewVerifyingKey implements ProofSystemBackend.NewVerifyingKey for HyperPlonk.
+func (b *hyperPlonkBackend) NewVerifyingKey(raw []byte) (*VerifyingKey, error) {
+	vk := &hyperplonk.VerifyingKey{}
+	if err := readFromExact(vk, raw); err != nil {
+		return nil, errors.Wrapf(err, "hyperplonk backend: verifying key deserialization")
+	}
+
+	return &VerifyingKey{system: systemHyperPlonk, curve: b.curve, key: vk}, nil
+}
+
+// Prove implements ProofSystemBackend.Prove for HyperPlonk.
+func (b *hyperPlonkBackend) Prove(cs constraint.ConstraintSystem, pk *ProvingKey, w witness.Witness) ([]byte, error) {
+	spr, err := b.sparseR1CS(cs)
+	if err != nil {
+		return nil, err
+	}
+	key, err := b.provingKey(pk)
+	if err != nil {
+		return nil, err
+	}
+
+	proof, err := hyperplonk.Prove(spr, key, w)
+	if err != nil {
+		return nil, errors.Wrapf(err, "hyperplonk backend: prove failed")
+	}
+
+	return serializeWriterTo(proof)
+}
+
+// Verify implements ProofSystemBackend.Verify for HyperPlonk.
+func (b *hyperPlonkBackend) Verify(vk *VerifyingKey, proofBytes []byte, publicWitness witness.Witness) error {
+	key, err := b.verifyingKey(vk)
+	if err != nil {
+		return err
+	}
+
+	if publicWitness == nil {
+		return errors.New("hyperplonk backend: public witness is nil")
+	}
+	public, ok := publicWitness.Vector().(fr_bn254.Vector)
+	if !ok {
+		return errors.Wrapf(witness.ErrInvalidWitness, "hyperplonk backend: public witness is not a bn254 vector, got %T", publicWitness.Vector())
+	}
+
+	proof := &hyperplonk.Proof{}
+	if err := readFromExact(proof, proofBytes); err != nil {
+		return errors.Wrapf(err, "hyperplonk backend: proof deserialization")
+	}
+
+	return hyperplonk.Verify(proof, key, public)
+}
+
+// provingKey validates that pk was produced for HyperPlonk and this backend's
+// curve, and returns the underlying key.
+func (b *hyperPlonkBackend) provingKey(pk *ProvingKey) (*hyperplonk.ProvingKey, error) {
+	if pk == nil {
+		return nil, errors.New("hyperplonk backend: proving key is nil")
+	}
+	if pk.system != systemHyperPlonk {
+		return nil, errors.Errorf("hyperplonk backend: proving key is for proof system %q, not %q", pk.system, systemHyperPlonk)
+	}
+	if pk.curve != b.curve {
+		return nil, errors.Errorf("hyperplonk backend: proving key is for curve %s, backend is for curve %s", pk.curve, b.curve)
+	}
+	key, ok := pk.key.(*hyperplonk.ProvingKey)
+	if !ok {
+		return nil, errors.Errorf("hyperplonk backend: proving key holds unexpected type %T", pk.key)
+	}
+
+	return key, nil
+}
+
+// verifyingKey is the VerifyingKey counterpart of provingKey.
+func (b *hyperPlonkBackend) verifyingKey(vk *VerifyingKey) (*hyperplonk.VerifyingKey, error) {
+	if vk == nil {
+		return nil, errors.New("hyperplonk backend: verifying key is nil")
+	}
+	if vk.system != systemHyperPlonk {
+		return nil, errors.Errorf("hyperplonk backend: verifying key is for proof system %q, not %q", vk.system, systemHyperPlonk)
+	}
+	if vk.curve != b.curve {
+		return nil, errors.Errorf("hyperplonk backend: verifying key is for curve %s, backend is for curve %s", vk.curve, b.curve)
+	}
+	key, ok := vk.key.(*hyperplonk.VerifyingKey)
+	if !ok {
+		return nil, errors.Errorf("hyperplonk backend: verifying key holds unexpected type %T", vk.key)
+	}
+
+	return key, nil
+}

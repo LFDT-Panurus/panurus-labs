@@ -48,7 +48,8 @@ func (c e2eConfig) name() string { return c.proofSystem + "/" + c.curve.String()
 var e2eConfigs = []e2eConfig{
 	{"plonk", ecc.BLS12_381},
 	{"plonk", ecc.BN254},
-	{"plonkfri", ecc.BN254}, // plonkfri exists only for bn254
+	{"plonkfri", ecc.BN254},   // plonkfri exists only for bn254
+	{"hyperplonk", ecc.BN254}, // hyperplonk exists only for bn254
 }
 
 // e2eFixture holds a real Orchestrator (prover side) and Validator for one

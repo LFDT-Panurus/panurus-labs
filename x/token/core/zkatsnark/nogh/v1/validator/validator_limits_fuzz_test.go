@@ -124,7 +124,7 @@ func expectedLimitError(inputs, outputs, metadataEntries int, limits putils.Reso
 //
 // Unlike zkatdlog, proof bytes are intentionally not a dimension: zkatsnark
 // enforces no MaxProofBytes, since a single bound would reject every plonkfri
-// proof (see docs/drivers/zkatsnark.md).
+// or hyperplonk proof (see docs/drivers/zkatsnark.md).
 func FuzzActionResourceLimits(f *testing.F) {
 	defaults := putils.DefaultResourceLimits()
 	for _, isIssue := range []bool{true, false} {

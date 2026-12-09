@@ -54,10 +54,10 @@ func checkSupportedCurve(curve ecc.ID) error {
 }
 
 // csBuilder returns the appropriate constraint system builder for the
-// given proof system: scs.NewBuilder for plonk and plonkfri.
+// given proof system: scs.NewBuilder for plonk, plonkfri and hyperplonk.
 func csBuilder(proofSystem string) (frontend.NewBuilder, error) {
 	switch proofSystem {
-	case ProofSystemPlonk, ProofSystemPlonkFRI:
+	case ProofSystemPlonk, ProofSystemPlonkFRI, ProofSystemHyperPlonk:
 		return scs.NewBuilder, nil
 	default:
 		return nil, errors.Errorf("setup: unsupported proof system %q", proofSystem)
@@ -176,6 +176,15 @@ func MigrationGenerators(p *pp.PublicParams) (PedersenGeneratorCoords, error) {
 // CompileMigrationCircuit compiles circuit.MigrationCircuit for the curve
 // and proof system specified in p, with the range-check bit-width from
 // p.MaxBits and the Pedersen generator coordinates from gens.
+//
+// The migration circuit opens BLS12-381 G1 commitments with BLS12-381 scalars,
+// so it is only sound over the BLS12-381 scalar field: any other curve is
+// refused, as are plonkfri and hyperplonk, which the zkatsnark driver
+// supports only on BN254.
+//
+// The Pedersen generators are compile-time constants baked into the
+// constraint system. Two calls with different generators produce different
+// circuits requiring separate keys.
 func CompileMigrationCircuit(p *pp.PublicParams, gens PedersenGeneratorCoords) (constraint.ConstraintSystem, error) {
 	if p.Curve != ecc.BLS12_381 {
 		return nil, errors.Errorf("setup: cannot compile MigrationCircuit: Curve must be %s, got %s", ecc.BLS12_381, p.Curve)
@@ -300,7 +309,7 @@ func SetupAll(p *pp.PublicParams) (*pp.PublicParams, error) {
 			return nil, errors.Wrapf(err, "setup: universal PLONK SRS load failed")
 		}
 
-	case ProofSystemPlonkFRI:
+	case ProofSystemPlonkFRI, ProofSystemHyperPlonk:
 		// Transparent setup: nothing to generate.
 
 	default:

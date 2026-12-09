@@ -249,6 +249,7 @@ func TestTrailingBytesRejected(t *testing.T) {
 	}{
 		{"plonk", ecc.BN254},
 		{"plonkfri", ecc.BN254},
+		{"hyperplonk", ecc.BN254},
 	}
 	for _, tc := range cases {
 		t.Run(tc.system, func(t *testing.T) {
