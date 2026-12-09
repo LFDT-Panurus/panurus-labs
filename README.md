@@ -30,6 +30,7 @@ Use them at your own risk.
 |-----------|-------------|--------|---------------|
 | lazer: post-quantum anonymous identities | `github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer` | Experimental | [README](x/token/services/identity/lazer/README.md) |
 | zkatsnark: zero-knowledge SNARK token driver (gnark) | `github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark` | Experimental | [README](x/token/core/zkatsnark/README.md), [docs](docs/drivers/zkatsnark.md) |
+| cfabtoken: committed fabtoken driver (privacy against ledger readers) | `github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken` | Experimental | [README](x/token/core/cfabtoken/README.md), [docs](docs/drivers/cfabtoken.md) |
 
 # Build and Test
 
