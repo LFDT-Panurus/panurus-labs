@@ -6,6 +6,7 @@ require (
 	github.com/IBM/idemix v0.4.0
 	github.com/IBM/mathlib v0.4.0
 	github.com/LFDT-Panurus/panurus v0.28.1-0.20261204154123-22ea89e5bc8c
+	github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken v0.0.0
 	github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark v0.0.0
 	github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer v0.0.0
 	github.com/LFDT-Panurus/panurus/cmd/tokengen v0.27.1-0.20261204154123-22ea89e5bc8c
@@ -241,6 +242,8 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 	modernc.org/sqlite v1.63.0 // indirect
 )
+
+replace github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken => ../token/core/cfabtoken
 
 replace github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark => ../token/core/zkatsnark
 

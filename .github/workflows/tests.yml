@@ -3,7 +3,8 @@ name: Tests
 # Checks, lint and unit tests of the Go modules in GO_MODULES (Makefile).
 # A module outside GO_MODULES (for example, a cgo module) has its own workflow.
 # The zkatsnark driver unit tests also run as race-enabled shards (utest-zkatsnark).
-# Its integration tests are in integration-tests.yml.
+# The cfabtoken driver is in GO_MODULES, so its unit tests run in the jobs below with the other modules.
+# The integration tests of both drivers are in integration-tests.yml.
 
 on:
   push:

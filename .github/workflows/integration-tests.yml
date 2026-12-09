@@ -1,8 +1,9 @@
 name: Integration Tests
 
-# Integration tests of the experimental zkatsnark driver (x/integration). Each matrix entry runs one
+# Integration tests of the experimental zkatsnark and cfabtoken drivers (x/integration). Each matrix entry runs one
 # ginkgo label (T1, T2, ...) of the suite in x/integration/token/fungible/zkatsnarkchaguar against a
 # fabric-x (chaguar) network started in Docker. The tests run FSC nodes in-process.
+# The cfabtoken suite is in x/integration/token/fungible/cfabtoken.
 # T14 stays out of the matrix until the boolpolicy audit-info deserializer fix (Panurus #2591) is available.
 
 on:
@@ -47,6 +48,14 @@ jobs:
           zkatsnark-t13,
           zkatsnark-t17,
           zkatsnark-t18,
+          cfabtoken-t1,
+          cfabtoken-t2,
+          cfabtoken-t6,
+          cfabtoken-t7,
+          cfabtoken-t9,
+          cfabtoken-t10,
+          cfabtoken-t11,
+          cfabtoken-t13,
         ]
 
     steps:
@@ -61,7 +70,7 @@ jobs:
           go-version-file: "go/src/github.com/LFDT-Panurus/panurus-labs/x/integration/go.mod"
           cache-dependency-path: "**/go.sum"
 
-      # zkatsnark links the lazer identity module, which uses cgo and liblazer.a.
+      # x/integration links the lazer identity module, which uses cgo and liblazer.a.
       # Not cached: lazer is built with -march=native.
       - name: Install lazer build dependencies
         run: |

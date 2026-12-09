@@ -5,20 +5,22 @@ SPDX-License-Identifier: Apache-2.0
 */
 
 // Package pp builds the labs tokengen pp command tree. It extends the Panurus
-// gen and update commands with zkatsnark.v1 and replaces pp print.
+// gen and update commands with zkatsnark.v1 and cfabtoken.v1 and replaces pp print.
 package pp
 
 import (
+	"github.com/LFDT-Panurus/panurus-labs/x/integration/cmd/tokengen/cobra/pp/cfabtokenv1"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/cmd/tokengen/cobra/pp/printpp"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/cmd/tokengen/cobra/pp/zkatsnarkv1"
 	panuruspp "github.com/LFDT-Panurus/panurus/cmd/tokengen/cobra/pp"
 	"github.com/spf13/cobra"
 )
 
-// GenCmd returns the Panurus gen command extended with zkatsnark.v1.
+// GenCmd returns the Panurus gen command extended with zkatsnark.v1 and cfabtoken.v1.
 func GenCmd() *cobra.Command {
 	cmd := panuruspp.GenCmd()
 	cmd.AddCommand(zkatsnarkv1.Cmd())
+	cmd.AddCommand(cfabtokenv1.Cmd())
 
 	return cmd
 }

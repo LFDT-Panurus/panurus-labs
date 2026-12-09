@@ -18,4 +18,6 @@ const labsPortBase = 60
 const (
 	// ZkatsnarkFungible is the port range of the ZKAT-SNARK fungible suite.
 	ZkatsnarkFungible = integration.BasePort + integration.PortsPerSuite*(labsPortBase+iota)
+	// CfabtokenFungible is the port range of the cfabtoken fungible suite.
+	CfabtokenFungible
 )

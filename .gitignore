@@ -15,3 +15,6 @@ plan.md
 /x/integration/token/fungible/zkatsnarkchaguar/out/
 /x/integration/token/fungible/zkatsnarkchaguar/testdata/
 /x/integration/token/fungible/zkatsnarkchaguar/coverprofile.out
+/x/integration/token/fungible/cfabtoken/out/
+/x/integration/token/fungible/cfabtoken/testdata/
+/x/integration/token/fungible/cfabtoken/coverprofile.out

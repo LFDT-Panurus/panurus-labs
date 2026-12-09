@@ -11,6 +11,8 @@ import (
 
 	tevm "github.com/LFDT-Panurus/panurus/integration/nwo/token/evm"
 
+	cfabtokenplatform "github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/cfabtoken"
+	"github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/generators/crypto/cfabtokenv1"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/generators/crypto/zkatsnarkv1"
 	zkatsnarkplatform "github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/zkatsnark"
 	auditor2 "github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible/sdk/auditor"
@@ -60,6 +62,7 @@ func WithLazerOwners() Option {
 func Topology(opts common.Opts, options ...Option) []api.Topology {
 	// the token topology rejects drivers it does not know
 	zkatsnarkplatform.Register()
+	cfabtokenplatform.Register()
 
 	orgs := opts.Orgs
 	if len(orgs) == 0 {
@@ -299,9 +302,20 @@ func addEndorsers(fscTopology *fsc.Topology, opts common.Opts, orgs []string) []
 }
 
 // setDefaultParams applies the driver options and the public parameters generation arguments of the
-// default TMS. Panurus SetDefaultParams does not know the ZKAT-SNARK driver and fails for it, so
-// that driver is handled here.
+// default TMS. Panurus SetDefaultParams does not know the ZKAT-SNARK and cfabtoken drivers and fails
+// for them, so those drivers are handled here.
 func setDefaultParams(tms *ttopology.TMS, opts common.TMSOpts) {
+	if opts.TokenSDKDriver == cfabtokenv1.DriverIdentifier {
+		// cfabtoken has no driver options: its owners are x509 wallets
+		if len(opts.PublicParamsGenArgs) != 0 {
+			tms.SetTokenGenPublicParams(opts.PublicParamsGenArgs...)
+		} else {
+			// max token value is 2^16
+			tms.SetTokenGenPublicParams("16")
+		}
+
+		return
+	}
 	if opts.TokenSDKDriver != zkatsnarkv1.DriverIdentifier {
 		common.SetDefaultParams(tms, opts)
 

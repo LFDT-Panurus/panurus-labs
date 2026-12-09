@@ -9,6 +9,7 @@ package views
 import (
 	"encoding/json"
 
+	cfabtoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/v1/driver"
 	zkatsnark "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/driver"
 	"github.com/LFDT-Panurus/panurus/token"
 	"github.com/LFDT-Panurus/panurus/token/core"
@@ -77,7 +78,7 @@ func (p *CheckPublicParamsMatchView) Call(context view.Context) (any, error) {
 
 	fetchedPPRaw, err := network.GetInstance(context, tms.Network(), tms.Channel()).FetchPublicParameters(tms.Namespace())
 	assert.NoError(err, "failed to fetch public params")
-	is := core.NewPPManagerFactoryService(fabtoken.NewPPMFactory(), dlog.NewPPMFactory(), zkatsnark.NewPPMFactory())
+	is := core.NewPPManagerFactoryService(fabtoken.NewPPMFactory(), dlog.NewPPMFactory(), zkatsnark.NewPPMFactory(), cfabtoken.NewPPMFactory())
 	pp, err := is.PublicParametersFromBytes(fetchedPPRaw)
 	assert.NoError(err, "failed deserializing public parameters")
 	assert.NotNil(pp)
