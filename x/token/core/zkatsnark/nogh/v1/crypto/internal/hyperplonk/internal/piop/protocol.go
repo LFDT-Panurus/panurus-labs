@@ -456,7 +456,7 @@ func (v *verifierSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.
 		v.cs.Linear = append(v.cs.Linear, v.c[0].Sub(v.c[1]))
 	case evLayerStart:
 		v.lambda = x
-		v.claim = v.c[0].Add(v.c[1].Scale(x))
+		v.claim = cbip.Combination(v.size, []fr.Element{fr.One(), x}, v.c[:])
 	case evLayerValues:
 		// the two products are what the prover says they are …
 		v.cs.Mult = append(v.cs.Mult,
@@ -468,14 +468,20 @@ func (v *verifierSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.
 		if v.layer > 0 {
 			eq = polynomial.EvalEq(v.z, v.point)
 		}
-		v.cs.Linear = append(v.cs.Linear, v.vals[4].Add(v.vals[5].Scale(v.lambda)).Scale(eq).Sub(v.claim))
+		var eqLambda, minusOne fr.Element
+		eqLambda.Mul(&eq, &v.lambda)
+		minusOne.SetOne()
+		minusOne.Neg(&minusOne)
+		v.cs.Linear = append(v.cs.Linear, cbip.Combination(v.size,
+			[]fr.Element{eq, eqLambda, minusOne},
+			[]cbip.Affine{v.vals[4], v.vals[5], v.claim}))
 	case evLayerEnd:
 		// one claim per tree on the line through its two children
 		var oneMinus fr.Element
 		oneMinus.SetOne()
 		oneMinus.Sub(&oneMinus, &x)
-		v.c[0] = v.vals[0].Scale(oneMinus).Add(v.vals[1].Scale(x))
-		v.c[1] = v.vals[2].Scale(oneMinus).Add(v.vals[3].Scale(x))
+		v.c[0] = cbip.Combination(v.size, []fr.Element{oneMinus, x}, v.vals[0:2])
+		v.c[1] = cbip.Combination(v.size, []fr.Element{oneMinus, x}, v.vals[2:4])
 		v.z = append(append([]fr.Element(nil), v.point...), x)
 		v.layer++
 	case evWiringEnd:

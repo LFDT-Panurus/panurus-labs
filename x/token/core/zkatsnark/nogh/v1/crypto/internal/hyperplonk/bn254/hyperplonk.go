@@ -73,7 +73,12 @@
 //     store in whir.OpenBatchWithMask and the unused whir.addEq are removed;
 //     the writer range-checks lengths before encoding them in 32 bits;
 //     fft.BitReverse is replaced by utils.BitReverse; bounded integer
-//     conversions are annotated; test helpers, error checks and style.
+//     conversions are annotated; test helpers, error checks and style;
+//   - verifier speed-ups, also made in the fork, that change neither the
+//     transcript nor the proofs: cbip.VerifyRounds updates the running claim
+//     in place, the verifier combines affine maps with cbip.Combination
+//     instead of allocating per term, and whir caches the subgroup
+//     generators and their inverses so foldLeaf needs no field inversion.
 //
 // # Security status
 //

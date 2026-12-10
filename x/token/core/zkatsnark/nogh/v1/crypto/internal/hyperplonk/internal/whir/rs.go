@@ -58,24 +58,51 @@ func LeafPoints(p Params, i int) []fr.Element {
 	return out
 }
 
+// maxLogDomain is the 2-adicity of the bn254 scalar field: the largest
+// logDomain with a subgroup of order 2^logDomain.
+const maxLogDomain = 28
+
+// generators[l] is the generator ω_l that fft.Generator picks for the
+// subgroup of order 2^l, and invGenerators[l] its inverse. fft.Generator
+// returns a consistent chain (ω_l² = ω_{l−1}), so ω_L^(2^(L−k)) = ω_k.
+// Computing them once replaces an exponentiation per call.
+var generators, invGenerators = func() (g, inv [maxLogDomain + 1]fr.Element) {
+	for l := range g {
+		var err error
+		if g[l], err = fft.Generator(1 << l); err != nil {
+			panic(err)
+		}
+		inv[l].Inverse(&g[l])
+	}
+
+	return
+}()
+
+// twoInv is 1/2.
+var twoInv = func() (x fr.Element) {
+	x.SetUint64(2)
+	x.Inverse(&x)
+
+	return
+}()
+
 // domainElement returns ω^i for the generator ω of the subgroup of order
 // 2^logDomain.
 func domainElement(logDomain int, i int) fr.Element {
-	gen := generator(logDomain)
+	return powUint(generator(logDomain), i)
+}
+
+// powUint returns g^e for e ≥ 0.
+func powUint(g fr.Element, e int) fr.Element {
 	var x fr.Element
-	x.Exp(gen, new(big.Int).SetUint64(uint64(i))) //nolint:gosec // i is a non-negative index
+	x.Exp(g, new(big.Int).SetUint64(uint64(e))) //nolint:gosec // e ≥ 0
 
 	return x
 }
 
-func generator(logDomain int) fr.Element {
-	g, err := fft.Generator(1 << logDomain)
-	if err != nil {
-		panic(err) // logDomain is bounded by NewParams, far below the 2-adicity 28
-	}
-
-	return g
-}
+// generator returns ω_logDomain; logDomain is bounded by NewParams, far
+// below the 2-adicity.
+func generator(logDomain int) fr.Element { return generators[logDomain] }
 
 // domains caches the FFT domains by size: building one precomputes its
 // twiddle factors, which costs about as much as a transform.
@@ -148,13 +175,10 @@ func leaves(codeword []fr.Element, k int) [][]fr.Element {
 func foldLeaf(leaf []fr.Element, alphas []fr.Element, logDomain, idx int) fr.Element {
 	k := len(alphas)
 	cur := append([]fr.Element(nil), leaf...)
-	x := domainElement(logDomain, idx)
-	zeta := domainElement(logDomain, 1<<(logDomain-k)) // order 2^k
-	var xInv, zetaInv, twoInv fr.Element
-	xInv.Inverse(&x)
-	zetaInv.Inverse(&zeta)
-	twoInv.SetUint64(2)
-	twoInv.Inverse(&twoInv)
+	// 1/x = ω^(−idx), and ζ = ω^(2^(logDomain−k)) = ω_k has order 2^k: both
+	// inverses come from the cached inverse generators, no field inversion.
+	xInv := powUint(invGenerators[logDomain], idx)
+	zetaInv := invGenerators[k]
 
 	for s := range k {
 		half := len(cur) / 2

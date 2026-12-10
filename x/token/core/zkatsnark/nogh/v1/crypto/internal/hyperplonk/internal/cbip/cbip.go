@@ -90,6 +90,25 @@ func (a Affine) AddConst(c fr.Element) Affine {
 	return r
 }
 
+// Combination returns Σ_j l[j]·maps[j] on F^size, accumulated in one
+// coefficient vector instead of allocating per term.
+func Combination(size int, l []fr.Element, maps []Affine) Affine {
+	r := Constant(fr.Element{}, size)
+	var x fr.Element
+	for j := range maps {
+		x.Mul(&maps[j].C, &l[j])
+		r.C.Add(&r.C, &x)
+		for i := range maps[j].T {
+			if !maps[j].T[i].IsZero() {
+				x.Mul(&maps[j].T[i], &l[j])
+				r.T[i].Add(&r.T[i], &x)
+			}
+		}
+	}
+
+	return r
+}
+
 // Eval returns a(t).
 func (a Affine) Eval(t []fr.Element) fr.Element {
 	res := a.C
@@ -247,24 +266,48 @@ func ProveRounds(tr sumcheck.Challenger, tape *Tape, tables []polynomial.MultiLi
 // the masked round messages it returns the challenges and the map of the new
 // claim. Nothing is checked here; the check of the final claim is the
 // caller's and becomes a constraint.
+//
+// With ĝ(j) = m̄_j − t_{i_j} for j ≥ 1 and ĝ(0) = claim − ĝ(1), the new claim
+// Σ_j L_j(r)·ĝ(j) is
+//
+//	L₀·claim + (L₁ − L₀)·ĝ(1) + Σ_{j≥2} L_j·ĝ(j).
+//
+// Each ĝ(j) has one non-zero coefficient, so the claim is updated in place:
+// one scaling of its coefficient vector and degree single-coordinate updates
+// per round, with no Affine allocated. The claim passed in is not modified.
 func VerifyRounds(tr sumcheck.Challenger, tape *Tape, claim Affine, degree int, rounds [][]fr.Element) ([]fr.Element, Affine, error) {
 	point := make([]fr.Element, len(rounds))
+	claim = claim.clone()
+	idx := make([]int, degree+1)
+	var coef, x fr.Element
 	for i, masked := range rounds {
 		if len(masked) != degree {
 			return nil, Affine{}, sumcheck.ErrRoundLength
 		}
-		// ĝ(j) = m̄_j − t for j ≥ 1, and ĝ(0) = claim − ĝ(1)
-		g := make([]Affine, degree+1)
 		for j := 1; j <= degree; j++ {
-			g[j] = tape.Unmask(masked[j-1])
+			idx[j] = tape.index()
 		}
-		g[0] = claim.Sub(g[1])
 		tr.AppendElements("cbip/round", masked...)
 		point[i] = tr.Challenge("cbip/r")
 		l := lagrange(0, degree+1, point[i])
-		claim = Constant(fr.Element{}, tape.Size())
-		for j := range g {
-			claim = claim.Add(g[j].Scale(l[j]))
+		if tape.Err() != nil {
+			continue
+		}
+		claim.C.Mul(&claim.C, &l[0])
+		for k := range claim.T {
+			if !claim.T[k].IsZero() {
+				claim.T[k].Mul(&claim.T[k], &l[0])
+			}
+		}
+		for j := 1; j <= degree; j++ {
+			coef = l[j]
+			if j == 1 {
+				coef.Sub(&coef, &l[0])
+			}
+			// coef·ĝ(j) = coef·m̄_j − coef·t_{i_j}
+			x.Mul(&coef, &masked[j-1])
+			claim.C.Add(&claim.C, &x)
+			claim.T[idx[j]].Sub(&claim.T[idx[j]], &coef)
 		}
 	}
 	if tape.Err() != nil {
