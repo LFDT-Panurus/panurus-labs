@@ -139,9 +139,9 @@ externally reviewed**, so treat it as experimental.
   | | Proof | Prove | Verify | Verifying key | Proving key |
   |---|---|---|---|---|---|
   | `plonkfri`   | 841 KiB  | 536 ms | 4.1 ms  | 172 B | ~2.9 MiB |
-  | `hyperplonk` | 1001 KiB | 149 ms | 16.8 ms | 81 B  | ~4.5 MiB |
+  | `hyperplonk` | 1001 KiB | 149 ms | 5.3 ms  | 81 B  | ~4.5 MiB |
 
-  Proving is about 3.6x faster than `plonkfri`; verifying is about 4x slower and proofs about 20 % larger.
+  Proving is about 3.6x faster than `plonkfri`; verifying is about 1.3x slower and proofs about 20 % larger.
 - **Resource limits.** As for `plonkfri`, operators must raise `maxRequestBytes` and `maxActionBytes`; the test
   fixtures use the same limits for both systems (`testutils.ResourceLimitsFor`).
 

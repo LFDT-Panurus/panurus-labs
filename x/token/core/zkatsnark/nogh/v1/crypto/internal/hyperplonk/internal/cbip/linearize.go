@@ -187,15 +187,7 @@ func VerifyLinearization(tr sumcheck.Challenger, tape *Tape, cs *Constraints, pr
 	}
 	tr.AppendElements("cbip/v", proof.V)
 
-	zero := Constant(fr.Element{}, tape.Size())
-	combine := func(l []fr.Element, maps []Affine) Affine {
-		res := zero
-		for j := range maps {
-			res = res.Add(maps[j].Scale(l[j]))
-		}
-
-		return res
-	}
+	combine := func(l []fr.Element, maps []Affine) Affine { return Combination(tape.Size(), l, maps) }
 	firsts := make([]Affine, 0, m+1)
 	seconds := make([]Affine, m)
 	thirds := make([]Affine, m)
