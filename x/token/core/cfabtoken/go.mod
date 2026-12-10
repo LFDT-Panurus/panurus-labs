@@ -3,8 +3,8 @@ module github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken
 go 1.27.4
 
 require (
-	github.com/IBM/mathlib v0.4.0
 	github.com/LFDT-Panurus/panurus v0.28.1-0.20261204154123-22ea89e5bc8c
+	github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm v0.0.0
 	github.com/hyperledger-labs/fabric-smart-client v0.31.0
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/otel/trace v1.47.0
@@ -12,6 +12,7 @@ require (
 
 require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2 // indirect
+	github.com/IBM/mathlib v0.4.0 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/XSAM/otelsql v0.44.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
@@ -105,3 +106,5 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 	modernc.org/sqlite v1.63.0 // indirect
 )
+
+replace github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm => ../../services/tokens/core/hashcomm

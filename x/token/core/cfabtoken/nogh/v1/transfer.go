@@ -150,7 +150,7 @@ func (s *TransferService) loadInputs(ctx context.Context, pp *setup.PublicParams
 			return nil, errors.Wrapf(err, "failed deserializing input [%d]", i)
 		}
 		op := &ctoken.Opening{}
-		if err := op.Deserialize(l.Metadata, pp.CurveID); err != nil {
+		if err := op.Deserialize(l.Metadata); err != nil {
 			return nil, errors.Wrapf(err, "failed deserializing opening of input [%d]", i)
 		}
 		if err := checkCommitment(pp, tok.Data, op); err != nil {
@@ -193,7 +193,7 @@ func (s *TransferService) buildOutputs(ctx context.Context, pp *setup.PublicPara
 		} else if err := checkOwner(pp, o.Owner); err != nil {
 			return nil, nil, false, 0, errors.WithMessagef(err, "invalid owner of output [%d]", i)
 		}
-		out, opRaw, err := newOutput(pp, o.Owner, typ, v)
+		out, opRaw, err := newOutput(o.Owner, typ, v)
 		if err != nil {
 			return nil, nil, false, 0, errors.WithMessagef(err, "failed building output [%d]", i)
 		}
@@ -270,11 +270,14 @@ func (s *TransferService) VerifyTransfer(ctx context.Context, tr driver.Transfer
 	for i, out := range action.Outputs {
 		om := outputMetadata[i]
 		// Metadata can be absent for outputs filtered by enrollment ID (see fabtoken).
-		if out.IsRedeem() || om == nil || len(om.Receivers) == 0 {
+		if out.IsRedeem() || om == nil || (len(om.OutputMetadata) == 0 && len(om.Receivers) == 0) {
 			continue
 		}
-		if err := matchOpeningBytes(pp, om.OutputMetadata, out.Op); err != nil {
+		if err := matchOpeningBytes(om.OutputMetadata, out.Op, nil); err != nil {
 			return errors.WithMessagef(err, "output [%d] metadata", i)
+		}
+		if len(om.Receivers) == 0 {
+			return errors.Errorf("missing receivers metadata for output [%d]", i)
 		}
 		for _, receiver := range om.Receivers {
 			if err := s.Deserializer.MatchIdentity(ctx, receiver.Identity, receiver.AuditInfo); err != nil {
@@ -335,7 +338,6 @@ func checkBalance(pp *setup.PublicParams, action *actions.TransferAction) error 
 // DeserializeTransferAction un-marshals a TransferAction from the passed bytes.
 func (s *TransferService) DeserializeTransferAction(raw []byte) (driver.TransferAction, error) {
 	t := &actions.TransferAction{}
-	t.SetCurve(s.PublicParametersManager.PublicParams().CurveID)
 	if err := t.Deserialize(raw); err != nil {
 		return nil, errors.Wrap(err, "failed deserializing transfer action")
 	}

@@ -35,18 +35,8 @@ func verifyCommitment(pp *setup.PublicParams, out *actions.Output) error {
 	if op.Value > pp.MaxTokenValue() {
 		return errors.Errorf("value [%d] exceeds the maximum [%d]", op.Value, pp.MaxTokenValue())
 	}
-	c, err := pp.Curve().NewG1FromBytes(out.Data)
-	if err != nil {
-		return errors.Wrap(err, "invalid commitment encoding")
-	}
-	if c == nil || c.IsInfinity() {
-		return errors.New("commitment is the identity element")
-	}
-	if string(c.Bytes()) != string(out.Data) {
-		return errors.New("non-canonical commitment encoding")
-	}
 
-	return errors.Wrap(ctoken.Verify(c, op, pp.TokenGenerators(), pp.Curve()), "commitment check failed")
+	return errors.Wrap(ctoken.Verify(out.Data, op), "commitment check failed")
 }
 
 // checkOwner checks that owner is an eid-commitment identity, or an HTLC script whose
@@ -88,7 +78,7 @@ func checkOwner(pp *setup.PublicParams, owner []byte, now time.Time) error {
 }
 
 func checkEIDIdentity(pp *setup.PublicParams, typed *identity.TypedIdentity) error {
-	_, err := cid.ParseCommitment(pp.Curve(), typed.Identity)
+	_, err := cid.ParseCommitment(typed.Identity)
 
 	return errors.Wrap(err, "invalid eid commitment")
 }

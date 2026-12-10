@@ -13,7 +13,6 @@ import (
 	"encoding/binary"
 	"sort"
 
-	math "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/services/utils"
 	tok "github.com/LFDT-Panurus/panurus/token/token"
@@ -43,9 +42,7 @@ var (
 
 // config holds the deserialization settings shared by the actions.
 type config struct {
-	limits  *utils.ResourceLimits
-	curveID math.CurveID
-	curve   bool
+	limits *utils.ResourceLimits
 }
 
 func (c *config) setLimits(l utils.ResourceLimits) { c.limits = &l }
@@ -56,19 +53,6 @@ func (c *config) effectiveLimits() utils.ResourceLimits {
 	}
 
 	return *c.limits
-}
-
-func (c *config) setCurve(id math.CurveID) {
-	c.curveID = id
-	c.curve = true
-}
-
-func (c *config) effectiveCurve() math.CurveID {
-	if !c.curve {
-		return math.BN254
-	}
-
-	return c.curveID
 }
 
 func checkMetadataLimits(metadata map[string][]byte, maxEntries, maxKeyBytes, maxValueBytes int) error {

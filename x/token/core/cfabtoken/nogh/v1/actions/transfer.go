@@ -9,7 +9,6 @@ package actions
 import (
 	"encoding/binary"
 
-	math "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/utils"
@@ -50,9 +49,6 @@ type TransferAction struct {
 
 // SetLimits configures the resource limits enforced by Validate and Deserialize.
 func (t *TransferAction) SetLimits(limits utils.ResourceLimits) { t.cfg.setLimits(limits) }
-
-// SetCurve sets the curve used to deserialize openings. The default is BN254.
-func (t *TransferAction) SetCurve(id math.CurveID) { t.cfg.setCurve(id) }
 
 // NumInputs returns the number of inputs.
 func (t *TransferAction) NumInputs() int { return len(t.Inputs) }
@@ -265,7 +261,6 @@ func (t *TransferAction) Deserialize(raw []byte) error {
 		return errors.Wrap(err, "failed to deserialize transfer action")
 	}
 	limits := t.cfg.effectiveLimits()
-	curve := t.cfg.effectiveCurve()
 	n, err := r.count(limits.MaxInputs, ErrTooManyInputs)
 	if err != nil {
 		return err
@@ -280,13 +275,13 @@ func (t *TransferAction) Deserialize(raw []byte) error {
 		if err != nil {
 			return errors.Wrapf(err, "failed reading input [%d] index", k)
 		}
-		o, err := r.output(curve)
+		o, err := r.output()
 		if err != nil {
 			return errors.Wrapf(err, "failed reading input [%d]", k)
 		}
 		inputs = append(inputs, &TransferActionInput{ID: &tok.ID{TxId: string(txID), Index: idx}, Input: o})
 	}
-	outputs, err := r.outputs(limits.MaxOutputs, curve)
+	outputs, err := r.outputs(limits.MaxOutputs)
 	if err != nil {
 		return err
 	}

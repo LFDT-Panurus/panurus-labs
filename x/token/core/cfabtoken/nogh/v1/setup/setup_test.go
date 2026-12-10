@@ -9,8 +9,10 @@ package setup
 import (
 	"testing"
 
-	math "github.com/IBM/mathlib"
+	"github.com/LFDT-Panurus/panurus/token/core"
+	encoding "github.com/LFDT-Panurus/panurus/token/core/common/encoding/pp"
 	"github.com/LFDT-Panurus/panurus/token/driver"
+	"github.com/LFDT-Panurus/panurus/token/driver/protos-go/v1/pp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -39,9 +41,6 @@ func TestNewWith(t *testing.T) {
 			require.NoError(t, pp.Validate())
 			assert.Equal(t, tt.wantMax, pp.MaxTokenValue())
 			assert.Equal(t, tt.precision, pp.Precision())
-			assert.Len(t, pp.TokenGenerators(), NumTokenGens)
-			assert.Len(t, pp.EIDGenerators(), NumEIDGens)
-			assert.Equal(t, math.Curves[math.BN254], pp.Curve())
 		})
 	}
 }
@@ -60,26 +59,6 @@ func TestProperties(t *testing.T) {
 	v, err := WithVersion(8, 2)
 	require.NoError(t, err)
 	assert.Equal(t, driver.TokenDriverVersion(2), v.TokenDriverVersion())
-}
-
-func TestGeneratorsDeterministicAndDistinct(t *testing.T) {
-	a, err := Setup(32)
-	require.NoError(t, err)
-	b, err := Setup(8)
-	require.NoError(t, err)
-	all := append(append([]*math.G1{}, a.TokenGens...), a.EIDGens...)
-	for i := range a.TokenGens {
-		assert.True(t, a.TokenGens[i].Equals(b.TokenGens[i]))
-	}
-	for i := range a.EIDGens {
-		assert.True(t, a.EIDGens[i].Equals(b.EIDGens[i]))
-	}
-	for i := range all {
-		assert.False(t, all[i].IsInfinity())
-		for j := i + 1; j < len(all); j++ {
-			assert.False(t, all[i].Equals(all[j]))
-		}
-	}
 }
 
 func TestIssuersAuditors(t *testing.T) {
@@ -146,8 +125,31 @@ func TestDeserializeErrors(t *testing.T) {
 	}
 }
 
+func TestDeserializeRejectsInnerMismatch(t *testing.T) {
+	params, err := Setup(32)
+	require.NoError(t, err)
+	for name, mutate := range map[string]func(*PublicParams){
+		"version": func(p *PublicParams) { p.DriverVersion = 2 },
+		"name":    func(p *PublicParams) { p.DriverName = "other" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			inner := *params
+			mutate(&inner)
+			rawInner, err := inner.Bytes()
+			require.NoError(t, err)
+			// identifier says cfabtoken.v1, the inner JSON says otherwise
+			raw, err := encoding.Marshal(&pp.PublicParameters{
+				Identifier: string(core.DriverIdentifier(DriverName, ProtocolV1)),
+				Raw:        rawInner,
+			})
+			require.NoError(t, err)
+			_, err = NewPublicParamsFromBytes(raw, DriverName, ProtocolV1)
+			require.ErrorContains(t, err, "does not match")
+		})
+	}
+}
+
 func TestValidateRejects(t *testing.T) {
-	c := math.Curves[DefaultCurve]
 	tests := []struct {
 		name   string
 		mutate func(p *PublicParams)
@@ -156,13 +158,6 @@ func TestValidateRejects(t *testing.T) {
 		{"precision too big", func(p *PublicParams) { p.QuantityPrecision = 65 }},
 		{"max token too big", func(p *PublicParams) { p.MaxToken = 1 << 40 }},
 		{"max token zero", func(p *PublicParams) { p.MaxToken = 0 }},
-		{"wrong curve", func(p *PublicParams) { p.CurveID = math.BLS12_381 }},
-		{"altered token gen", func(p *PublicParams) { p.TokenGens[1] = c.GenG1.Copy() }},
-		{"altered eid gen", func(p *PublicParams) { p.EIDGens[0] = p.EIDGens[1] }},
-		{"swapped token gens", func(p *PublicParams) { p.TokenGens[0], p.TokenGens[1] = p.TokenGens[1], p.TokenGens[0] }},
-		{"missing token gen", func(p *PublicParams) { p.TokenGens = p.TokenGens[:2] }},
-		{"nil eid gen", func(p *PublicParams) { p.EIDGens[1] = nil }},
-		{"extra eid gen", func(p *PublicParams) { p.EIDGens = append(p.EIDGens, c.GenG1.Copy()) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -183,15 +178,28 @@ func TestValidatePrecisionMessage(t *testing.T) {
 	assert.Contains(t, err.Error(), "at most 64")
 }
 
-func TestDeserializedAlteredGeneratorRejected(t *testing.T) {
-	p, err := Setup(16)
+// Public parameters with a curve, generators or any unknown field must not load.
+func TestDeserializeRejectsUnknownFields(t *testing.T) {
+	pp, err := Setup(16)
 	require.NoError(t, err)
-	p.TokenGens[2] = math.Curves[DefaultCurve].GenG1.Copy()
-	raw, err := p.Serialize()
+	good, err := pp.Bytes()
 	require.NoError(t, err)
-	got, err := NewPublicParamsFromBytes(raw, DriverName, ProtocolV1)
-	require.NoError(t, err)
-	require.Error(t, got.Validate())
+
+	for _, tc := range []struct{ name, field string }{
+		{"curve", `"curve":1`},
+		{"token generators", `"token_gens":[]`},
+		{"eid generators", `"eid_gens":[]`},
+		{"unknown", `"x":1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := append([]byte(`{`+tc.field+`,`), good[1:]...)
+			require.Error(t, (&PublicParams{}).FromBytes(raw))
+		})
+	}
+	t.Run("trailing", func(t *testing.T) {
+		require.Error(t, (&PublicParams{}).FromBytes(append(append([]byte{}, good...), []byte(` {}`)...)))
+	})
+	require.NoError(t, (&PublicParams{}).FromBytes(good))
 }
 
 func FuzzPublicParams(f *testing.F) {

@@ -45,15 +45,14 @@ func newEnv(t *testing.T) *env {
 
 func (e *env) owner(t *testing.T, eid string) (driver.Identity, *cid.Signer) {
 	t.Helper()
-	rng, err := e.pp.Curve().Rand()
+	r, err := cid.NewRandomness()
 	require.NoError(t, err)
-	r := e.pp.Curve().NewRandomZr(rng)
-	com, err := cid.Commit(e.pp.Curve(), e.pp.EIDGenerators(), eid, r)
+	com, err := cid.Commit(eid, r)
 	require.NoError(t, err)
-	id, err := identity.WrapWithType(cid.IdentityType, com.Bytes())
+	id, err := identity.WrapWithType(cid.IdentityType, com)
 	require.NoError(t, err)
 	cert := crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate(eid), e.root)
-	s, err := cid.NewSigner(crypto.NewEcdsaSigner(cert.Key), cert.PEM, r.Bytes())
+	s, err := cid.NewSigner(crypto.NewEcdsaSigner(cert.Key), cert.PEM, r)
 	require.NoError(t, err)
 
 	return id, s
@@ -104,9 +103,9 @@ func TestValidatorDriver(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, v)
 
-	t.Run("altered generators", func(t *testing.T) {
+	t.Run("invalid public parameters", func(t *testing.T) {
 		bad := newEnv(t)
-		bad.pp.TokenGens[0] = bad.pp.Curve().HashToG1([]byte("other"))
+		bad.pp.MaxToken = 0
 		_, err := vd.Driver.NewValidator(bad.pp, limits)
 		require.Error(t, err)
 	})
@@ -220,14 +219,13 @@ func TestDeserializerRegistry(t *testing.T) {
 	t.Run("untrusted owner root", func(t *testing.T) {
 		other := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("other"), nil)
 		cert := crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate("mallory"), other)
-		rng, err := e.pp.Curve().Rand()
+		r, err := cid.NewRandomness()
 		require.NoError(t, err)
-		r := e.pp.Curve().NewRandomZr(rng)
-		com, err := cid.Commit(e.pp.Curve(), e.pp.EIDGenerators(), "mallory", r)
+		com, err := cid.Commit("mallory", r)
 		require.NoError(t, err)
-		id, err := identity.WrapWithType(cid.IdentityType, com.Bytes())
+		id, err := identity.WrapWithType(cid.IdentityType, com)
 		require.NoError(t, err)
-		s, err := cid.NewSigner(crypto.NewEcdsaSigner(cert.Key), cert.PEM, r.Bytes())
+		s, err := cid.NewSigner(crypto.NewEcdsaSigner(cert.Key), cert.PEM, r)
 		require.NoError(t, err)
 		sig, err := s.Sign(msg)
 		require.NoError(t, err)

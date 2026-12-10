@@ -10,7 +10,6 @@ import (
 	"context"
 	"testing"
 
-	math "github.com/IBM/mathlib"
 	cfab "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/actions"
 	cid "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/identity"
@@ -82,7 +81,7 @@ func newFixture(t *testing.T) *fixture {
 	root := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("root"), nil)
 	cas, err := crypto.NewOwnerCAs([][]byte{root.PEM}, nil)
 	require.NoError(t, err)
-	real, err := cid.NewDeserializer(pp.Curve(), pp.EIDGenerators(), cas)
+	real, err := cid.NewDeserializer(cas)
 	require.NoError(t, err)
 	f := &fixture{
 		t: t, pp: pp, ppm: &fakePPM{pp: pp}, root: root,
@@ -94,11 +93,11 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
-func (f *fixture) rand() *math.Zr {
-	rng, err := f.pp.Curve().Rand()
+func (f *fixture) rand() []byte {
+	r, err := cid.NewRandomness()
 	require.NoError(f.t, err)
 
-	return f.pp.Curve().NewRandomZr(rng)
+	return r
 }
 
 // partyFor builds a party whose certificate is signed by ca (the fixture root if nil) and
@@ -110,12 +109,12 @@ func (f *fixture) newParty(eid string) *party {
 func (f *fixture) partyWith(eid, certEID string, ca *crypto.TestCertificate) *party {
 	f.t.Helper()
 	r := f.rand()
-	e, err := cid.Commit(f.pp.Curve(), f.pp.EIDGenerators(), eid, r)
+	e, err := cid.Commit(eid, r)
 	require.NoError(f.t, err)
-	owner, err := identity.WrapWithType(cid.IdentityType, e.Bytes())
+	owner, err := identity.WrapWithType(cid.IdentityType, e)
 	require.NoError(f.t, err)
 	cert := crypto.NewTestCertificate(f.t, crypto.NewTestLeafTemplate(certEID), ca)
-	ai, err := (&cid.AuditInfo{EID: eid, R: r.Bytes(), Cert: cert.PEM}).Bytes()
+	ai, err := (&cid.AuditInfo{EID: eid, R: r, Cert: cert.PEM}).Bytes()
 	require.NoError(f.t, err)
 	f.des.ais[string(owner)] = ai
 
@@ -193,10 +192,10 @@ func clearToken(owner []byte, typ token.Type, v uint64) *token.Token {
 func (f *fixture) recommit(out *actions.Output, typ token.Type, v uint64) *actions.Output {
 	f.t.Helper()
 	op := &ctoken.Opening{Type: typ, Value: v, BF: f.rand()}
-	c, err := ctoken.Commit(op, f.pp.TokenGenerators(), f.pp.Curve())
+	c, err := ctoken.Commit(op)
 	require.NoError(f.t, err)
 
-	return &actions.Output{Owner: out.Owner, Data: c.Bytes(), Op: op}
+	return &actions.Output{Owner: out.Owner, Data: c, Op: op}
 }
 
 func opBytes(t *testing.T, op *ctoken.Opening) []byte {

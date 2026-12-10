@@ -9,7 +9,6 @@ package actions_test
 import (
 	"testing"
 
-	math "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/actions"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/services/utils"
@@ -25,18 +24,19 @@ func lim(f func(l *utils.ResourceLimits)) utils.ResourceLimits {
 	return l
 }
 
-func curve() *math.Curve { return math.Curves[math.BN254] }
-
 func newOutput(tb testing.TB, typ tok.Type, value uint64, owner string) *actions.Output {
 	tb.Helper()
-	op, err := token.NewOpening(curve(), typ, value)
+	op, err := token.NewOpening(typ, value)
 	require.NoError(tb, err)
 	var o []byte
 	if owner != "" {
 		o = []byte(owner)
 	}
 
-	return &actions.Output{Owner: o, Data: curve().GenG1.Mul(curve().NewZrFromUint64(value + 1)).Bytes(), Op: op}
+	c, err := token.Commit(op)
+	require.NoError(tb, err)
+
+	return &actions.Output{Owner: o, Data: c, Op: op}
 }
 
 func validIssue(tb testing.TB) *actions.IssueAction {
@@ -131,6 +131,8 @@ func TestIssueValidate(t *testing.T) {
 	zero.Op.Value = 0
 	noData := newOutput(t, "TOK", 5, "alice")
 	noData.Data = nil
+	shortData := newOutput(t, "TOK", 5, "alice")
+	shortData.Data = shortData.Data[:31]
 	noOp := newOutput(t, "TOK", 5, "alice")
 	noOp.Op = nil
 	noBF := newOutput(t, "TOK", 5, "alice")
@@ -148,6 +150,7 @@ func TestIssueValidate(t *testing.T) {
 		{"nil output", func(a *actions.IssueAction) { a.Outputs[1] = nil }, "empty output"},
 		{"zero value", func(a *actions.IssueAction) { a.Outputs[0] = zero }, "zero value"},
 		{"no data", func(a *actions.IssueAction) { a.Outputs[0] = noData }, "commitment"},
+		{"short commitment", func(a *actions.IssueAction) { a.Outputs[0] = shortData }, "commitment length"},
 		{"no opening", func(a *actions.IssueAction) { a.Outputs[0] = noOp }, "opening"},
 		{"no bf", func(a *actions.IssueAction) { a.Outputs[0] = noBF }, "blinding"},
 		{"no type", func(a *actions.IssueAction) { a.Outputs[0] = noType }, "type"},
@@ -302,7 +305,6 @@ func TestDeserializeLimits(t *testing.T) {
 	tr.SetLimits(lim(func(l *utils.ResourceLimits) { l.MaxInputs = 1; l.MaxOutputs = 1 }))
 	require.ErrorIs(t, tr.Deserialize(trRaw), actions.ErrTooManyOutputs)
 	tr = &actions.TransferAction{}
-	tr.SetCurve(math.BN254)
 	require.NoError(t, tr.Deserialize(trRaw))
 }
 

@@ -8,8 +8,6 @@ package identity
 
 import (
 	"testing"
-
-	math "github.com/IBM/mathlib"
 )
 
 func FuzzSigDeserialize(f *testing.F) {
@@ -31,22 +29,19 @@ func FuzzSigDeserialize(f *testing.F) {
 }
 
 func FuzzIdentityDeserialize(f *testing.F) {
-	curve := math.Curves[math.BN254]
-	gens := []*math.G1{curve.HashToG1([]byte("h0")), curve.HashToG1([]byte("h1"))}
-	rng, _ := curve.Rand()
-	e, _ := Commit(curve, gens, "alice", curve.NewRandomZr(rng))
-	f.Add(e.Bytes())
+	e, _ := Commit("alice", make([]byte, 32))
+	f.Add(e)
 	f.Add([]byte{})
-	f.Add(e.Bytes()[:32])
-	f.Add(curve.NewG1().Bytes())
-	f.Add(e.Compressed())
+	f.Add(e[:31])
+	f.Add(append(append([]byte{}, e...), 0))
+	f.Add(make([]byte, 64))
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		p, err := ParseCommitment(curve, raw)
+		p, err := ParseCommitment(raw)
 		if err != nil {
 			return
 		}
-		if string(p.Bytes()) != string(raw) || p.IsInfinity() {
-			t.Fatal("accepted a non-canonical commitment")
+		if len(raw) != 32 || string(p) != string(raw) {
+			t.Fatal("accepted a commitment of the wrong length")
 		}
 	})
 }

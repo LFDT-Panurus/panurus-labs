@@ -7,36 +7,31 @@ SPDX-License-Identifier: Apache-2.0
 package identity
 
 import (
+	"bytes"
 	"crypto/x509"
 
-	math "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
 
 // Verifier verifies the signatures of one committed-EID identity.
 type Verifier struct {
-	curve *math.Curve
-	gens  []*math.G1
-	e     *math.G1
-	cas   *crypto.OwnerCAs
+	e   []byte
+	cas *crypto.OwnerCAs
 }
 
 // NewVerifier returns the verifier of the identity whose payload is owner (the encoded commitment).
 // Certificates must chain to cas, which is required.
-func NewVerifier(curve *math.Curve, gens []*math.G1, owner []byte, cas *crypto.OwnerCAs) (*Verifier, error) {
-	if err := CheckGenerators(curve, gens); err != nil {
-		return nil, err
-	}
+func NewVerifier(owner []byte, cas *crypto.OwnerCAs) (*Verifier, error) {
 	if cas == nil {
 		return nil, errors.New("no x509 owner CAs")
 	}
-	e, err := ParseCommitment(curve, owner)
+	e, err := ParseCommitment(owner)
 	if err != nil {
 		return nil, err
 	}
 
-	return &Verifier{curve: curve, gens: gens, e: e, cas: cas}, nil
+	return &Verifier{e: e, cas: cas}, nil
 }
 
 // Verify checks that raw is a valid Sig over msg:
@@ -52,11 +47,7 @@ func (v *Verifier) Verify(msg, raw []byte) error {
 		return err
 	}
 	eid := crypto.EnrollmentIDFromCert(cert)
-	r, err := parseR(v.curve, sig.R)
-	if err != nil {
-		return err
-	}
-	if err := checkOpening(v.curve, v.gens, v.e, eid, r); err != nil {
+	if err := checkOpening(v.e, eid, sig.R); err != nil {
 		return err
 	}
 	xv, err := crypto.DeserializeVerifier(sig.Cert)
@@ -86,12 +77,12 @@ func checkCert(cas *crypto.OwnerCAs, pemCert []byte) (*x509.Certificate, error) 
 	return cert, nil
 }
 
-func checkOpening(curve *math.Curve, gens []*math.G1, e *math.G1, eid string, r *math.Zr) error {
-	c, err := Commit(curve, gens, eid, r)
+func checkOpening(e []byte, eid string, r []byte) error {
+	c, err := Commit(eid, r)
 	if err != nil {
 		return err
 	}
-	if !c.Equals(e) {
+	if !bytes.Equal(c, e) {
 		return errors.New("commitment does not open to the certificate enrollment id")
 	}
 

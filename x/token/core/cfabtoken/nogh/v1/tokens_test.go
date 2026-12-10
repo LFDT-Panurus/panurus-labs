@@ -12,6 +12,10 @@ import (
 	cfab "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/setup"
 	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm"
+	"github.com/LFDT-Panurus/panurus/token/services/tokens"
+	"github.com/LFDT-Panurus/panurus/token/services/tokens/core/comm"
+	"github.com/LFDT-Panurus/panurus/token/services/tokens/core/fabtoken"
 	"github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,6 +44,36 @@ func TestTokensService(t *testing.T) {
 		assert.Equal(t, f.issuer, issuer)
 		assert.Len(t, recipients, 1)
 		assert.Equal(t, s.SupportedTokenFormats()[0], format)
+	})
+
+	t.Run("typed with the hash-commitment type", func(t *testing.T) {
+		tt, err := hashcomm.UnmarshalTypedToken(ledger)
+		require.NoError(t, err)
+		assert.Equal(t, hashcomm.Type, tt.Type)
+		tm, err := hashcomm.UnmarshalTypedMetadata(opRaw)
+		require.NoError(t, err)
+		assert.Equal(t, hashcomm.Type, tm.Type)
+		assert.Len(t, out.Data, hashcomm.DigestSize)
+	})
+
+	t.Run("other token types", func(t *testing.T) {
+		// a ledger token or an opening of another representation (comm or fabtoken) is not accepted
+		tt, err := hashcomm.UnmarshalTypedToken(ledger)
+		require.NoError(t, err)
+		tm, err := hashcomm.UnmarshalTypedMetadata(opRaw)
+		require.NoError(t, err)
+		for name, typ := range map[string]int32{"comm": comm.Type, "fabtoken": fabtoken.Type} {
+			otherLedger, err := tokens.WrapWithType(typ, tt.Token)
+			require.NoError(t, err)
+			otherMD, err := tokens.WrapMetadataWithType(typ, tm.Metadata)
+			require.NoError(t, err)
+			_, _, _, _, err = s.Deobfuscate(t.Context(), otherLedger.Bytes(), opRaw)
+			require.Error(t, err, name)
+			_, _, _, _, err = s.Deobfuscate(t.Context(), ledger, otherMD.Bytes())
+			require.Error(t, err, name)
+			_, err = s.Recipients(otherLedger.Bytes())
+			require.Error(t, err, name)
+		}
 	})
 
 	t.Run("failures", func(t *testing.T) {

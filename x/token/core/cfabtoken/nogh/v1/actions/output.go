@@ -7,7 +7,6 @@ SPDX-License-Identifier: Apache-2.0
 package actions
 
 import (
-	math "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
@@ -16,7 +15,7 @@ import (
 type Output struct {
 	// Owner is the owner identity. Empty means redeem.
 	Owner []byte
-	// Data is the serialized token commitment (G1).
+	// Data is the token commitment, a SHA-256 digest.
 	Data []byte
 	// Op is the opening of the commitment. It is never part of the ledger form.
 	Op *token.Opening
@@ -49,10 +48,10 @@ func (o *Output) Validate(checkOwner bool) error {
 	if checkOwner && len(o.Owner) == 0 {
 		return errors.New("token owner cannot be empty")
 	}
-	if len(o.Data) == 0 {
-		return errors.New("token commitment cannot be empty")
+	if len(o.Data) != token.DigestSize {
+		return errors.Errorf("invalid token commitment length [%d], expected [%d]", len(o.Data), token.DigestSize)
 	}
-	if len(o.Owner) > token.MaxFieldLength || len(o.Data) > token.MaxFieldLength {
+	if len(o.Owner) > token.MaxFieldLength {
 		return errors.New("token field too long")
 	}
 	if err := o.Op.Validate(); err != nil {
@@ -77,7 +76,7 @@ func (o *Output) serialize() ([]byte, error) {
 	return appendBytes(out, op), nil
 }
 
-func (r *reader) output(curve math.CurveID) (*Output, error) {
+func (r *reader) output() (*Output, error) {
 	owner, err := r.bytes()
 	if err != nil {
 		return nil, errors.Wrap(err, "failed reading owner")
@@ -91,7 +90,7 @@ func (r *reader) output(curve math.CurveID) (*Output, error) {
 		return nil, errors.Wrap(err, "failed reading opening")
 	}
 	op := &token.Opening{}
-	if err := op.Deserialize(raw, curve); err != nil {
+	if err := op.Deserialize(raw); err != nil {
 		return nil, errors.Wrap(err, "failed deserializing opening")
 	}
 

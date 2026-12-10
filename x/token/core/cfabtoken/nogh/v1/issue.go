@@ -8,7 +8,9 @@ SPDX-License-Identifier: Apache-2.0
 package v1
 
 import (
+	"bytes"
 	"context"
+	"time"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/actions"
 	cid "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/identity"
@@ -107,7 +109,7 @@ func (s *IssueService) issueOutput(ctx context.Context, pp *setup.PublicParams, 
 	if err := checkOwner(pp, owner); err != nil {
 		return nil, nil, errors.WithMessagef(err, "invalid owner of output [%d]", i)
 	}
-	out, _, err := newOutput(pp, owner, tokenType, v)
+	out, _, err := newOutput(owner, tokenType, v)
 	if err != nil {
 		return nil, nil, errors.WithMessagef(err, "failed building output [%d]", i)
 	}
@@ -169,7 +171,7 @@ func (s *IssueService) VerifyIssue(ctx context.Context, ia driver.IssueAction, m
 		if om == nil || len(om.OutputMetadata) == 0 {
 			continue
 		}
-		if err := matchOpeningBytes(pp, om.OutputMetadata, out.Op); err != nil {
+		if err := matchOpeningBytes(om.OutputMetadata, out.Op, action.Issuer); err != nil {
 			return errors.WithMessagef(err, "output [%d] metadata", i)
 		}
 		if len(om.Receivers) == 0 {
@@ -188,7 +190,6 @@ func (s *IssueService) VerifyIssue(ctx context.Context, ia driver.IssueAction, m
 // DeserializeIssueAction un-marshals the passed bytes into an IssueAction.
 func (s *IssueService) DeserializeIssueAction(raw []byte) (driver.IssueAction, error) {
 	issue := &actions.IssueAction{}
-	issue.SetCurve(s.PublicParamsManager.PublicParams().CurveID)
 	if err := issue.Deserialize(raw); err != nil {
 		return nil, errors.Wrap(err, "failed deserializing issue action")
 	}
@@ -197,12 +198,12 @@ func (s *IssueService) DeserializeIssueAction(raw []byte) (driver.IssueAction, e
 }
 
 // newOutput commits to a fresh opening of (typ, value) and returns the output and the serialized opening.
-func newOutput(pp *setup.PublicParams, owner []byte, typ token2.Type, value uint64) (*actions.Output, []byte, error) {
-	op, err := ctoken.NewOpening(pp.Curve(), typ, value)
+func newOutput(owner []byte, typ token2.Type, value uint64) (*actions.Output, []byte, error) {
+	op, err := ctoken.NewOpening(typ, value)
 	if err != nil {
 		return nil, nil, err
 	}
-	c, err := ctoken.Commit(op, pp.TokenGenerators(), pp.Curve())
+	c, err := ctoken.Commit(op)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -211,7 +212,7 @@ func newOutput(pp *setup.PublicParams, owner []byte, typ token2.Type, value uint
 		return nil, nil, err
 	}
 
-	return &actions.Output{Owner: owner, Data: c.Bytes(), Op: op}, opRaw, nil
+	return &actions.Output{Owner: owner, Data: c, Op: op}, opRaw, nil
 }
 
 // checkCommitment checks that the commitment data opens to op and that op is within the bounds of pp.
@@ -222,25 +223,22 @@ func checkCommitment(pp *setup.PublicParams, data []byte, op *ctoken.Opening) er
 	if op.Value > pp.MaxTokenValue() {
 		return errors.Errorf("value [%d] exceeds the maximum [%d]", op.Value, pp.MaxTokenValue())
 	}
-	c, err := pp.Curve().NewG1FromBytes(data)
-	if err != nil {
-		return errors.Wrap(err, "invalid commitment encoding")
-	}
-	if c == nil || c.IsInfinity() {
-		return errors.New("commitment is the identity element")
-	}
 
-	return errors.Wrap(ctoken.Verify(c, op, pp.TokenGenerators(), pp.Curve()), "commitment check failed")
+	return errors.Wrap(ctoken.Verify(data, op), "commitment check failed")
 }
 
 // matchOpeningBytes checks that raw is the serialization of an opening equal to op.
-func matchOpeningBytes(pp *setup.PublicParams, raw []byte, op *ctoken.Opening) error {
+func matchOpeningBytes(raw []byte, op *ctoken.Opening, issuer []byte) error {
 	got := &ctoken.Opening{}
-	if err := got.Deserialize(raw, pp.CurveID); err != nil {
+	if err := got.Deserialize(raw); err != nil {
 		return errors.Wrap(err, "invalid opening in metadata")
 	}
-	if got.Type != op.Type || got.Value != op.Value || !got.BF.Equals(op.BF) {
+	if got.Type != op.Type || got.Value != op.Value || !bytes.Equal(got.BF, op.BF) {
 		return errors.New("opening in metadata does not match the action")
+	}
+	// the issuer is not part of the commitment: it must be absent or the one of the action
+	if len(got.Issuer) != 0 && !bytes.Equal(got.Issuer, issuer) {
+		return errors.New("issuer in the metadata opening does not match the action issuer")
 	}
 
 	return nil
@@ -260,6 +258,9 @@ func checkOwner(pp *setup.PublicParams, owner []byte) error {
 		script := &htlc.Script{}
 		if err := json.Unmarshal(typed.Identity, script); err != nil {
 			return errors.Wrap(err, "invalid htlc script")
+		}
+		if err := script.Validate(time.Now()); err != nil {
+			return errors.Wrap(err, "htlc script invalid")
 		}
 		for name, id := range map[string][]byte{"sender": script.Sender, "recipient": script.Recipient} {
 			t, err := identity.UnmarshalTypedIdentity(id)
@@ -281,7 +282,7 @@ func checkOwner(pp *setup.PublicParams, owner []byte) error {
 }
 
 func checkEIDIdentity(pp *setup.PublicParams, typed *identity.TypedIdentity) error {
-	_, err := cid.ParseCommitment(pp.Curve(), typed.Identity)
+	_, err := cid.ParseCommitment(typed.Identity)
 
 	return errors.Wrap(err, "invalid eid commitment")
 }

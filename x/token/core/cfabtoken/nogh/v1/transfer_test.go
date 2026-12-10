@@ -43,7 +43,7 @@ func TestTransfer(t *testing.T) {
 			corrupt: func(l *fakeLoader, ids []*token.ID) {
 				tok := l.toks[ids[0].String()]
 				op := &ctoken.Opening{}
-				require.NoError(t, op.Deserialize(tok.Metadata, f.pp.CurveID))
+				require.NoError(t, op.Deserialize(tok.Metadata))
 				op.Value++
 				tok.Metadata = opBytes(t, op)
 				l.toks[ids[0].String()] = tok
@@ -124,6 +124,14 @@ func TestVerifyTransfer(t *testing.T) {
 		{name: "metadata opening differs", wantErr: "does not match the action", mutate: func(a *actions.TransferAction, md []*driver.TransferOutputMetadata) {
 			op := a.Outputs[0].Op.Clone()
 			op.Value++
+			md[0].OutputMetadata = opBytes(t, op)
+		}},
+		{name: "opening without receivers", wantErr: "missing receivers", mutate: func(_ *actions.TransferAction, md []*driver.TransferOutputMetadata) {
+			md[0].Receivers = nil
+		}},
+		{name: "issuer in metadata opening", wantErr: "issuer in the metadata opening", mutate: func(a *actions.TransferAction, md []*driver.TransferOutputMetadata) {
+			op := a.Outputs[0].Op.Clone()
+			op.Issuer = []byte("some issuer")
 			md[0].OutputMetadata = opBytes(t, op)
 		}},
 		{name: "wrong receiver audit info", wantErr: "failed matching audit info", mutate: func(_ *actions.TransferAction, md []*driver.TransferOutputMetadata) {

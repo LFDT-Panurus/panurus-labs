@@ -9,7 +9,6 @@ package identity
 import (
 	"context"
 
-	math "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/membership"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
@@ -20,21 +19,16 @@ var _ membership.KeyManagerProvider = (*KeyManagerProvider)(nil)
 // KeyManagerProvider builds committed-EID key managers on top of an x509 provider.
 type KeyManagerProvider struct {
 	inner membership.KeyManagerProvider
-	curve *math.Curve
-	gens  []*math.G1
 	store SignerInfoStore
 }
 
 // NewKeyManagerProvider wraps the x509 provider inner. store may be nil.
-func NewKeyManagerProvider(inner membership.KeyManagerProvider, curve *math.Curve, gens []*math.G1, store SignerInfoStore) (*KeyManagerProvider, error) {
+func NewKeyManagerProvider(inner membership.KeyManagerProvider, store SignerInfoStore) (*KeyManagerProvider, error) {
 	if inner == nil {
 		return nil, errors.New("nil key manager provider")
 	}
-	if err := CheckGenerators(curve, gens); err != nil {
-		return nil, err
-	}
 
-	return &KeyManagerProvider{inner: inner, curve: curve, gens: gens, store: store}, nil
+	return &KeyManagerProvider{inner: inner, store: store}, nil
 }
 
 // Get returns the committed-EID key manager of the configuration.
@@ -44,5 +38,5 @@ func (p *KeyManagerProvider) Get(ctx context.Context, cfg *driver.IdentityConfig
 		return nil, err
 	}
 
-	return NewKeyManager(km, p.curve, p.gens, p.store)
+	return NewKeyManager(km, p.store)
 }

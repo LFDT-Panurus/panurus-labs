@@ -13,6 +13,7 @@ import (
 
 	cidentity "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/identity"
 	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm"
 	"github.com/LFDT-Panurus/panurus/token"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
 	"github.com/LFDT-Panurus/panurus/token/services/network"
@@ -90,8 +91,15 @@ func (c *CheckCommittedPrivacyView) checkOutput(id *token2.ID, raw []byte) error
 	if err := tok.Deserialize(raw); err != nil {
 		return errors.Wrapf(err, "output [%s] is not a cfabtoken ledger token", id)
 	}
-	// Data is one G1 point (a commitment) and nothing else
-	if len(tok.Data) < 32 || len(tok.Data) > 128 {
+	// the ledger token is of the hash-commitment type, and Data is one SHA-256 commitment and nothing else
+	typedTok, err := hashcomm.UnmarshalTypedToken(raw)
+	if err != nil {
+		return errors.Wrapf(err, "output [%s] is not a hash-commitment token", id)
+	}
+	if typedTok.Type != hashcomm.Type {
+		return errors.Errorf("output [%s]: token type [%d], expected [%d]", id, typedTok.Type, hashcomm.Type)
+	}
+	if len(tok.Data) != hashcomm.DigestSize {
 		return errors.Errorf("output [%s]: data has length [%d], not a commitment", id, len(tok.Data))
 	}
 	typed, err := identity.UnmarshalTypedIdentity(tok.Owner)
@@ -100,6 +108,9 @@ func (c *CheckCommittedPrivacyView) checkOutput(id *token2.ID, raw []byte) error
 	}
 	if typed.Type != cidentity.CommittedEIDIdentityType {
 		return errors.Errorf("output [%s]: owner has identity type [%d], expected [%d]", id, typed.Type, cidentity.CommittedEIDIdentityType)
+	}
+	if len(typed.Identity) != hashcomm.DigestSize {
+		return errors.Errorf("output [%s]: owner commitment has length [%d], expected [%d]", id, len(typed.Identity), hashcomm.DigestSize)
 	}
 	for _, s := range c.ClearStrings {
 		if s == "" {

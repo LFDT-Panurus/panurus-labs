@@ -9,6 +9,7 @@ require (
 	github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken v0.0.0
 	github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark v0.0.0
 	github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer v0.0.0
+	github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm v0.0.0
 	github.com/LFDT-Panurus/panurus/cmd/tokengen v0.27.1-0.20261204154123-22ea89e5bc8c
 	github.com/LFDT-Panurus/panurus/integration v0.27.1-0.20261204154123-22ea89e5bc8c
 	github.com/consensys/gnark-crypto v0.22.0
@@ -248,3 +249,5 @@ replace github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken => ../token/
 replace github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark => ../token/core/zkatsnark
 
 replace github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer => ../token/services/identity/lazer
+
+replace github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm => ../token/services/tokens/core/hashcomm

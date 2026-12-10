@@ -31,7 +31,7 @@ func NewDeserializer(pp *setup.PublicParams, cas *crypto.OwnerCAs) (*Deserialize
 	if pp == nil {
 		return nil, errors.New("nil public parameters")
 	}
-	ownerDes, err := identity.NewDeserializer(pp.Curve(), pp.EIDGenerators(), cas)
+	ownerDes, err := identity.NewDeserializer(cas)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to create the committed-EID deserializer")
 	}

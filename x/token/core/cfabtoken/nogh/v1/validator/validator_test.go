@@ -7,6 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 package validator_test
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"encoding/json"
@@ -65,12 +66,11 @@ func newPP(t *testing.T) *setup.PublicParams {
 
 func eidOwner(t *testing.T, pp *setup.PublicParams, eid string) []byte {
 	t.Helper()
-	c := pp.Curve()
-	rng, err := c.Rand()
+	rnd, err := cid.NewRandomness()
 	require.NoError(t, err)
-	e, err := cid.Commit(c, pp.EIDGenerators(), eid, c.NewRandomZr(rng))
+	e, err := cid.Commit(eid, rnd)
 	require.NoError(t, err)
-	id, err := identity.WrapWithType(cid.CommittedEIDIdentityType, e.Bytes())
+	id, err := identity.WrapWithType(cid.CommittedEIDIdentityType, e)
 	require.NoError(t, err)
 
 	return id
@@ -78,12 +78,12 @@ func eidOwner(t *testing.T, pp *setup.PublicParams, eid string) []byte {
 
 func newOut(t *testing.T, pp *setup.PublicParams, typ string, value uint64, owner []byte) *actions.Output {
 	t.Helper()
-	op, err := ctoken.NewOpening(pp.Curve(), token.Type(typ), value)
+	op, err := ctoken.NewOpening(token.Type(typ), value)
 	require.NoError(t, err)
-	c, err := ctoken.Commit(op, pp.TokenGenerators(), pp.Curve())
+	c, err := ctoken.Commit(op)
 	require.NoError(t, err)
 
-	return &actions.Output{Owner: owner, Data: c.Bytes(), Op: op}
+	return &actions.Output{Owner: owner, Data: c, Op: op}
 }
 
 func transferCtx(pp *setup.PublicParams, ins, outs []*actions.Output) *validator.Context {
@@ -130,7 +130,7 @@ func TestTransferBalanceValidate(t *testing.T) {
 		}, "invalid input"},
 		{"output opening mismatch", func() *validator.Context {
 			o := out(10)
-			o.Op.BF = pp.Curve().NewZrFromUint64(5)
+			o.Op.BF = bytes.Repeat([]byte{5}, 32)
 
 			return build([]*actions.Output{in(10)}, []*actions.Output{o})
 		}, "invalid output"},
@@ -152,9 +152,15 @@ func TestTransferBalanceValidate(t *testing.T) {
 
 			return build([]*actions.Output{in(10)}, []*actions.Output{newOut(t, pp, "USD", 10, o)})
 		}, "invalid eid commitment"},
-		{"commitment is identity", func() *validator.Context {
+		{"commitment of the wrong length", func() *validator.Context {
 			o := out(10)
-			o.Data = pp.Curve().GenG1.Mul(pp.Curve().NewZrFromUint64(0)).Bytes()
+			o.Data = make([]byte, 64)
+
+			return build([]*actions.Output{in(10)}, []*actions.Output{o})
+		}, "invalid output"},
+		{"commitment of zeros", func() *validator.Context {
+			o := out(10)
+			o.Data = make([]byte, ctoken.DigestSize)
 
 			return build([]*actions.Output{in(10)}, []*actions.Output{o})
 		}, "invalid output"},

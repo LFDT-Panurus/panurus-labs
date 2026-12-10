@@ -12,6 +12,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/identity"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/setup"
 	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/LFDT-Panurus/panurus/token/token"
@@ -65,13 +66,13 @@ func (s *TokensService) Deobfuscate(_ context.Context, output driver.TokenOutput
 		return nil, nil, nil, "", errors.Wrap(err, "failed unmarshalling token")
 	}
 	op := &ctoken.Opening{}
-	if err := op.Deserialize(outputMetadata, s.pp.CurveID); err != nil {
+	if err := op.Deserialize(outputMetadata); err != nil {
 		return nil, nil, nil, "", errors.Wrap(err, "failed unmarshalling token information")
 	}
 	if op.Value > s.pp.MaxTokenValue() {
 		return nil, nil, nil, "", errors.Errorf("value [%d] exceeds the maximum [%d]", op.Value, s.pp.MaxTokenValue())
 	}
-	clear, err := ctoken.ToClear(tok, op, s.pp.TokenGenerators(), s.pp.Curve(), s.pp.Precision())
+	clear, err := ctoken.ToClear(tok, op, s.pp.Precision())
 	if err != nil {
 		return nil, nil, nil, "", errors.Wrap(err, "failed to deobfuscate token")
 	}
@@ -112,13 +113,13 @@ func (s *TokensUpgradeService) CheckUpgradeProof(context.Context, driver.TokensU
 }
 
 // SupportedTokenFormat returns the token format id derived from the driver name and version,
-// the curve, the quantity precision, and the owner identity type.
+// the hash-commitment token type, the quantity precision, and the owner identity type.
 func SupportedTokenFormat(pp *setup.PublicParams) (token.Format, error) {
 	hasher := utils.NewSHA256Hasher()
 	if err := errors.Join(
 		hasher.AddString(string(pp.DriverName)),
 		hasher.AddUInt64(uint64(pp.DriverVersion)),
-		hasher.AddInt(int(pp.CurveID)),
+		hasher.AddInt(int(hashcomm.Type)),
 		hasher.AddUInt64(pp.Precision()),
 		hasher.AddInt32(identity.CommittedEIDIdentityType),
 	); err != nil {

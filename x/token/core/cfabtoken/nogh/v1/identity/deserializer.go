@@ -9,7 +9,8 @@ package identity
 import (
 	"context"
 
-	math "github.com/IBM/mathlib"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm"
+
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
 	idriver "github.com/LFDT-Panurus/panurus/token/services/identity/driver"
@@ -33,28 +34,22 @@ var (
 // Identities may be passed either as payloads (the encoded commitment) or as typed identities.
 // It satisfies the inner Deserializer of the HTLC typed-identity deserializer.
 type Deserializer struct {
-	curve    *math.Curve
-	gens     []*math.G1
-	cas      *crypto.OwnerCAs
-	pointLen int
+	cas *crypto.OwnerCAs
 }
 
 // NewDeserializer returns a deserializer. cas holds the x509 owner CAs and is required.
-func NewDeserializer(curve *math.Curve, gens []*math.G1, cas *crypto.OwnerCAs) (*Deserializer, error) {
-	if err := CheckGenerators(curve, gens); err != nil {
-		return nil, err
-	}
+func NewDeserializer(cas *crypto.OwnerCAs) (*Deserializer, error) {
 	if cas == nil {
 		return nil, errors.New("no x509 owner CAs")
 	}
 
-	return &Deserializer{curve: curve, gens: gens, cas: cas, pointLen: len(gens[0].Bytes())}, nil
+	return &Deserializer{cas: cas}, nil
 }
 
 // payload returns the commitment bytes of id, a payload or a typed identity of type IdentityType.
-// The two forms cannot be confused: the typed encoding wraps the point, so it is longer than pointLen.
+// The two forms cannot be confused: the typed encoding wraps the digest, so it is longer than DigestSize.
 func (d *Deserializer) payload(id []byte) ([]byte, error) {
-	if len(id) == d.pointLen {
+	if len(id) == hashcomm.DigestSize {
 		return id, nil
 	}
 	ti, err := identity.UnmarshalTypedIdentity(id)
@@ -75,7 +70,7 @@ func (d *Deserializer) DeserializeVerifier(_ context.Context, id driver.Identity
 		return nil, err
 	}
 
-	return NewVerifier(d.curve, d.gens, p, d.cas)
+	return NewVerifier(p, d.cas)
 }
 
 // GetAuditInfoMatcher returns the matcher of the passed audit info.
@@ -126,15 +121,11 @@ func (m *Matcher) Match(_ context.Context, id []byte) error {
 	if err != nil {
 		return err
 	}
-	e, err := ParseCommitment(m.d.curve, p)
+	e, err := ParseCommitment(p)
 	if err != nil {
 		return err
 	}
-	r, err := parseR(m.d.curve, m.ai.R)
-	if err != nil {
-		return err
-	}
-	if err := checkOpening(m.d.curve, m.d.gens, e, m.ai.EID, r); err != nil {
+	if err := checkOpening(e, m.ai.EID, m.ai.R); err != nil {
 		return err
 	}
 	cert, err := checkCert(m.d.cas, m.ai.Cert)
@@ -172,7 +163,7 @@ func (t *TypedDeserializer) DeserializeVerifier(_ context.Context, typ idriver.I
 		return nil, err
 	}
 
-	return NewVerifier(t.d.curve, t.d.gens, raw, t.d.cas)
+	return NewVerifier(raw, t.d.cas)
 }
 
 // Recipients returns id itself.

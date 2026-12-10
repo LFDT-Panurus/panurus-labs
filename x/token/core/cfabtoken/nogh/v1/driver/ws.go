@@ -87,7 +87,7 @@ func (d BaseWalletServiceFactory) newWalletService(
 
 	keyStore := x509.NewKeyStore(baseKeyStore)
 	x509KMP := x509.NewKeyManagerProvider(identityConfig, keyStore, ignoreRemote)
-	ownerKMP, err := cfab.NewKeyManagerProvider(x509KMP, ppp.Curve(), ppp.EIDGenerators(), identityDB)
+	ownerKMP, err := cfab.NewKeyManagerProvider(x509KMP, identityDB)
 	if err != nil {
 		return nil, errors.WithMessagef(err, "failed to create the owner key manager provider")
 	}

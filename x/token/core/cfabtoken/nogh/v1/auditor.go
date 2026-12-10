@@ -112,7 +112,7 @@ func NewAuditor(logger logging.Logger, tracer trace.Tracer, deserializer driver.
 		tracer,
 		pp,
 		deserializer,
-		&validator.ActionDeserializer{Limits: limits, Curve: pp.CurveID},
+		&validator.ActionDeserializer{Limits: limits},
 		[]ValidateIssueAuditFunc{IssueAuditValidate()},
 		[]ValidateTransferAuditFunc{TransferAuditValidate()},
 	)
@@ -151,7 +151,7 @@ func IssueAuditValidate() ValidateIssueAuditFunc {
 			} else if out.Op.Type != typ {
 				return errors.Errorf("output [%d] type [%s] does not match type [%s]", j, out.Op.Type, typ)
 			}
-			if err := auditOutput(ctx, auditCtx.Deserializer, auditCtx.PP, j, out, metadata.Outputs[j]); err != nil {
+			if err := auditOutput(ctx, auditCtx.Deserializer, auditCtx.PP, j, out, metadata.Outputs[j], action.Issuer); err != nil {
 				return err
 			}
 		}
@@ -188,7 +188,7 @@ func TransferAuditValidate() ValidateTransferAuditFunc {
 			return errors.Wrapf(err, "transfer action inputs do not match metadata")
 		}
 		for j, out := range action.Outputs {
-			if err := auditOutput(ctx, auditCtx.Deserializer, pp, j, out, metadata.Outputs[j]); err != nil {
+			if err := auditOutput(ctx, auditCtx.Deserializer, pp, j, out, metadata.Outputs[j], nil); err != nil {
 				return err
 			}
 		}
@@ -219,7 +219,7 @@ type outputMetadata struct {
 // auditOutput checks the j-th output of an action against its metadata: the commitment opens to the opening
 // of the action and of the metadata, and, unless the output is a redeem, the owner is valid and the audit info
 // of the owner and of its recipients matches (commitment opening, certificate eid, certificate chain).
-func auditOutput(ctx context.Context, des driver.Deserializer, pp *setup.PublicParams, j int, out *actions.Output, om any) error {
+func auditOutput(ctx context.Context, des driver.Deserializer, pp *setup.PublicParams, j int, out *actions.Output, om any, issuer []byte) error {
 	md, err := toOutputMetadata(om)
 	if err != nil {
 		return errors.WithMessagef(err, "output [%d]", j)
@@ -230,14 +230,14 @@ func auditOutput(ctx context.Context, des driver.Deserializer, pp *setup.PublicP
 	if len(md.OutputMetadata) == 0 {
 		return errors.Errorf("output [%d] has no opening in the metadata", j)
 	}
-	if err := matchOpeningBytes(pp, md.OutputMetadata, out.Op); err != nil {
+	if err := matchOpeningBytes(md.OutputMetadata, out.Op, issuer); err != nil {
 		return errors.WithMessagef(err, "output [%d]", j)
-	}
-	if out.IsRedeem() {
-		return nil
 	}
 	if out.Op.Value == 0 {
 		return errors.Errorf("output [%d] has zero value", j)
+	}
+	if out.IsRedeem() {
+		return nil
 	}
 	if err := checkOwner(pp, out.Owner); err != nil {
 		return errors.WithMessagef(err, "invalid owner of output [%d]", j)

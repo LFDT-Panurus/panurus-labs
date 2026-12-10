@@ -7,6 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 package identity
 
 import (
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/marshal"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
@@ -15,14 +16,14 @@ import (
 const (
 	maxCertLen  = 64 * 1024
 	maxSigmaLen = 16 * 1024
-	maxRLen     = 64
+	maxRLen     = hashcomm.RandomnessSize
 )
 
 // Sig is a signature of a committed-EID identity.
 type Sig struct {
 	// Cert is the PEM encoded x509 certificate of the signer.
 	Cert []byte
-	// R is the canonical encoding of the commitment randomness.
+	// R is the commitment randomness, RandomnessSize bytes.
 	R []byte
 	// Sigma is the x509 signature of the message under the key of Cert.
 	Sigma []byte
@@ -38,7 +39,7 @@ func (s *Sig) Serialize() ([]byte, error) {
 }
 
 // DeserializeSig strictly decodes a signature.
-// It rejects trailing bytes, non-canonical encodings, and empty or oversized fields.
+// It rejects trailing bytes, non-canonical encodings, and empty, oversized or wrong-length fields.
 func DeserializeSig(raw []byte) (*Sig, error) {
 	if len(raw) > maxCertLen+maxSigmaLen+maxRLen+64 {
 		return nil, errors.New("signature too large")
@@ -61,8 +62,8 @@ func (s *Sig) check() error {
 	if len(s.Cert) == 0 || len(s.Cert) > maxCertLen {
 		return errors.Errorf("invalid certificate length [%d]", len(s.Cert))
 	}
-	if len(s.R) == 0 || len(s.R) > maxRLen {
-		return errors.Errorf("invalid randomness length [%d]", len(s.R))
+	if err := checkR(s.R); err != nil {
+		return err
 	}
 	if len(s.Sigma) == 0 || len(s.Sigma) > maxSigmaLen {
 		return errors.Errorf("invalid signature value length [%d]", len(s.Sigma))
@@ -79,7 +80,7 @@ type Signer struct {
 }
 
 // NewSigner returns a signer that wraps the x509 signer inner.
-// cert is the PEM certificate of inner and r the canonical encoding of the commitment randomness.
+// cert is the PEM certificate of inner and r the commitment randomness.
 func NewSigner(inner driver.Signer, cert, r []byte) (*Signer, error) {
 	if inner == nil {
 		return nil, errors.New("nil signer")

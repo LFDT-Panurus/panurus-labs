@@ -7,10 +7,10 @@ SPDX-License-Identifier: Apache-2.0
 package identity
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
-	math "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
 	idriver "github.com/LFDT-Panurus/panurus/token/services/identity/driver"
@@ -22,21 +22,17 @@ import (
 )
 
 type fixture struct {
-	curve *math.Curve
-	gens  []*math.G1
-	root  *crypto.TestCertificate
-	cas   *crypto.OwnerCAs
+	root *crypto.TestCertificate
+	cas  *crypto.OwnerCAs
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	curve := math.Curves[math.BN254]
-	gens := []*math.G1{curve.HashToG1([]byte("h0")), curve.HashToG1([]byte("h1"))}
 	root := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("root"), nil)
 	cas, err := crypto.NewOwnerCAs([][]byte{root.PEM}, nil)
 	require.NoError(t, err)
 
-	return &fixture{curve: curve, gens: gens, root: root, cas: cas}
+	return &fixture{root: root, cas: cas}
 }
 
 func (f *fixture) leaf(t *testing.T, cn string) *crypto.TestCertificate {
@@ -45,35 +41,46 @@ func (f *fixture) leaf(t *testing.T, cn string) *crypto.TestCertificate {
 	return crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate(cn), f.root)
 }
 
-func (f *fixture) rand() *math.Zr {
-	rng, _ := f.curve.Rand()
+func (f *fixture) rand(t *testing.T) []byte {
+	t.Helper()
+	r, err := NewRandomness()
+	require.NoError(t, err)
 
-	return f.curve.NewRandomZr(rng)
+	return r
+}
+
+// rawSig encodes s without the checks of Sig.Serialize, to feed Verify with malformed signatures.
+func rawSig(t *testing.T, s *Sig) []byte {
+	t.Helper()
+	raw, err := marshalDER(*s)
+	require.NoError(t, err)
+
+	return raw
 }
 
 // sign returns E and a Sig over msg by cert with the opening (eid, r).
-func (f *fixture) sign(t *testing.T, cert *crypto.TestCertificate, eid string, r *math.Zr, msg []byte) ([]byte, []byte) {
+func (f *fixture) sign(t *testing.T, cert *crypto.TestCertificate, eid string, r []byte, msg []byte) ([]byte, []byte) {
 	t.Helper()
-	e, err := Commit(f.curve, f.gens, eid, r)
+	e, err := Commit(eid, r)
 	require.NoError(t, err)
-	s, err := NewSigner(crypto.NewEcdsaSigner(cert.Key), cert.PEM, r.Bytes())
+	s, err := NewSigner(crypto.NewEcdsaSigner(cert.Key), cert.PEM, r)
 	require.NoError(t, err)
 	sig, err := s.Sign(msg)
 	require.NoError(t, err)
 
-	return e.Bytes(), sig
+	return e, sig
 }
 
 func TestEIDOpening(t *testing.T) {
 	f := newFixture(t)
-	o := &EIDOpening{EID: "alice", R: f.rand()}
+	o := &EIDOpening{EID: "alice", R: f.rand(t)}
 	raw, err := o.Serialize()
 	require.NoError(t, err)
 
 	o2 := &EIDOpening{}
-	require.NoError(t, o2.Deserialize(f.curve, raw))
+	require.NoError(t, o2.Deserialize(raw))
 	assert.Equal(t, "alice", o2.EID)
-	assert.True(t, o.R.Equals(o2.R))
+	assert.Equal(t, o.R, o2.R)
 
 	tests := []struct {
 		name string
@@ -86,14 +93,18 @@ func TestEIDOpening(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Error(t, (&EIDOpening{}).Deserialize(f.curve, tc.raw))
+			require.Error(t, (&EIDOpening{}).Deserialize(tc.raw))
 		})
 	}
 
-	// non-canonical R: the group order itself
-	ncRaw, err := marshalDER(eidOpeningASN1{EID: []byte("alice"), R: f.curve.GroupOrder.Bytes()})
-	require.NoError(t, err)
-	require.Error(t, (&EIDOpening{}).Deserialize(f.curve, ncRaw))
+	// R of the wrong length
+	for _, n := range []int{0, 31, 33, 64} {
+		badR, err := marshalDER(eidOpeningASN1{EID: []byte("alice"), R: make([]byte, n)})
+		require.NoError(t, err)
+		require.Error(t, (&EIDOpening{}).Deserialize(badR), n)
+		_, err = (&EIDOpening{EID: "alice", R: make([]byte, n)}).Serialize()
+		require.Error(t, err, n)
+	}
 	_, err = (&EIDOpening{EID: "", R: o.R}).Serialize()
 	require.Error(t, err)
 	_, err = (&EIDOpening{EID: "a", R: nil}).Serialize()
@@ -102,39 +113,62 @@ func TestEIDOpening(t *testing.T) {
 
 func TestParseCommitment(t *testing.T) {
 	f := newFixture(t)
-	e, err := Commit(f.curve, f.gens, "alice", f.rand())
+	e, err := Commit("alice", f.rand(t))
 	require.NoError(t, err)
-	_, err = ParseCommitment(f.curve, e.Bytes())
+	got, err := ParseCommitment(e)
 	require.NoError(t, err)
+	assert.Equal(t, e, got)
 
-	inf := f.curve.NewG1()
 	for name, raw := range map[string][]byte{
-		"empty":      nil,
-		"short":      e.Bytes()[:10],
-		"trailing":   append(append([]byte{}, e.Bytes()...), 1),
-		"off-curve":  append(append([]byte{}, e.Bytes()[:63]...), e.Bytes()[63]^1),
-		"identity":   inf.Bytes(),
-		"all-0xff":   bytesOf(len(e.Bytes()), 0xff),
-		"compressed": e.Compressed(),
+		"empty":    nil,
+		"short":    e[:31],
+		"trailing": append(bytes.Clone(e), 1),
+		"64 bytes": make([]byte, 64),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := ParseCommitment(f.curve, raw)
+			_, err := ParseCommitment(raw)
 			require.Error(t, err)
 		})
 	}
 }
 
-func bytesOf(n int, b byte) []byte {
-	out := make([]byte, n)
-	for i := range out {
-		out[i] = b
-	}
+func TestCommit(t *testing.T) {
+	f := newFixture(t)
+	r := f.rand(t)
+	e, err := Commit("alice", r)
+	require.NoError(t, err)
+	require.Len(t, e, 32)
 
-	return out
+	again, err := Commit("alice", r)
+	require.NoError(t, err)
+	assert.Equal(t, e, again, "deterministic")
+	other, err := Commit("alice", f.rand(t))
+	require.NoError(t, err)
+	assert.NotEqual(t, e, other, "hiding: a fresh r gives a fresh commitment")
+	bob, err := Commit("bob", r)
+	require.NoError(t, err)
+	assert.NotEqual(t, e, bob, "binding to the enrollment id")
+
+	for name, tc := range map[string]struct {
+		eid string
+		r   []byte
+	}{
+		"empty eid":     {"", r},
+		"long eid":      {string(make([]byte, MaxEIDLength+1)), r},
+		"invalid utf-8": {"\xff", r},
+		"nil r":         {"alice", nil},
+		"short r":       {"alice", r[:31]},
+		"long r":        {"alice", append(bytes.Clone(r), 0)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Commit(tc.eid, tc.r)
+			require.Error(t, err)
+		})
+	}
 }
 
 func TestSigRoundTripAndMalformed(t *testing.T) {
-	s := &Sig{Cert: []byte("c"), R: []byte("r"), Sigma: []byte("s")}
+	s := &Sig{Cert: []byte("c"), R: make([]byte, 32), Sigma: []byte("s")}
 	raw, err := s.Serialize()
 	require.NoError(t, err)
 	s2, err := DeserializeSig(raw)
@@ -152,7 +186,11 @@ func TestSigRoundTripAndMalformed(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
-	_, err = (&Sig{Cert: []byte("c"), R: []byte("r")}).Serialize()
+	_, err = (&Sig{Cert: []byte("c"), R: make([]byte, 32)}).Serialize()
+	require.Error(t, err)
+	_, err = (&Sig{Cert: []byte("c"), R: make([]byte, 31), Sigma: []byte("s")}).Serialize()
+	require.Error(t, err)
+	_, err = DeserializeSig(rawSig(t, &Sig{Cert: []byte("c"), R: make([]byte, 33), Sigma: []byte("s")}))
 	require.Error(t, err)
 }
 
@@ -161,7 +199,7 @@ func TestVerifier(t *testing.T) {
 	alice := f.leaf(t, "alice@org1")
 	bob := f.leaf(t, "bob")
 	msg := []byte("message")
-	r := f.rand()
+	r := f.rand(t)
 	e, sig := f.sign(t, alice, "alice", r, msg)
 
 	otherRoot := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("other"), nil)
@@ -169,7 +207,7 @@ func TestVerifier(t *testing.T) {
 	require.NoError(t, err)
 
 	_, sigBob := f.sign(t, bob, "bob", r, msg)
-	_, sigWrongR := f.sign(t, alice, "alice", f.rand(), msg)
+	_, sigWrongR := f.sign(t, alice, "alice", f.rand(t), msg)
 	eMallory, sigWrongEID := f.sign(t, alice, "mallory", r, msg) // committed eid != cert eid
 	noCN := f.leaf(t, "")
 	eNoCN, sigNoCN := f.sign(t, noCN, "x", r, msg)
@@ -179,15 +217,11 @@ func TestVerifier(t *testing.T) {
 
 	parsed, err := DeserializeSig(sig)
 	require.NoError(t, err)
-	badCert := &Sig{Cert: []byte("not a cert"), R: parsed.R, Sigma: parsed.Sigma}
-	badCertRaw, _ := badCert.Serialize()
-	shortR := &Sig{Cert: parsed.Cert, R: parsed.R[:31], Sigma: parsed.Sigma}
-	shortRRaw, _ := shortR.Serialize()
-	ncR := append([]byte{}, f.curve.GroupOrder.Bytes()...) // R == group order: non-canonical
-	ncRRaw, _ := (&Sig{Cert: parsed.Cert, R: ncR, Sigma: parsed.Sigma}).Serialize()
-	badSigma := &Sig{Cert: parsed.Cert, R: parsed.R, Sigma: []byte{1, 2, 3}}
-	badSigmaRaw, _ := badSigma.Serialize()
-	nonLeaf, _ := (&Sig{Cert: f.root.PEM, R: parsed.R, Sigma: parsed.Sigma}).Serialize()
+	badCertRaw := rawSig(t, &Sig{Cert: []byte("not a cert"), R: parsed.R, Sigma: parsed.Sigma})
+	shortRRaw := rawSig(t, &Sig{Cert: parsed.Cert, R: parsed.R[:31], Sigma: parsed.Sigma})
+	longRRaw := rawSig(t, &Sig{Cert: parsed.Cert, R: append(bytes.Clone(parsed.R), 0), Sigma: parsed.Sigma})
+	badSigmaRaw := rawSig(t, &Sig{Cert: parsed.Cert, R: parsed.R, Sigma: []byte{1, 2, 3}})
+	nonLeaf := rawSig(t, &Sig{Cert: f.root.PEM, R: parsed.R, Sigma: parsed.Sigma})
 
 	tests := []struct {
 		name  string
@@ -208,7 +242,7 @@ func TestVerifier(t *testing.T) {
 		{"CA cert", e, f.cas, msg, nonLeaf, false},
 		{"malformed cert", e, f.cas, msg, badCertRaw, false},
 		{"short R", e, f.cas, msg, shortRRaw, false},
-		{"non-canonical R", e, f.cas, msg, ncRRaw, false},
+		{"long R", e, f.cas, msg, longRRaw, false},
 		{"bad sigma", e, f.cas, msg, badSigmaRaw, false},
 		{"trailing bytes", e, f.cas, msg, append(append([]byte{}, sig...), 0), false},
 		{"empty sig", e, f.cas, msg, nil, false},
@@ -216,7 +250,7 @@ func TestVerifier(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			v, err := NewVerifier(f.curve, f.gens, tc.owner, tc.cas)
+			v, err := NewVerifier(tc.owner, tc.cas)
 			require.NoError(t, err)
 			err = v.Verify(tc.msg, tc.sig)
 			if tc.ok {
@@ -230,20 +264,20 @@ func TestVerifier(t *testing.T) {
 	t.Run("bad owner", func(t *testing.T) {
 		for name, o := range map[string][]byte{
 			"empty":    nil,
-			"identity": f.curve.NewG1().Bytes(),
+			"64 bytes": make([]byte, 64),
 			"garbage":  []byte("garbage"),
 			"trailing": append(append([]byte{}, e...), 0),
 		} {
-			_, err := NewVerifier(f.curve, f.gens, o, f.cas)
+			_, err := NewVerifier(o, f.cas)
 			require.Error(t, err, name)
 		}
-		_, err := NewVerifier(f.curve, f.gens, e, nil)
+		_, err := NewVerifier(e, nil)
 		require.Error(t, err)
 	})
 }
 
 func TestAuditInfo(t *testing.T) {
-	ai := &AuditInfo{EID: "alice", R: []byte("r"), Cert: []byte("c")}
+	ai := &AuditInfo{EID: "alice", R: make([]byte, 32), Cert: []byte("c")}
 	raw, err := ai.Bytes()
 	require.NoError(t, err)
 	ai2, err := DeserializeAuditInfo(raw)
@@ -261,7 +295,9 @@ func TestAuditInfo(t *testing.T) {
 		_, err := DeserializeAuditInfo(in)
 		require.Error(t, err, name)
 	}
-	_, err = (&AuditInfo{R: []byte("r"), Cert: []byte("c")}).Bytes()
+	_, err = (&AuditInfo{R: make([]byte, 32), Cert: []byte("c")}).Bytes()
+	require.Error(t, err)
+	_, err = (&AuditInfo{EID: "alice", R: make([]byte, 31), Cert: []byte("c")}).Bytes()
 	require.Error(t, err)
 }
 
@@ -270,10 +306,10 @@ func TestDeserializerAndMatcher(t *testing.T) {
 	alice := f.leaf(t, "alice")
 	bob := f.leaf(t, "bob")
 	msg := []byte("m")
-	r := f.rand()
+	r := f.rand(t)
 	e, sig := f.sign(t, alice, "alice", r, msg)
 
-	d, err := NewDeserializer(f.curve, f.gens, f.cas)
+	d, err := NewDeserializer(f.cas)
 	require.NoError(t, err)
 	td := NewTypedDeserializer(d)
 	typed, err := identity.WrapWithType(IdentityType, e)
@@ -299,17 +335,17 @@ func TestDeserializerAndMatcher(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []driver.Identity{typed}, rec)
 
-	ai := &AuditInfo{EID: "alice", R: r.Bytes(), Cert: alice.PEM}
+	ai := &AuditInfo{EID: "alice", R: r, Cert: alice.PEM}
 	aiRaw, err := ai.Bytes()
 	require.NoError(t, err)
 
-	other, _ := Commit(f.curve, f.gens, "alice", f.rand())
-	wrongEIDCom, _ := Commit(f.curve, f.gens, "bob", r)
-	bobAI, _ := (&AuditInfo{EID: "alice", R: r.Bytes(), Cert: bob.PEM}).Bytes() // cert eid != EID
+	other, _ := Commit("alice", f.rand(t))
+	wrongEIDCom, _ := Commit("bob", r)
+	bobAI, _ := (&AuditInfo{EID: "alice", R: r, Cert: bob.PEM}).Bytes() // cert eid != EID
 	untrusted := crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate("alice"), nil)
-	untrustedAI, _ := (&AuditInfo{EID: "alice", R: r.Bytes(), Cert: untrusted.PEM}).Bytes()
-	wrongR, _ := (&AuditInfo{EID: "alice", R: f.rand().Bytes(), Cert: alice.PEM}).Bytes()
-	ncR, _ := (&AuditInfo{EID: "alice", R: f.curve.GroupOrder.Bytes(), Cert: alice.PEM}).Bytes()
+	untrustedAI, _ := (&AuditInfo{EID: "alice", R: r, Cert: untrusted.PEM}).Bytes()
+	wrongR, _ := (&AuditInfo{EID: "alice", R: f.rand(t), Cert: alice.PEM}).Bytes()
+	shortR := marshalAuditInfo(t, &AuditInfo{EID: "alice", R: r[:31], Cert: alice.PEM})
 
 	tests := []struct {
 		name string
@@ -319,10 +355,10 @@ func TestDeserializerAndMatcher(t *testing.T) {
 	}{
 		{"valid payload", e, aiRaw, true},
 		{"valid typed", typed, aiRaw, true},
-		{"other randomness commitment", other.Bytes(), aiRaw, false},
-		{"commitment to other eid", wrongEIDCom.Bytes(), aiRaw, false},
+		{"other randomness commitment", other, aiRaw, false},
+		{"commitment to other eid", wrongEIDCom, aiRaw, false},
 		{"wrong R", e, wrongR, false},
-		{"non-canonical R", e, ncR, false},
+		{"short R", e, shortR, false},
 		{"cert eid differs from EID", e, bobAI, false},
 		{"untrusted cert", e, untrustedAI, false},
 		{"malformed identity", []byte("junk"), aiRaw, false},
@@ -331,7 +367,13 @@ func TestDeserializerAndMatcher(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := td.GetAuditInfoMatcher(t.Context(), tc.id, tc.ai)
-			require.NoError(t, err)
+			if err != nil {
+				// the audit info itself is malformed
+				require.False(t, tc.ok)
+				require.Error(t, d.MatchIdentity(t.Context(), tc.id, tc.ai))
+
+				return
+			}
 			err = m.Match(t.Context(), tc.id)
 			err2 := d.MatchIdentity(t.Context(), tc.id, tc.ai)
 			if tc.ok {
@@ -353,7 +395,7 @@ func TestDeserializerAndMatcher(t *testing.T) {
 	got, err = d.DeserializeAuditInfo(t.Context(), e, aiRaw)
 	require.NoError(t, err)
 	assert.Equal(t, "alice", got.EnrollmentID())
-	_, err = d.DeserializeAuditInfo(t.Context(), other.Bytes(), aiRaw)
+	_, err = d.DeserializeAuditInfo(t.Context(), other, aiRaw)
 	require.Error(t, err)
 	_, err = (&AuditInfoDeserializer{}).DeserializeAuditInfo(t.Context(), nil, []byte("junk"))
 	require.Error(t, err)
@@ -364,10 +406,16 @@ func TestDeserializerAndMatcher(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, aiRaw, res)
 
-	_, err = NewDeserializer(f.curve, f.gens, nil)
+	_, err = NewDeserializer(nil)
 	require.Error(t, err)
-	_, err = NewDeserializer(f.curve, f.gens[:1], f.cas)
-	require.Error(t, err)
+}
+
+func marshalAuditInfo(t *testing.T, a *AuditInfo) []byte {
+	t.Helper()
+	raw, err := marshalDER(auditInfoASN1{EID: []byte(a.EID), R: a.R, Cert: a.Cert})
+	require.NoError(t, err)
+
+	return raw
 }
 
 type provider struct{ ai []byte }
@@ -378,11 +426,11 @@ func (p *provider) GetAuditInfo(context.Context, driver.Identity) ([]byte, error
 func TestHTLCComposition(t *testing.T) {
 	f := newFixture(t)
 	alice := f.leaf(t, "alice")
-	r := f.rand()
+	r := f.rand(t)
 	e, sig := f.sign(t, alice, "alice", r, []byte("m"))
 	typed, err := identity.WrapWithType(IdentityType, e)
 	require.NoError(t, err)
-	d, err := NewDeserializer(f.curve, f.gens, f.cas)
+	d, err := NewDeserializer(f.cas)
 	require.NoError(t, err)
 
 	h := htlc.NewTypedIdentityDeserializer(d)
@@ -390,7 +438,7 @@ func TestHTLCComposition(t *testing.T) {
 	_, err = h.DeserializeVerifier(t.Context(), IdentityType, e)
 	require.Error(t, err)
 
-	aiRaw, _ := (&AuditInfo{EID: "alice", R: r.Bytes(), Cert: alice.PEM}).Bytes()
+	aiRaw, _ := (&AuditInfo{EID: "alice", R: r, Cert: alice.PEM}).Bytes()
 	m := &htlc.AuditInfoMatcher{AuditInfo: []byte(`{"Sender":null,"Recipient":null}`), Deserializer: d}
 	require.Error(t, m.Match(t.Context(), []byte("junk")))
 	require.NoError(t, d.MatchIdentity(t.Context(), typed, aiRaw))
@@ -427,7 +475,7 @@ func TestKeyManager(t *testing.T) {
 	f := newFixture(t)
 	alice := f.leaf(t, "alice")
 	st := store{}
-	km, err := NewKeyManager(&stubKM{cert: alice, eid: "alice"}, f.curve, f.gens, st)
+	km, err := NewKeyManager(&stubKM{cert: alice, eid: "alice"}, st)
 	require.NoError(t, err)
 	assert.True(t, km.Anonymous())
 	assert.False(t, km.IsRemote())
@@ -439,8 +487,9 @@ func TestKeyManager(t *testing.T) {
 	d2, err := km.Identity(t.Context(), nil)
 	require.NoError(t, err)
 	assert.NotEqual(t, d1.Identity, d2.Identity, "fresh r per identity")
+	assert.Len(t, d1.Identity, 32, "an identity is a SHA-256 commitment")
 
-	des, err := NewDeserializer(f.curve, f.gens, f.cas)
+	des, err := NewDeserializer(f.cas)
 	require.NoError(t, err)
 	msg := []byte("hello")
 	sig, err := d1.Signer.Sign(msg)
@@ -472,7 +521,7 @@ func TestKeyManager(t *testing.T) {
 	_, err = km.DeserializeSigner(t.Context(), d2.Identity)
 	require.Error(t, err)
 
-	remote, err := NewKeyManager(&stubKM{cert: alice, eid: "alice", remote: true}, f.curve, f.gens, st)
+	remote, err := NewKeyManager(&stubKM{cert: alice, eid: "alice", remote: true}, st)
 	require.NoError(t, err)
 	_, err = remote.Identity(t.Context(), nil)
 	require.Error(t, err)
@@ -480,9 +529,9 @@ func TestKeyManager(t *testing.T) {
 
 func TestKeyManagerProvider(t *testing.T) {
 	f := newFixture(t)
-	_, err := NewKeyManagerProvider(nil, f.curve, f.gens, nil)
+	_, err := NewKeyManagerProvider(nil, nil)
 	require.Error(t, err)
-	p, err := NewKeyManagerProvider(kmp{&stubKM{cert: f.leaf(t, "alice"), eid: "alice"}}, f.curve, f.gens, nil)
+	p, err := NewKeyManagerProvider(kmp{&stubKM{cert: f.leaf(t, "alice"), eid: "alice"}}, nil)
 	require.NoError(t, err)
 	km, err := p.Get(t.Context(), &driver.IdentityConfiguration{ID: "x"})
 	require.NoError(t, err)

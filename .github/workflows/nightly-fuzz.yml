@@ -357,8 +357,9 @@ jobs:
               })
             }
 
-  # Fuzz targets of the experimental cfabtoken driver module (pure Go, no native build). The targets run
-  # from the module root (`dir`). Keep this matrix in sync with the FuzzXxx functions of the module.
+  # Fuzz targets of the experimental cfabtoken driver module and of the hashcomm token type it uses (pure Go,
+  # no native build). The targets run from the module root (`dir`). Keep this matrix in sync with the FuzzXxx
+  # functions of the modules.
   fuzz-cfabtoken:
     runs-on: ubuntu-latest
     timeout-minutes: 300
@@ -369,13 +370,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: cfabtoken-token-opening-deserialize
-            dir: ./x/token/core/cfabtoken
-            pkg: ./nogh/v1/token
-            func: FuzzOpeningDeserialize
-          - name: cfabtoken-token-token-deserialize
-            dir: ./x/token/core/cfabtoken
-            pkg: ./nogh/v1/token
+          - name: hashcomm-metadata-deserialize
+            dir: ./x/token/services/tokens/core/hashcomm
+            pkg: .
+            func: FuzzMetadataDeserialize
+          - name: hashcomm-token-deserialize
+            dir: ./x/token/services/tokens/core/hashcomm
+            pkg: .
             func: FuzzTokenDeserialize
           - name: cfabtoken-identity-sig-deserialize
             dir: ./x/token/core/cfabtoken

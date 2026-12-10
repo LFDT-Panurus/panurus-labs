@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"context"
 
-	math "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	idriver "github.com/LFDT-Panurus/panurus/token/services/identity/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/membership"
@@ -29,21 +28,16 @@ type SignerInfoStore interface {
 // the membership layer wraps it with IdentityType.
 type KeyManager struct {
 	inner membership.KeyManager
-	curve *math.Curve
-	gens  []*math.G1
 	store SignerInfoStore
 }
 
 // NewKeyManager wraps the x509 key manager inner. store is used by DeserializeSigner and may be nil.
-func NewKeyManager(inner membership.KeyManager, curve *math.Curve, gens []*math.G1, store SignerInfoStore) (*KeyManager, error) {
+func NewKeyManager(inner membership.KeyManager, store SignerInfoStore) (*KeyManager, error) {
 	if inner == nil {
 		return nil, errors.New("nil key manager")
 	}
-	if err := CheckGenerators(curve, gens); err != nil {
-		return nil, err
-	}
 
-	return &KeyManager{inner: inner, curve: curve, gens: gens, store: store}, nil
+	return &KeyManager{inner: inner, store: store}, nil
 }
 
 // Identity returns a fresh committed-EID identity. The audit info and the signer info are the
@@ -58,16 +52,15 @@ func (k *KeyManager) Identity(ctx context.Context, _ []byte) (*idriver.IdentityD
 	}
 	cert := []byte(base.Identity)
 	eid := k.inner.EnrollmentID()
-	rng, err := k.curve.Rand()
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to get randomness")
-	}
-	r := k.curve.NewRandomZr(rng)
-	e, err := Commit(k.curve, k.gens, eid, r)
+	r, err := NewRandomness()
 	if err != nil {
 		return nil, err
 	}
-	ai := &AuditInfo{EID: eid, R: r.Bytes(), Cert: cert}
+	e, err := Commit(eid, r)
+	if err != nil {
+		return nil, err
+	}
+	ai := &AuditInfo{EID: eid, R: r, Cert: cert}
 	aiRaw, err := ai.Bytes()
 	if err != nil {
 		return nil, err
@@ -78,7 +71,7 @@ func (k *KeyManager) Identity(ctx context.Context, _ []byte) (*idriver.IdentityD
 	}
 
 	return &idriver.IdentityDescriptor{
-		Identity:   e.Bytes(),
+		Identity:   e,
 		AuditInfo:  aiRaw,
 		Signer:     signer,
 		SignerInfo: aiRaw,
@@ -107,15 +100,11 @@ func (k *KeyManager) DeserializeSigner(ctx context.Context, raw []byte) (driver.
 	if err != nil {
 		return nil, errors.Wrap(err, "invalid signer info")
 	}
-	r, err := parseR(k.curve, ai.R)
+	e, err := Commit(ai.EID, ai.R)
 	if err != nil {
 		return nil, err
 	}
-	e, err := Commit(k.curve, k.gens, ai.EID, r)
-	if err != nil {
-		return nil, err
-	}
-	if !bytes.Equal(e.Bytes(), raw) {
+	if !bytes.Equal(e, raw) {
 		return nil, errors.New("signer info does not match the identity")
 	}
 	inner, err := k.inner.DeserializeSigner(ctx, ai.Cert)

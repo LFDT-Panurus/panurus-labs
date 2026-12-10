@@ -8,10 +8,9 @@ SPDX-License-Identifier: Apache-2.0
 package setup
 
 import (
+	"bytes"
 	stdjson "encoding/json"
-	"strconv"
 
-	math "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus/token/core"
 	encoding "github.com/LFDT-Panurus/panurus/token/core/common/encoding/pp"
 	"github.com/LFDT-Panurus/panurus/token/driver"
@@ -26,16 +25,6 @@ const (
 	ProtocolV1 = driver.TokenDriverVersion(1)
 	// DefaultPrecision is the default quantity precision.
 	DefaultPrecision = uint64(64)
-	// DefaultCurve is the curve used for the commitments.
-	DefaultCurve = math.BN254
-
-	// NumTokenGens is the number of token commitment generators (type, value, bf).
-	NumTokenGens = 3
-	// NumEIDGens is the number of eid commitment generators (eid, r).
-	NumEIDGens = 2
-
-	tokenGenLabel = "cfabtoken.token." //nolint:gosec // domain label, not a credential
-	eidGenLabel   = "cfabtoken.eid."
 )
 
 // PublicParams are the public parameters of cfabtoken.
@@ -44,12 +33,6 @@ type PublicParams struct {
 	DriverName driver.TokenDriverName
 	// DriverVersion is the version of the token driver.
 	DriverVersion driver.TokenDriverVersion
-	// CurveID is the curve identifier of the commitment group.
-	CurveID math.CurveID
-	// TokenGens are the generators of the token commitment: type, value, bf.
-	TokenGens []*math.G1
-	// EIDGens are the generators of the eid commitment: eid, r.
-	EIDGens []*math.G1
 	// QuantityPrecision is the precision of token quantities.
 	QuantityPrecision uint64
 	// MaxToken is the maximum quantity a token can hold.
@@ -66,9 +49,6 @@ type PublicParams struct {
 type serialized struct {
 	TokenDriverName    string            `json:"token_driver_name"`
 	TokenDriverVersion uint32            `json:"token_driver_version"`
-	Curve              uint64            `json:"curve"`
-	TokenGens          [][]byte          `json:"token_gens"`
-	EIDGens            [][]byte          `json:"eid_gens"`
 	QuantityPrecision  uint64            `json:"quantity_precision"`
 	MaxToken           uint64            `json:"max_token"`
 	Auditor            []byte            `json:"auditor,omitempty"`
@@ -104,14 +84,10 @@ func NewWith(driverName driver.TokenDriverName, driverVersion driver.TokenDriver
 	if precision == 0 {
 		return nil, errors.New("invalid precision, should be greater than 0")
 	}
-	tokenGens, eidGens := deriveGenerators(math.Curves[DefaultCurve])
 
 	return &PublicParams{
 		DriverName:        driverName,
 		DriverVersion:     driverVersion,
-		CurveID:           DefaultCurve,
-		TokenGens:         tokenGens,
-		EIDGens:           eidGens,
 		QuantityPrecision: precision,
 		MaxToken:          maxToken(precision),
 		ExtraData:         driver.Extras{},
@@ -124,34 +100,6 @@ func maxToken(precision uint64) uint64 {
 	}
 
 	return uint64(1<<precision) - 1
-}
-
-func deriveGens(c *math.Curve, label string, n int) []*math.G1 {
-	gens := make([]*math.G1, n)
-	for i := range gens {
-		gens[i] = c.HashToG1([]byte(label + strconv.Itoa(i)))
-	}
-
-	return gens
-}
-
-func deriveGenerators(c *math.Curve) (tokenGens, eidGens []*math.G1) {
-	return deriveGens(c, tokenGenLabel, NumTokenGens), deriveGens(c, eidGenLabel, NumEIDGens)
-}
-
-// Curve returns the curve of the commitment group.
-func (p *PublicParams) Curve() *math.Curve {
-	return math.Curves[p.CurveID]
-}
-
-// TokenGenerators returns the generators (type, value, bf) of the token commitment.
-func (p *PublicParams) TokenGenerators() []*math.G1 {
-	return p.TokenGens
-}
-
-// EIDGenerators returns the generators (eid, r) of the eid commitment.
-func (p *PublicParams) EIDGenerators() []*math.G1 {
-	return p.EIDGens
 }
 
 // TokenDriverName returns the token driver name.
@@ -184,43 +132,7 @@ func (p *PublicParams) MaxTokenValue() uint64 {
 	return p.MaxToken
 }
 
-func gensToBytes(gens []*math.G1) ([][]byte, error) {
-	res := make([][]byte, len(gens))
-	for i, g := range gens {
-		if g == nil {
-			return nil, errors.Errorf("nil generator at index [%d]", i)
-		}
-		res[i] = g.Bytes()
-	}
-
-	return res, nil
-}
-
-func gensFromBytes(c *math.Curve, raw [][]byte, n int, name string) ([]*math.G1, error) {
-	if len(raw) != n {
-		return nil, errors.Errorf("invalid number of %s generators, expected [%d], got [%d]", name, n, len(raw))
-	}
-	res := make([]*math.G1, n)
-	for i, b := range raw {
-		g, err := c.NewG1FromBytes(b)
-		if err != nil {
-			return nil, errors.Wrapf(err, "invalid %s generator at index [%d]", name, i)
-		}
-		res[i] = g
-	}
-
-	return res, nil
-}
-
-func (p *PublicParams) toSerialized() (*serialized, error) {
-	tg, err := gensToBytes(p.TokenGens)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to serialize token generators")
-	}
-	eg, err := gensToBytes(p.EIDGens)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to serialize eid generators")
-	}
+func (p *PublicParams) toSerialized() *serialized {
 	issuers := make([][]byte, len(p.IssuerIDs))
 	for i, id := range p.IssuerIDs {
 		issuers[i] = id
@@ -229,24 +141,17 @@ func (p *PublicParams) toSerialized() (*serialized, error) {
 	return &serialized{
 		TokenDriverName:    string(p.DriverName),
 		TokenDriverVersion: uint32(p.DriverVersion),
-		Curve:              uint64(p.CurveID), //nolint:gosec // curve IDs are small and non-negative
-		TokenGens:          tg,
-		EIDGens:            eg,
 		QuantityPrecision:  p.QuantityPrecision,
 		MaxToken:           p.MaxToken,
 		Auditor:            p.Auditor,
 		Issuers:            issuers,
 		Metadata:           p.ExtraData,
-	}, nil
+	}
 }
 
 // Bytes marshals the public parameters.
 func (p *PublicParams) Bytes() ([]byte, error) {
-	s, err := p.toSerialized()
-	if err != nil {
-		return nil, err
-	}
-	raw, err := stdjson.Marshal(s)
+	raw, err := stdjson.Marshal(p.toSerialized())
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to marshal public parameters")
 	}
@@ -256,26 +161,25 @@ func (p *PublicParams) Bytes() ([]byte, error) {
 
 // FromBytes unmarshals the output of Bytes. It does not call Validate.
 func (p *PublicParams) FromBytes(data []byte) error {
+	// unknown fields are rejected: fields that are not public parameters of this driver (curve, generators) must not load
+	dec := stdjson.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
 	s := &serialized{}
-	if err := stdjson.Unmarshal(data, s); err != nil {
+	if err := dec.Decode(s); err != nil {
 		return errors.Wrap(err, "failed to unmarshal public parameters")
 	}
-	if s.Curve != uint64(DefaultCurve) {
-		return errors.Errorf("unsupported curve [%d], expected [%d]", s.Curve, DefaultCurve)
+	if dec.More() {
+		return errors.New("trailing data after the public parameters")
 	}
-	c := math.Curves[DefaultCurve]
-	tg, err := gensFromBytes(c, s.TokenGens, NumTokenGens, "token")
-	if err != nil {
-		return err
+	// the inner name and version must agree with the receiver, which Deserialize checked against the identifier
+	if p.DriverName != "" && string(p.DriverName) != s.TokenDriverName {
+		return errors.Errorf("driver name [%s] does not match [%s]", s.TokenDriverName, p.DriverName)
 	}
-	eg, err := gensFromBytes(c, s.EIDGens, NumEIDGens, "eid")
-	if err != nil {
-		return err
+	if p.DriverVersion != 0 && uint32(p.DriverVersion) != s.TokenDriverVersion {
+		return errors.Errorf("driver version [%d] does not match [%d]", s.TokenDriverVersion, p.DriverVersion)
 	}
+	p.DriverName = driver.TokenDriverName(s.TokenDriverName)
 	p.DriverVersion = driver.TokenDriverVersion(s.TokenDriverVersion)
-	p.CurveID = DefaultCurve
-	p.TokenGens = tg
-	p.EIDGens = eg
 	p.QuantityPrecision = s.QuantityPrecision
 	p.MaxToken = s.MaxToken
 	p.Auditor = s.Auditor
@@ -369,7 +273,6 @@ func (p *PublicParams) Precision() uint64 {
 }
 
 // Validate checks the public parameters. The issuer list may be empty (anyone can issue).
-// It recomputes the generators and rejects any difference.
 func (p *PublicParams) Validate() error {
 	if p.QuantityPrecision > 64 {
 		return errors.Errorf("invalid precision [%d], must be at most 64", p.QuantityPrecision)
@@ -383,37 +286,13 @@ func (p *PublicParams) Validate() error {
 	if mt := maxToken(p.QuantityPrecision); p.MaxToken > mt {
 		return errors.Errorf("max token value is invalid [%d]>[%d]", p.MaxToken, mt)
 	}
-	if p.CurveID != DefaultCurve {
-		return errors.Errorf("unsupported curve [%d], expected [%d]", p.CurveID, DefaultCurve)
-	}
-	tokenGens, eidGens := deriveGenerators(math.Curves[DefaultCurve])
-	if err := compareGens(tokenGens, p.TokenGens, "token"); err != nil {
-		return err
-	}
-
-	return compareGens(eidGens, p.EIDGens, "eid")
-}
-
-func compareGens(expected, got []*math.G1, name string) error {
-	if len(expected) != len(got) {
-		return errors.Errorf("invalid number of %s generators, expected [%d], got [%d]", name, len(expected), len(got))
-	}
-	for i := range expected {
-		if got[i] == nil || !expected[i].Equals(got[i]) {
-			return errors.Errorf("%s generator at index [%d] differs from the derived one", name, i)
-		}
-	}
 
 	return nil
 }
 
 // String returns a JSON representation of the public parameters.
 func (p *PublicParams) String() string {
-	s, err := p.toSerialized()
-	if err != nil {
-		return err.Error()
-	}
-	res, err := stdjson.MarshalIndent(s, " ", "  ")
+	res, err := stdjson.MarshalIndent(p.toSerialized(), " ", "  ")
 	if err != nil {
 		return err.Error()
 	}

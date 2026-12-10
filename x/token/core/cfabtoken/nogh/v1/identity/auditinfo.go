@@ -16,7 +16,7 @@ import (
 type AuditInfo struct {
 	// EID is the enrollment ID.
 	EID string
-	// R is the canonical encoding of the commitment randomness.
+	// R is the commitment randomness, RandomnessSize bytes.
 	R []byte
 	// Cert is the PEM x509 certificate of the owner.
 	Cert []byte
@@ -61,8 +61,8 @@ func (a *AuditInfo) check() error {
 	if err := checkEID(a.EID); err != nil {
 		return err
 	}
-	if len(a.R) == 0 || len(a.R) > maxRLen {
-		return errors.Errorf("invalid randomness length [%d]", len(a.R))
+	if err := checkR(a.R); err != nil {
+		return err
 	}
 	if len(a.Cert) == 0 || len(a.Cert) > maxCertLen {
 		return errors.Errorf("invalid certificate length [%d]", len(a.Cert))

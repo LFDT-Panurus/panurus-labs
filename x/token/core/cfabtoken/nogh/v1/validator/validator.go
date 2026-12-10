@@ -10,7 +10,6 @@ SPDX-License-Identifier: Apache-2.0
 package validator
 
 import (
-	math "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/actions"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/setup"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
@@ -38,8 +37,6 @@ type Validator = common.Validator[*setup.PublicParams, *actions.Output, *actions
 type ActionDeserializer struct {
 	// Limits bound the resources used to deserialize the actions.
 	Limits utils.ResourceLimits
-	// Curve is the curve of the openings.
-	Curve math.CurveID
 }
 
 // DeserializeActions deserializes the issue and transfer actions of tr.
@@ -49,7 +46,6 @@ func (a *ActionDeserializer) DeserializeActions(tr *driver.TokenRequest) ([]*act
 	for i := range issues {
 		ia := &actions.IssueAction{}
 		ia.SetLimits(a.Limits)
-		ia.SetCurve(a.Curve)
 		if err := ia.Deserialize(issues[i]); err != nil {
 			return nil, nil, err
 		}
@@ -61,7 +57,6 @@ func (a *ActionDeserializer) DeserializeActions(tr *driver.TokenRequest) ([]*act
 	for i := range transfers {
 		ta := &actions.TransferAction{}
 		ta.SetLimits(a.Limits)
-		ta.SetCurve(a.Curve)
 		if err := ta.Deserialize(transfers[i]); err != nil {
 			return nil, nil, err
 		}
@@ -106,7 +101,7 @@ func NewValidator(
 		pp,
 		deserializer,
 		limits,
-		&ActionDeserializer{Limits: limits, Curve: pp.CurveID},
+		&ActionDeserializer{Limits: limits},
 		transferValidators,
 		issueValidators,
 		auditingValidators,

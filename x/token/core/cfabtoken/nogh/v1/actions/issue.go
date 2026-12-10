@@ -9,7 +9,6 @@ package actions
 import (
 	"encoding/binary"
 
-	math "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/utils"
@@ -31,9 +30,6 @@ type IssueAction struct {
 
 // SetLimits configures the resource limits enforced by Validate and Deserialize.
 func (i *IssueAction) SetLimits(limits utils.ResourceLimits) { i.cfg.setLimits(limits) }
-
-// SetCurve sets the curve used to deserialize openings. The default is BN254.
-func (i *IssueAction) SetCurve(id math.CurveID) { i.cfg.setCurve(id) }
 
 // NumInputs returns 0.
 func (i *IssueAction) NumInputs() int { return 0 }
@@ -127,7 +123,7 @@ func (i *IssueAction) Deserialize(raw []byte) error {
 	if err != nil {
 		return errors.Wrap(err, "failed reading issuer")
 	}
-	outputs, err := r.outputs(limits.MaxOutputs, i.cfg.effectiveCurve())
+	outputs, err := r.outputs(limits.MaxOutputs)
 	if err != nil {
 		return err
 	}
@@ -201,14 +197,14 @@ func appendOutputs(out []byte, outputs []*Output) ([]byte, error) {
 	return out, nil
 }
 
-func (r *reader) outputs(max int, curve math.CurveID) ([]*Output, error) {
+func (r *reader) outputs(max int) ([]*Output, error) {
 	n, err := r.count(max, ErrTooManyOutputs)
 	if err != nil {
 		return nil, err
 	}
 	res := make([]*Output, 0, n)
 	for k := range n {
-		o, err := r.output(curve)
+		o, err := r.output()
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed reading output [%d]", k)
 		}

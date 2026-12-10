@@ -53,9 +53,8 @@ func TestIssue(t *testing.T) {
 			action := a.(*actions.IssueAction)
 			require.Len(t, action.Outputs, len(tc.values))
 			for i, out := range action.Outputs {
-				c, err := f.pp.Curve().NewG1FromBytes(out.Data)
-				require.NoError(t, err)
-				require.NoError(t, ctoken.Verify(c, out.Op, f.pp.TokenGenerators(), f.pp.Curve()))
+				require.Len(t, out.Data, ctoken.DigestSize)
+				require.NoError(t, ctoken.Verify(out.Data, out.Op))
 				assert.Equal(t, tc.values[i], out.Op.Value)
 				// the metadata opening is the action opening plus the issuer
 				withIssuer := out.Op.Clone()
@@ -84,6 +83,11 @@ func TestVerifyIssue(t *testing.T) {
 		{name: "opening in metadata differs", wantErr: "does not match the action", mutate: func(a *actions.IssueAction, md []*driver.IssueOutputMetadata) {
 			op := a.Outputs[0].Op.Clone()
 			op.Value++
+			md[0].OutputMetadata = opBytes(t, op)
+		}},
+		{name: "issuer in metadata differs from the action", wantErr: "issuer in the metadata opening", mutate: func(a *actions.IssueAction, md []*driver.IssueOutputMetadata) {
+			op := a.Outputs[0].Op.Clone()
+			op.Issuer = []byte("another issuer")
 			md[0].OutputMetadata = opBytes(t, op)
 		}},
 		{name: "wrong receiver audit info", wantErr: "failed matching audit info", mutate: func(_ *actions.IssueAction, md []*driver.IssueOutputMetadata) {
