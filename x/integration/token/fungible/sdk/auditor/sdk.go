@@ -43,6 +43,7 @@ func (p *SDK) Install() error {
 			registry.RegisterFactory("WhoDeletedToken", &views.WhoDeletedTokenViewFactory{}),
 			registry.RegisterFactory("ListVaultUnspentTokens", &views.ListVaultUnspentTokensViewFactory{}),
 			registry.RegisterFactory("CheckIfExistsInVault", &views.CheckIfExistsInVaultViewFactory{}),
+			registry.RegisterFactory("CheckCommittedPrivacy", &views.CheckCommittedPrivacyViewFactory{}),
 			registry.RegisterFactory("RevokeUser", &views.RevokeUserViewFactory{}),
 			registry.RegisterFactory("AuthorizeRedeemIssuer", &views.AuthorizeRedeemIssuerViewFactory{}),
 			registry.RegisterFactory("DoesWalletExist", &views.DoesWalletExistViewFactory{}),

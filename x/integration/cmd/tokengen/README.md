@@ -6,7 +6,7 @@ It is primarily used for pre-configuring development and testing environments.
 
 ## Build
 
-This is the labs `tokengen`. It wraps the Panurus commands and adds `zkatsnark.v1` to `gen`, `update` and `pp print`.
+This is the labs `tokengen`. It wraps the Panurus commands and adds `zkatsnark.v1` and `cfabtoken.v1` to `gen` and `pp print` (and `zkatsnark.v1` to `update`).
 It is experimental. The integration tests build it through `Platform.TokenGenPath`.
 
 To build it, run from `x/integration`:
@@ -25,7 +25,7 @@ tokengen [command] --help
 
 ### Core Commands
 
-- **`gen`**: Generates public parameters for specific drivers (`fabtoken.v1`, `zkatdlognogh.v1`, `zkatsnark.v1`).
+- **`gen`**: Generates public parameters for specific drivers (`fabtoken.v1`, `zkatdlognogh.v1`, `zkatsnark.v1`, `cfabtoken.v1`).
 - **`update`**: Updates certificates within existing public parameters (`zkatdlognogh.v1`, `zkatsnark.v1`).
 - **`pp print`**: Inspects and prints human-readable details of a public parameters file.
 - **`certifier-keygen`**: Generates key pairs for token certifiers.

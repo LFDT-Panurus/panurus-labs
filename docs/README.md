@@ -12,6 +12,8 @@ Its documentation lives in this site and in the `README.md` of its module.
 |-----------|-------------|---------------|
 | lazer: post-quantum anonymous identities | `github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer` | [Lazer identities](services/identity-lazer.md), [credential scheme](services/identity-lazer-anoncreds.md), [local patches](services/identity-lazer-patches.md) |
 | zkatsnark: zero-knowledge SNARK token driver (gnark) | `github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark` | [ZKAT-SNARK driver](drivers/zkatsnark.md) |
+| hashcomm: hash-commitment token type | `github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm` | [hashcomm token type](services/tokens-hashcomm.md) |
+| cfabtoken: committed fabtoken driver | `github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken` | [cfabtoken driver](drivers/cfabtoken.md) |
 
 ## Development
 

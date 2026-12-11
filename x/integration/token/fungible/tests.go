@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	cfabtokenv1 "github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/generators/crypto/cfabtokenv1"
 	gzkatsnarkv1 "github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/generators/crypto/zkatsnarkv1"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible/views"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/runner/nwo"
@@ -1049,10 +1050,10 @@ func testPublicParamsUpdate(
 	if updateWithAppend {
 		IssueCash(network, "", o.tokenType, 110, alice, newAuditor, true, issuer)
 	} else {
-		// The dlog and zkatsnark auditors reject an unrecognized issuer during audit, before the
+		// The dlog, zkatsnark and cfabtoken auditors reject an unrecognized issuer during audit, before the
 		// transaction ever reaches the on-chain validator that returns ErrIssuerNotAuthorized.
 		expectedErr := validator.ErrIssuerNotAuthorized.Error()
-		if tms.Driver == zkatdlognoghv1.DriverIdentifier || tms.Driver == gzkatsnarkv1.DriverIdentifier {
+		if tms.Driver == zkatdlognoghv1.DriverIdentifier || tms.Driver == gzkatsnarkv1.DriverIdentifier || tms.Driver == cfabtokenv1.DriverIdentifier {
 			expectedErr = "is not a recognized issuer"
 		}
 		IssueCash(network, "", o.tokenType, 110, alice, newAuditor, true, issuer, expectedErr)

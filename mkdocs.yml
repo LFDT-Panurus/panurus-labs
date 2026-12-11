@@ -74,5 +74,7 @@ nav:
       - Lazer Anonymous Credentials: services/identity-lazer-anoncreds.md
       - Lazer Local Patches: services/identity-lazer-patches.md
       - ZKAT-SNARK Driver: drivers/zkatsnark.md
+      - cfabtoken Driver: drivers/cfabtoken.md
+      - hashcomm Token Type: services/tokens-hashcomm.md
   - Development:
       - Overview: development/development.md

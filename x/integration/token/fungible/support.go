@@ -18,8 +18,10 @@ import (
 	"strings"
 	"time"
 
+	gcfabtokenv1 "github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/generators/crypto/cfabtokenv1"
 	gzkatsnarkv1 "github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/generators/crypto/zkatsnarkv1"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible/views"
+	cfabtokensetup "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/setup"
 	zkatsnarkpp "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	tplatform "github.com/LFDT-Panurus/panurus/integration/nwo/token"
 	gfabtokenv1 "github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/crypto/fabtokenv1"
@@ -1937,6 +1939,9 @@ func PrepareUpdatedPublicParams(network *integration.Infrastructure, auditor str
 	case gzkatsnarkv1.DriverIdentifier:
 		pp, err = zkatsnarkpp.DeserializePublicParams(ppBytes)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	case gcfabtokenv1.DriverIdentifier:
+		pp, err = cfabtokensetup.NewPublicParamsFromBytes(ppBytes, cfabtokensetup.DriverName, cfabtokensetup.ProtocolV1)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	default:
 		gomega.Expect(false).To(gomega.BeTrue(), "unknown pp identifier [%s]", genericPP.Identifier)
 	}
@@ -1993,6 +1998,9 @@ func PreparePublicParamsWithNewIssuer(network *integration.Infrastructure, issue
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	case gzkatsnarkv1.DriverIdentifier:
 		pp, err = zkatsnarkpp.DeserializePublicParams(ppBytes)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	case gcfabtokenv1.DriverIdentifier:
+		pp, err = cfabtokensetup.NewPublicParamsFromBytes(ppBytes, cfabtokensetup.DriverName, cfabtokensetup.ProtocolV1)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	default:
 		gomega.Expect(false).To(gomega.BeTrue(), "unknown pp identitfier [%s]", genericPP.Identifier)

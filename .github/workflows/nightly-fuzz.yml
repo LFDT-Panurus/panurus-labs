@@ -356,3 +356,165 @@ jobs:
                 labels: ['testing', 'bug'],
               })
             }
+
+  # Fuzz targets of the experimental cfabtoken driver module and of the hashcomm token type it uses (pure Go,
+  # no native build). The targets run from the module root (`dir`). Keep this matrix in sync with the FuzzXxx
+  # functions of the modules.
+  fuzz-cfabtoken:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: hashcomm-metadata-deserialize
+            dir: ./x/token/services/tokens/core/hashcomm
+            pkg: .
+            func: FuzzMetadataDeserialize
+          - name: hashcomm-token-deserialize
+            dir: ./x/token/services/tokens/core/hashcomm
+            pkg: .
+            func: FuzzTokenDeserialize
+          - name: cfabtoken-identity-sig-deserialize
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/identity
+            func: FuzzSigDeserialize
+          - name: cfabtoken-identity-deserialize
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/identity
+            func: FuzzIdentityDeserialize
+          - name: cfabtoken-identity-audit-info-deserialize
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/identity
+            func: FuzzAuditInfoDeserialize
+          - name: cfabtoken-identity-eid-opening-deserialize
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/identity
+            func: FuzzEIDOpeningDeserialize
+          - name: cfabtoken-identity-deserializer-verifier
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/identity
+            func: FuzzDeserializerVerifier
+          - name: cfabtoken-actions-issue-action-deserialize
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/actions
+            func: FuzzIssueActionDeserialize
+          - name: cfabtoken-actions-transfer-action-deserialize
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/actions
+            func: FuzzTransferActionDeserialize
+          - name: cfabtoken-setup-public-params
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/setup
+            func: FuzzPublicParams
+          - name: cfabtoken-setup-public-params-from-bytes
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/setup
+            func: FuzzPublicParamsFromBytes
+          - name: cfabtoken-validator-action-deserializer
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/validator
+            func: FuzzActionDeserializer
+          - name: cfabtoken-driver-owner-cas-from-pp
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/driver
+            func: FuzzOwnerCAsFromPP
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "${{ matrix.dir }}/go.mod"
+          cache-dependency-path: "${{ matrix.dir }}/go.sum"
+
+      - name: Restore fuzz corpus cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build/fuzz
+          key: fuzz-${{ matrix.name }}-${{ github.run_id }}
+          restore-keys: |
+            fuzz-${{ matrix.name }}-
+
+      - name: Run fuzz campaign
+        working-directory: ${{ matrix.dir }}
+        run: |
+          set -o pipefail
+          go test ${{ matrix.pkg }} \
+            -run='^$' \
+            -fuzz='^${{ matrix.func }}$' \
+            -fuzztime="${{ github.event.inputs.fuzztime || '4h' }}" \
+            2>&1 | tee fuzz-output.log
+
+      - name: Collect crash artifacts
+        if: failure()
+        # Same directory the campaign ran in: both the log and the corpus that reproduces the crash are
+        # written relative to it, and losing them would leave only the fact that something failed.
+        working-directory: ${{ matrix.dir }}
+        run: |
+          mkdir -p fuzz-failure
+          cp fuzz-output.log fuzz-failure/ || true
+          find "${{ matrix.pkg }}" -type d -path "*/testdata/fuzz/${{ matrix.func }}*" \
+            -exec cp -r {} fuzz-failure/ \; || true
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-failure-${{ matrix.name }}
+          path: ${{ matrix.dir }}/fuzz-failure/
+          retention-days: 30
+
+      - name: File or update GitHub issue
+        if: failure()
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const name = '${{ matrix.name }}'
+            const pkg = '${{ matrix.pkg }}'
+            const func = '${{ matrix.func }}'
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
+            const title = `Nightly fuzz failure: ${name}`
+
+            const body = [
+              `The nightly fuzz workflow found a failing input for \`${func}\` in \`${pkg}\`.`,
+              '',
+              `**Latest failing run:** ${runUrl}`,
+              '',
+              'Download the `fuzz-failure-' + name + '` artifact from that run for the',
+              'failing seed and full log, then reproduce locally with:',
+              '',
+              '```bash',
+              `cd ${{ matrix.dir }} && go test ${pkg} -run='${func}/<hash>'`,
+              '```',
+              '',
+              'If confirmed, commit the failing seed file into the target\'s',
+              '`testdata/fuzz/' + func + '/` directory to add it to the permanent regression corpus.',
+            ].join('\n')
+
+            const existing = await github.rest.search.issuesAndPullRequests({
+              q: `repo:${context.repo.owner}/${context.repo.repo} is:issue is:open in:title "${title}"`,
+            })
+
+            if (existing.data.items.length > 0) {
+              const issue = existing.data.items[0]
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                body: `New failing run: ${runUrl}`,
+              })
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: ['testing', 'bug'],
+              })
+            }
