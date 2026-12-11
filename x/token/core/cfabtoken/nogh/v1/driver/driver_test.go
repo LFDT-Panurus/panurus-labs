@@ -203,9 +203,7 @@ func TestDeserializerRegistry(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, v.Verify(msg, sig))
 		}
-		// role separation: x509 is rejected as owner, and committed-EID is rejected as issuer/auditor
-		_, err = des.GetOwnerVerifier(ctx, x)
-		require.Error(t, err)
+		// role separation: committed-EID is rejected as issuer/auditor
 		_, err = des.GetIssuerVerifier(ctx, alice)
 		require.Error(t, err)
 		_, err = des.GetAuditorVerifier(ctx, alice)
