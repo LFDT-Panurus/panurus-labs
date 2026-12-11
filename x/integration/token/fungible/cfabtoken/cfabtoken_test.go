@@ -324,7 +324,7 @@ func addDefaultOwnerCAToUpgradePP(network *integration.Infrastructure) {
 
 	updatedPPBytes, err := cfabPP.Serialize()
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Expect(os.WriteFile(ppFile, updatedPPBytes, 0o600)).NotTo(gomega.HaveOccurred())
+	gomega.Expect(os.WriteFile(ppFile, updatedPPBytes, 0o600)).NotTo(gomega.HaveOccurred()) //nolint:gosec // test-only path from tokenPlatform.PublicParametersFile
 }
 
 // testDLogToCfabtokenUpgrade starts on zkatdlog (comm), issues tokens to alice, embeds the
