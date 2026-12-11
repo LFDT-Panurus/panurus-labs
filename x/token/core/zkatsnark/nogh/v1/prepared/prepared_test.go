@@ -176,6 +176,22 @@ func TestProver_WithMigration_MissingKeyIsError(t *testing.T) {
 	require.ErrorIs(t, err, setup.ErrMissingKey)
 }
 
+func TestNewProver_DefersMigrationKeyToWithMigration(t *testing.T) {
+	p := setupSharedPP(t)
+	withCorruptMigration := *p
+	withCorruptMigration.PKMigration = []byte("not-a-valid-proving-key")
+
+	// NewProver must not eagerly deserialize PKMigration.
+	pr, err := prepared.NewProver(&withCorruptMigration)
+	require.NoError(t, err)
+	require.Nil(t, pr.PKMigration(), "PKMigration must remain nil until WithMigration is called")
+
+	// WithMigration loads PKMigration and rejects the malformed bytes.
+	_, err = pr.WithMigration()
+	require.Error(t, err)
+	require.NotErrorIs(t, err, setup.ErrMissingKey)
+}
+
 func TestPrepared_NilGuards(t *testing.T) {
 	_, err := prepared.NewParams(nil)
 	require.Error(t, err)

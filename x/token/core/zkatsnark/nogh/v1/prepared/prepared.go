@@ -214,14 +214,15 @@ func (p *Prover) PKSpend() *backend.ProvingKey { return p.pkSpend }
 func (p *Prover) PKOutput() *backend.ProvingKey { return p.pkOutput }
 
 // PKMigration returns the deserialized migration proving key, or nil if
-// this deployment has no migration proving key configured.
+// WithMigration has not been called.
 func (p *Prover) PKMigration() *backend.ProvingKey { return p.pkMigration }
 
 // NewProver prepares p for a proving role: compiles the spend and output
 // circuits and deserializes the spend and output proving keys. Missing or
 // malformed spend/output keys are both hard errors. The migration proving
-// key is loaded opportunistically, the same way NewVerifierFrom loads the
-// migration verifying key.
+// key is deliberately not loaded here: it is large (~33 MiB serialized for
+// Groth16) and only needed by nodes that actually prove ZKAT-DLOG migrations;
+// call (*Prover).WithMigration to load it alongside the migration circuit.
 func NewProver(p *pp.PublicParams) (*Prover, error) {
 	base, err := NewParams(p)
 	if err != nil {
@@ -231,7 +232,9 @@ func NewProver(p *pp.PublicParams) (*Prover, error) {
 	return NewProverFrom(base)
 }
 
-// NewProverFrom builds a Prover over an already-prepared Params.
+// NewProverFrom builds a Prover over an already-prepared Params, loading the
+// spend and output proving keys. The migration proving key is deferred to
+// (*Prover).WithMigration.
 func NewProverFrom(base *Params) (*Prover, error) {
 	if base == nil || base.pp == nil || base.backend == nil {
 		return nil, errors.New("prepared: base params must not be nil")
@@ -246,41 +249,40 @@ func NewProverFrom(base *Params) (*Prover, error) {
 		return nil, errors.Wrapf(err, "prepared: loading output proving key")
 	}
 
-	p := &Prover{Params: base, pkSpend: pkSpend, pkOutput: pkOutput}
-
-	pkMigration, err := loadProvingKey(base, setup.CircuitMigration)
-	switch {
-	case errors.Is(err, setup.ErrMissingKey):
-		// No migration proving key configured for this deployment. Leave
-		// pkMigration nil.
-	case err != nil:
-		return nil, errors.Wrapf(err, "prepared: loading migration proving key")
-	default:
-		p.pkMigration = pkMigration
-	}
-
-	return p, nil
+	return &Prover{Params: base, pkSpend: pkSpend, pkOutput: pkOutput}, nil
 }
 
 // WithMigration returns a copy of p additionally holding the compiled
-// migration circuit and the migration proving key. The circuit is compiled
-// with the Pedersen generators of the ZKAT-DLOG public parameters embedded in
-// the public parameters. Returns an error if the public parameters carry no
-// migration proving key or no ZKAT-DLOG public parameters.
+// migration circuit and the deserialized migration proving key. The circuit is
+// compiled with the Pedersen generators of the ZKAT-DLOG public parameters
+// embedded in the public parameters. Returns an error wrapping
+// setup.ErrMissingKey if the public parameters carry no migration proving key,
+// or an error if the key is malformed or no ZKAT-DLOG public parameters are
+// embedded.
 func (p *Prover) WithMigration() (*Prover, error) {
-	if p.pkMigration == nil {
-		return nil, errors.Wrapf(setup.ErrMissingKey, "prepared: no migration proving key configured")
+	pkMigration := p.pkMigration
+	if pkMigration == nil {
+		var err error
+		pkMigration, err = loadProvingKey(p.Params, setup.CircuitMigration)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prepared: loading migration proving key")
+		}
 	}
 
-	migrationCS, err := compileMigration(p.pp)
-	if err != nil {
-		return nil, errors.Wrapf(err, "prepared: compiling migration circuit")
+	migrationCS := p.migrationCS
+	if migrationCS == nil {
+		var err error
+		migrationCS, err = compileMigration(p.pp)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prepared: compiling migration circuit")
+		}
 	}
 
 	base := *p.Params
 	base.migrationCS = migrationCS
 	next := *p
 	next.Params = &base
+	next.pkMigration = pkMigration
 
 	return &next, nil
 }
