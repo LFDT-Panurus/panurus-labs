@@ -1,6 +1,6 @@
 module github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/LFDT-Panurus/panurus v0.28.1-0.20261204154123-22ea89e5bc8c

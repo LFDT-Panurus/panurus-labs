@@ -1,6 +1,6 @@
 module github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/IBM/idemix v0.4.0
