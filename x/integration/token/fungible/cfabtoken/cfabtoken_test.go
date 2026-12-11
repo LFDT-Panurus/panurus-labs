@@ -8,6 +8,7 @@ package cfabtoken
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible/topology"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible/views"
+	cdriver "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/driver"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/setup"
 	integration2 "github.com/LFDT-Panurus/panurus/integration"
 	nwotoken "github.com/LFDT-Panurus/panurus/integration/nwo/token"
@@ -137,6 +139,7 @@ var _ = Describe("EndToEnd", func() {
 			BeforeEach(ts.Setup)
 			AfterEach(ts.TearDown)
 			It("succeeded", Label("T17"), func() {
+				addDefaultOwnerCAToUpgradePP(ts.II)
 				fungible.TestTokensUpgradeWithAlias(ts.II, "auditor", nil, selector, upgradeTMSAlias)
 			})
 		})
@@ -147,6 +150,7 @@ var _ = Describe("EndToEnd", func() {
 			BeforeEach(ts.Setup)
 			AfterEach(ts.TearDown)
 			It("succeeded", Label("T18"), func() {
+				addDefaultOwnerCAToUpgradePP(ts.II)
 				fungible.TestLocalTokensUpgradeWithAlias(ts.II, "auditor", nil, selector, upgradeTMSAlias)
 			})
 		})
@@ -293,6 +297,36 @@ func newSuite(tmsOpts common.Opts) *testSuite {
 	return ts
 }
 
+// addDefaultOwnerCAToUpgradePP updates the extra cfabtoken TMS's public parameters on disk
+// so that its x509_owner_roots trust both the default (fabtoken) TMS's owner CA and the extra
+// cfabtoken TMS's own owner CA. In a real migration the operator passes the existing owner CA
+// via --owner-roots; in the test topology each TMS generates its own owner CA.
+func addDefaultOwnerCAToUpgradePP(network *integration.Infrastructure) {
+	tokenPlatform, ok := network.NWOCtx.PlatformsByName["token"].(*nwotoken.Platform)
+	gomega.Expect(ok).To(gomega.BeTrue())
+
+	defaultTMS := tokenPlatform.GetTopology().TMSs[0]
+	upgradeTMS := fungible.GetTMSByAlias(network, upgradeTMSAlias)
+
+	defaultCAPEM, err := os.ReadFile(filepath.Join(tokenPlatform.TokenDir(), "crypto", defaultTMS.ID(), "owner-ca", cfabtokenv1.OwnerCACertFileName))
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	upgradeCAPEM, err := os.ReadFile(filepath.Join(tokenPlatform.TokenDir(), "crypto", upgradeTMS.ID(), "owner-ca", cfabtokenv1.OwnerCACertFileName))
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+
+	ppFile := tokenPlatform.PublicParametersFile(upgradeTMS)
+	cfabPPBytes, err := os.ReadFile(ppFile)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+
+	cfabPP, err := setup.NewPublicParamsFromBytes(cfabPPBytes, setup.DriverName, setup.ProtocolV1)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	gomega.Expect(cdriver.SetOwnerCAs(cfabPP, [][]byte{defaultCAPEM, upgradeCAPEM}, nil)).NotTo(gomega.HaveOccurred())
+	gomega.Expect(cfabPP.Validate()).NotTo(gomega.HaveOccurred())
+
+	updatedPPBytes, err := cfabPP.Serialize()
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	gomega.Expect(os.WriteFile(ppFile, updatedPPBytes, 0o600)).NotTo(gomega.HaveOccurred())
+}
+
 // testDLogToCfabtokenUpgrade starts on zkatdlog (comm), issues tokens to alice, embeds the
 // zkatdlog public parameters into the 32-bit cfabtoken public parameters, switches the network
 // to cfabtoken, and verifies either in-place spending (inPlace=true, 32-bit comm -> 32-bit cfabtoken)
@@ -345,6 +379,13 @@ func testDLogToCfabtokenUpgrade(network *integration.Infrastructure, auditorID s
 	gomega.Eventually(fungible.DoesWalletExist).WithArguments(network, alice, "", views.OwnerWallet).WithTimeout(1 * time.Minute).WithPolling(15 * time.Second).Should(gomega.BeTrue())
 	gomega.Eventually(fungible.DoesWalletExist).WithArguments(network, auditor, "", views.AuditorWallet).WithTimeout(1 * time.Minute).WithPolling(15 * time.Second).Should(gomega.BeTrue())
 
+	// Under zkatdlog, the extra cfabtoken TMS's non-anonymous x509 default identity clears Default
+	// on idemix/alice, so zkatdlog's ensureDefaultIdentity falls back to "alice.id1" when issuing
+	// the initial comm tokens. Under cfabtoken, the committed-EID identity is anonymous so ""
+	// resolves to "alice". Query/spend/upgrade alice's "alice.id1" wallet, which holds the legacy
+	// comm tokens and resolves to cfabtoken's committed-EID KMP (priority 0) for new outputs.
+	const aliceWallet = "alice.id1"
+
 	if !inPlace {
 		fungible.CheckOwnerStore(network, func(errMsgs []string) error {
 			if len(errMsgs) != 1 {
@@ -358,23 +399,23 @@ func testDLogToCfabtokenUpgrade(network *integration.Infrastructure, auditorID s
 		}, alice)
 		fungible.CheckOwnerStore(network, nil, issuer, bob, charlie, manager)
 		fungible.CheckAuditorStore(network, auditor, "", nil)
-		fungible.CheckBalanceAndHolding(network, alice, "", "EUR", 110, auditor)
+		fungible.CheckBalanceAndHolding(network, alice, aliceWallet, "EUR", 110, auditor)
 		fungible.CheckBalanceAndHolding(network, bob, "", "EUR", 0, auditor)
 
-		fungible.TransferCash(network, alice, "", "EUR", 110, bob, auditor, "insufficient funds, only [0] tokens of type [EUR] are available, but [110] were requested and no other process has any tokens locked")
-		fungible.TokensUpgrade(network, nil, alice, "", "EUR", auditor, issuer)
-		fungible.CheckBalanceAndHolding(network, alice, "", "EUR", 110, auditor)
+		fungible.TransferCash(network, alice, aliceWallet, "EUR", 110, bob, auditor, "insufficient funds, only [0] tokens of type [EUR] are available, but [110] were requested and no other process has any tokens locked")
+		fungible.TokensUpgrade(network, nil, alice, aliceWallet, "EUR", auditor, issuer)
+		fungible.CheckBalanceAndHolding(network, alice, aliceWallet, "EUR", 110, auditor)
 		fungible.CheckBalanceAndHolding(network, bob, "", "EUR", 0, auditor)
 	} else {
 		fungible.CheckOwnerStore(network, nil, issuer, alice, bob, charlie, manager)
 		fungible.CheckAuditorStore(network, auditor, "", nil)
-		fungible.CheckBalanceAndHolding(network, alice, "", "EUR", 110, auditor)
+		fungible.CheckBalanceAndHolding(network, alice, aliceWallet, "EUR", 110, auditor)
 		fungible.CheckBalanceAndHolding(network, bob, "", "EUR", 0, auditor)
 	}
 
-	fungible.TransferCash(network, alice, "", "EUR", 110, bob, auditor)
+	fungible.TransferCash(network, alice, aliceWallet, "EUR", 110, bob, auditor)
 	fungible.CheckOwnerStore(network, nil, issuer, alice, bob, charlie, manager)
 	fungible.CheckAuditorStore(network, auditor, "", nil)
-	fungible.CheckBalanceAndHolding(network, alice, "", "EUR", 0, auditor)
+	fungible.CheckBalanceAndHolding(network, alice, aliceWallet, "EUR", 0, auditor)
 	fungible.CheckBalanceAndHolding(network, bob, "", "EUR", 110, auditor)
 }
