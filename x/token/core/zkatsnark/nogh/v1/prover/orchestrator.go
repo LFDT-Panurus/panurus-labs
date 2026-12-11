@@ -51,6 +51,10 @@ type SpendRequest struct {
 	// Upgraded marks a legacy fabtoken output upgraded in place: the spend
 	// description then discloses the note randomness (UpgradeRandomness).
 	Upgraded bool
+	// DLogOpening marks a legacy ZKAT-DLOG output upgraded in place: the spend
+	// description then carries a MigrationDescription proven with MigrationCircuit,
+	// and the transfer action reveals TokenType and TypeRandomness.
+	DLogOpening *snarktoken.DLogOpening
 }
 
 // OutputRequest describes an output to create.
@@ -95,6 +99,19 @@ func (o *Orchestrator) BuildTransferAction(
 		return nil, nil, errors.New("orchestrator: transfer action requires at least one input or output")
 	}
 
+	var hasDLog bool
+	for i, req := range inputs {
+		if req.DLogOpening != nil {
+			hasDLog = true
+			if string(req.DLogOpening.Type) != tokenType {
+				return nil, nil, errors.Errorf("orchestrator: input %d has type [%s], expected [%s]", i, req.DLogOpening.Type, tokenType)
+			}
+		}
+	}
+	if hasDLog && o.migrationProver == nil {
+		return nil, nil, errors.New("orchestrator: migration prover not configured, call SetMigrationProver")
+	}
+
 	// Generate a single typeRandomness for the entire action.
 	cc, err := newCurveCtx(publicParams.Curve)
 	if err != nil {
@@ -115,7 +132,11 @@ func (o *Orchestrator) BuildTransferAction(
 	outputCh := make(chan outputOutcome, len(outputs))
 
 	for i, req := range inputs {
-		go o.proveSpend(i, req, typeRandomnessBytes, publicParams, spendCh)
+		if req.DLogOpening != nil {
+			go o.proveDLogSpend(i, req.DLogOpening, publicParams, spendCh)
+		} else {
+			go o.proveSpend(i, req, typeRandomnessBytes, publicParams, spendCh)
+		}
 	}
 
 	for j, req := range outputs {
@@ -123,10 +144,11 @@ func (o *Orchestrator) BuildTransferAction(
 	}
 
 	spendOutcomes := make([]spendOutcome, len(inputs))
+	var firstErr error
 	for range inputs {
 		r := <-spendCh
-		if r.err != nil {
-			return nil, nil, errors.Wrapf(r.err, "orchestrator: spend proof %d failed", r.index)
+		if r.err != nil && firstErr == nil {
+			firstErr = errors.Wrapf(r.err, "orchestrator: spend proof %d failed", r.index)
 		}
 		spendOutcomes[r.index] = r
 	}
@@ -134,10 +156,13 @@ func (o *Orchestrator) BuildTransferAction(
 	outputOutcomes := make([]outputOutcome, len(outputs))
 	for range outputs {
 		r := <-outputCh
-		if r.err != nil {
-			return nil, nil, errors.Wrapf(r.err, "orchestrator: output proof %d failed", r.index)
+		if r.err != nil && firstErr == nil {
+			firstErr = errors.Wrapf(r.err, "orchestrator: output proof %d failed", r.index)
 		}
 		outputOutcomes[r.index] = r
+	}
+	if firstErr != nil {
+		return nil, nil, firstErr
 	}
 
 	inputResults := make([]ProofResult, len(spendOutcomes))
@@ -167,6 +192,10 @@ func (o *Orchestrator) BuildTransferAction(
 		Outputs:          outputDescs,
 		BindingSignature: sigBytes,
 		Metadata:         metadata,
+	}
+	if hasDLog {
+		action.TokenType = tokenType
+		action.TypeRandomness = typeRandomnessBytes
 	}
 
 	return action, newNotes, nil
@@ -336,6 +365,39 @@ func (o *Orchestrator) proveSpend(index int, req SpendRequest, typeRandomness []
 		outcome.desc.UpgradeRandomness = r
 	}
 	out <- outcome
+}
+
+func (o *Orchestrator) proveDLogSpend(index int, opening *snarktoken.DLogOpening, publicParams *pp.PublicParams, out chan<- spendOutcome) {
+	w, err := BuildMigrationWitness(opening, publicParams)
+	if err != nil {
+		out <- spendOutcome{index: index, err: err}
+
+		return
+	}
+
+	proofBytes, err := o.migrationProver.Prove(w.Assignment)
+	if err != nil {
+		out <- spendOutcome{index: index, err: err}
+
+		return
+	}
+
+	out <- spendOutcome{
+		index: index,
+		result: ProofResult{
+			Commitment:       opening.PedersenXY,
+			ValueCommitmentX: w.ValueCommitmentX,
+			ValueCommitmentY: w.ValueCommitmentY,
+			RCV:              w.RCV,
+		},
+		desc: snarktoken.SpendDescription{
+			Migration: &snarktoken.MigrationDescription{
+				ValueCommitInX: w.ValueCommitmentX,
+				ValueCommitInY: w.ValueCommitmentY,
+				MigrationProof: proofBytes,
+			},
+		},
+	}
 }
 
 func (o *Orchestrator) proveOutput(index int, req OutputRequest, publicParams *pp.PublicParams, typeRandomness []byte, out chan<- outputOutcome) {

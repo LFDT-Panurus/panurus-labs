@@ -31,9 +31,10 @@ func newMigrationProver(p *pp.PublicParams, proverParams *prepared.Prover) (*pro
 	return prover.NewMigrationProver(withMigration)
 }
 
-// legacyDLogResolver returns the resolver of the ZKAT-DLOG formats that can be
-// upgraded, or nil when the public parameters embed no ZKAT-DLOG public
-// parameters.
+// legacyDLogResolver returns the resolver of the ZKAT-DLOG formats that must be
+// upgraded through the issuer (burn-and-re-issue), or nil when the public
+// parameters embed no ZKAT-DLOG public parameters or when those ZKAT-DLOG
+// formats are already spendable in place inside transfers.
 func legacyDLogResolver(p *pp.PublicParams) (upgrade.PublicParamsResolver, error) {
 	legacy, err := p.LegacyDLog()
 	if errors.Is(err, pp.ErrNoLegacyDLog) {
@@ -41,6 +42,9 @@ func legacyDLogResolver(p *pp.PublicParams) (upgrade.PublicParamsResolver, error
 	}
 	if err != nil {
 		return nil, err
+	}
+	if token.InPlaceDLog(p, legacy) {
+		return nil, nil
 	}
 
 	return token.NewLegacyDLogResolver(legacy)

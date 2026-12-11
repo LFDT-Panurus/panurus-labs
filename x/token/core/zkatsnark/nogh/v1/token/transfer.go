@@ -33,10 +33,24 @@ type SpendDescription struct {
 	// {value, type, UpgradeRandomness} built from its cleartext content, and the
 	// validator recomputes CommitmentIn from the ledger token with it.
 	UpgradeRandomness []byte `json:"UpgradeRandomness,omitempty"`
+	// Migration is set only when the spent ledger token is a legacy ZKAT-DLOG
+	// output upgraded in place: it proves that the ledger token's Pedersen
+	// commitment opens to TransferAction.TokenType and to the migration value
+	// commitment. When Migration is set, the regular spend fields are empty.
+	Migration *MigrationDescription `json:"Migration,omitempty"`
 }
 
 // toProto converts the SpendDescription to its protobuf representation.
 func (s *SpendDescription) toProto() *snarkactions.SpendDescription {
+	var migration *snarkactions.MigrationDescription
+	if s.Migration != nil {
+		migration = &snarkactions.MigrationDescription{
+			ValueCommitInX: s.Migration.ValueCommitInX,
+			ValueCommitInY: s.Migration.ValueCommitInY,
+			MigrationProof: s.Migration.MigrationProof,
+		}
+	}
+
 	return &snarkactions.SpendDescription{
 		CommitmentIn:      s.CommitmentIn,
 		ValueCommitInX:    s.ValueCommitInX,
@@ -44,6 +58,7 @@ func (s *SpendDescription) toProto() *snarkactions.SpendDescription {
 		TypeCommitment:    s.TypeCommitment,
 		SpendProof:        s.SpendProof,
 		UpgradeRandomness: s.UpgradeRandomness,
+		Migration:         migration,
 	}
 }
 
@@ -51,6 +66,14 @@ func (s *SpendDescription) toProto() *snarkactions.SpendDescription {
 func spendDescriptionFromProto(pb *snarkactions.SpendDescription) SpendDescription {
 	if pb == nil {
 		return SpendDescription{}
+	}
+	var migration *MigrationDescription
+	if pb.Migration != nil {
+		migration = &MigrationDescription{
+			ValueCommitInX: pb.Migration.ValueCommitInX,
+			ValueCommitInY: pb.Migration.ValueCommitInY,
+			MigrationProof: pb.Migration.MigrationProof,
+		}
 	}
 
 	return SpendDescription{
@@ -60,6 +83,7 @@ func spendDescriptionFromProto(pb *snarkactions.SpendDescription) SpendDescripti
 		TypeCommitment:    pb.TypeCommitment,
 		SpendProof:        pb.SpendProof,
 		UpgradeRandomness: pb.UpgradeRandomness,
+		Migration:         migration,
 	}
 }
 
@@ -79,6 +103,24 @@ type TransferAction struct {
 	Issuer           []byte `json:"Issuer,omitempty"` // issuer identity for redeem actions
 	limits           *putils.ResourceLimits
 	Metadata         map[string][]byte `json:"Metadata,omitempty"` // action metadata, set from the transfer options
+	// TokenType is the cleartext token type; set if and only if at least one
+	// input spends a legacy ZKAT-DLOG output in place (Migration != nil).
+	TokenType string `json:"TokenType,omitempty"`
+	// TypeRandomness opens TypeCommitment to TokenType; set if and only if
+	// at least one input spends a legacy ZKAT-DLOG output in place, 32 bytes.
+	TypeRandomness []byte `json:"TypeRandomness,omitempty"`
+}
+
+// HasDLogSpends reports whether any input of the transfer action is an in-place
+// ZKAT-DLOG migration spend.
+func (a *TransferAction) HasDLogSpends() bool {
+	for i := range a.Inputs {
+		if a.Inputs[i].Migration != nil {
+			return true
+		}
+	}
+
+	return false
 }
 
 // ── driver.Action ──────────────────────────────────────────────────────────────
@@ -113,12 +155,30 @@ func (a *TransferAction) Validate() error {
 	if len(a.InputTokens) != len(a.Inputs) {
 		return errors.Errorf("transfer action: %d InputTokens for %d inputs", len(a.InputTokens), len(a.Inputs))
 	}
+	var hasDLog bool
 	for i := range a.Inputs {
 		if err := a.Inputs[i].Validate(); err != nil {
 			return errors.Wrapf(err, "transfer action: input %d", i)
 		}
-		if !bytes.Equal(a.Inputs[i].TypeCommitment, a.TypeCommitment) {
+		if a.Inputs[i].Migration != nil {
+			hasDLog = true
+		} else if !bytes.Equal(a.Inputs[i].TypeCommitment, a.TypeCommitment) {
 			return errors.Errorf("transfer action: input %d TypeCommitment does not match action TypeCommitment", i)
+		}
+	}
+	if hasDLog {
+		if len(a.TokenType) == 0 {
+			return errors.New("transfer action: ZKAT-DLOG in-place transfer must reveal TokenType")
+		}
+		if len(a.TypeRandomness) != fieldElementLen {
+			return errors.Errorf("transfer action: TypeRandomness must be %d bytes, got %d", fieldElementLen, len(a.TypeRandomness))
+		}
+	} else {
+		if len(a.TokenType) != 0 {
+			return errors.New("transfer action: TokenType must be empty without ZKAT-DLOG migration inputs")
+		}
+		if len(a.TypeRandomness) != 0 {
+			return errors.New("transfer action: TypeRandomness must be empty without ZKAT-DLOG migration inputs")
 		}
 	}
 	for j := range a.Outputs {
@@ -216,6 +276,8 @@ func (a *TransferAction) Serialize() ([]byte, error) {
 		BindingSignature: a.BindingSignature,
 		Issuer:           a.Issuer,
 		Metadata:         a.Metadata,
+		TokenType:        a.TokenType,
+		TypeRandomness:   a.TypeRandomness,
 	})
 }
 
@@ -245,6 +307,8 @@ func (a *TransferAction) Deserialize(raw []byte) error {
 	a.Issuer = pb.Issuer
 	a.Metadata = pb.Metadata
 	a.InputTokens = pb.InputTokens
+	a.TokenType = pb.TokenType
+	a.TypeRandomness = pb.TypeRandomness
 
 	a.InputIDs = make([]*token2.ID, len(pb.InputIds))
 	for i, id := range pb.InputIds {

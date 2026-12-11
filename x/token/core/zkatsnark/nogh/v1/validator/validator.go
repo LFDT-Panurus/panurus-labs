@@ -100,6 +100,9 @@ func (v *Validator) ValidateTransfer(a *snarktoken.TransferAction) error {
 	if err := validateTransferActionShape(a); err != nil {
 		return err
 	}
+	if a.HasDLogSpends() {
+		return v.validateDLogTransfer(a)
+	}
 
 	decodedInputs, err := decodeAllSpends(a.Inputs, v.pp.Curve)
 	if err != nil {

@@ -103,20 +103,17 @@ func (s *TransferService) Transfer(
 
 	pp := s.PublicParametersManager.PublicParams()
 	for i, loadedToken := range loadedTokens {
-		note, owner, upgraded, err := s.inputNote(loadedToken, pp)
+		req, owner, inputType, err := s.spendRequest(loadedToken, pp)
 		if err != nil {
 			return nil, nil, errors.Wrapf(err, "failed loading input %s", tokenIDs[i])
 		}
-		if note.TokenType == "" {
+		if inputType == "" {
 			return nil, nil, errors.Errorf("input %s has empty token type", tokenIDs[i])
 		}
-		inputs[i] = prover.SpendRequest{
-			Note:     note,
-			Upgraded: upgraded,
-		}
+		inputs[i] = req
 		if i == 0 {
-			tokenType = note.TokenType
-		} else if note.TokenType != tokenType {
+			tokenType = inputType
+		} else if inputType != tokenType {
 			return nil, nil, errors.New("all input tokens must have the same type")
 		}
 
@@ -257,39 +254,54 @@ func (s *TransferService) Transfer(
 	return action, transferMetadata, nil
 }
 
-// inputNote returns the note a loaded input is spent as, and its owner. A
-// zkatsnark output is spent as the note stored in its metadata. A legacy
-// fabtoken output in a format zkatsnark supports directly is upgraded in place:
-// it is spent as a fresh note carrying its cleartext value and type, and the
-// note's randomness is disclosed in the spend description so that the
-// validator can bind the spent commitment to the ledger token.
-func (s *TransferService) inputNote(loaded common.LoadedToken[[]byte, []byte], pp *pp.PublicParams) (*snarktoken.Note, driver.Identity, bool, error) {
-	if snarktoken.IsFabtokenOutput(loaded.Token) {
-		fab, err := snarktoken.ParseFabtokenOutput(loaded.Token, pp.PrecisionValue)
+// spendRequest builds the SpendRequest for a loaded input, and returns its
+// owner and token type. A zkatsnark output is spent as the note stored in its
+// metadata. A legacy fabtoken output in a supported format is reinterpreted as
+// a fresh note whose randomness is disclosed in UpgradeRandomness. A legacy
+// ZKAT-DLOG output in a supported format is opened against the embedded
+// ZKAT-DLOG parameters and proven in place with MigrationCircuit.
+func (s *TransferService) spendRequest(loaded common.LoadedToken[[]byte, []byte], p *pp.PublicParams) (prover.SpendRequest, driver.Identity, string, error) {
+	if snarktoken.IsDLogOutput(loaded.Token) {
+		legacy, err := p.LegacyDLog()
 		if err != nil {
-			return nil, nil, false, err
+			return prover.SpendRequest{}, nil, "", errors.WithMessagef(err, "ZKAT-DLOG in-place upgrades are not configured")
 		}
-		if fab.Value > pp.MaxTokenValue() {
-			return nil, nil, false, errors.Errorf("fabtoken value [%d] exceeds the maximum token value [%d], upgrade it first", fab.Value, pp.MaxTokenValue())
-		}
-		note, err := snarktoken.NewRandomNote(fab.Value, string(fab.Type), pp.Curve)
+		opening, err := snarktoken.OpenDLogOutput(loaded.Token, loaded.Metadata, legacy.PP)
 		if err != nil {
-			return nil, nil, false, err
+			return prover.SpendRequest{}, nil, "", err
+		}
+		if opening.Value > p.MaxTokenValue() {
+			return prover.SpendRequest{}, nil, "", errors.Errorf("ZKAT-DLOG value [%d] exceeds the maximum token value [%d], upgrade it first", opening.Value, p.MaxTokenValue())
 		}
 
-		return note, fab.Owner, true, nil
+		return prover.SpendRequest{DLogOpening: opening}, opening.Owner, string(opening.Type), nil
+	}
+	if snarktoken.IsFabtokenOutput(loaded.Token) {
+		fab, err := snarktoken.ParseFabtokenOutput(loaded.Token, p.PrecisionValue)
+		if err != nil {
+			return prover.SpendRequest{}, nil, "", err
+		}
+		if fab.Value > p.MaxTokenValue() {
+			return prover.SpendRequest{}, nil, "", errors.Errorf("fabtoken value [%d] exceeds the maximum token value [%d], upgrade it first", fab.Value, p.MaxTokenValue())
+		}
+		note, err := snarktoken.NewRandomNote(fab.Value, string(fab.Type), p.Curve)
+		if err != nil {
+			return prover.SpendRequest{}, nil, "", err
+		}
+
+		return prover.SpendRequest{Note: note, Upgraded: true}, fab.Owner, note.TokenType, nil
 	}
 
 	note, err := snarktoken.Deserialize(loaded.Metadata)
 	if err != nil {
-		return nil, nil, false, errors.Wrap(err, "failed deserializing token metadata")
+		return prover.SpendRequest{}, nil, "", errors.Wrap(err, "failed deserializing token metadata")
 	}
 	outputDesc, err := snarktoken.DeserializeOutputDescription(loaded.Token)
 	if err != nil {
-		return nil, nil, false, errors.Wrap(err, "failed to unmarshal output token")
+		return prover.SpendRequest{}, nil, "", errors.Wrap(err, "failed to unmarshal output token")
 	}
 
-	return note, outputDesc.Recipient, false, nil
+	return prover.SpendRequest{Note: note}, outputDesc.Recipient, note.TokenType, nil
 }
 
 // VerifyTransfer checks that transferAction is well-formed, that each output commitment

@@ -13,6 +13,7 @@ import (
 
 	zkatsnark "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/driver"
 	fabtoken "github.com/LFDT-Panurus/panurus/token/core/fabtoken/v1/driver"
+	zkatdlog "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/driver"
 	"github.com/LFDT-Panurus/panurus/token/sdk"
 	tokensdk "github.com/LFDT-Panurus/panurus/token/sdk/dig"
 	"github.com/LFDT-Panurus/panurus/token/services/network/chaguar"
@@ -63,6 +64,8 @@ func (p *SDK) Install() error {
 		p.Container().Provide(zkatsnark.NewValidatorDriver, dig.Group("validator-drivers")),
 		p.Container().Provide(fabtoken.NewTokenDriver, dig.Group("token-drivers")),
 		p.Container().Provide(fabtoken.NewValidatorDriver, dig.Group("validator-drivers")),
+		p.Container().Provide(zkatdlog.NewTokenDriver, dig.Group("token-drivers")),
+		p.Container().Provide(zkatdlog.NewValidatorDriver, dig.Group("validator-drivers")),
 
 		// Chaguar
 		p.Container().Provide(chaguar.NewDriver, dig.Group("network-drivers")),

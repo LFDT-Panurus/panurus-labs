@@ -58,6 +58,18 @@ func WithLazerOwners() Option {
 	}
 }
 
+// WithLegacyDLog notifies the extra ZKAT-SNARK TMS to embed the default TMS's
+// ZKAT-DLOG public parameters and generate migration keys.
+func WithLegacyDLog() Option {
+	return func(tokenTopology *token.Topology, _ *ttopology.TMS) {
+		for _, t := range tokenTopology.TMSs {
+			if t.Transient && t.Driver == zkatsnarkv1.DriverIdentifier {
+				zkatsnarkv1.WithLegacyDLog(t)
+			}
+		}
+	}
+}
+
 // Topology returns the topologies of the fungible integration tests, configured by opts.
 func Topology(opts common.Opts, options ...Option) []api.Topology {
 	// the token topology rejects drivers it does not know
@@ -88,9 +100,6 @@ func Topology(opts common.Opts, options ...Option) []api.Topology {
 	tokenTopology.TokenSelector = opts.TokenSelector
 	tms := tokenTopology.AddTMS(fscTopology.ListNodes(), backendTopology, backendChannel, opts.DefaultTMSOpts.TokenSDKDriver)
 	configureDefaultTMS(tms, opts, orgs, endorserIDs)
-	for _, option := range options {
-		option(tokenTopology, tms)
-	}
 	nodeList := fscTopology.ListNodes()
 
 	if !opts.NoAuditor {
@@ -112,6 +121,9 @@ func Topology(opts common.Opts, options ...Option) []api.Topology {
 		}
 		tms.AddIssuer(issuer)
 		tms.AddIssuerByID("issuer.id1")
+	}
+	for _, option := range options {
+		option(tokenTopology, tms)
 	}
 
 	if opts.Monitoring {

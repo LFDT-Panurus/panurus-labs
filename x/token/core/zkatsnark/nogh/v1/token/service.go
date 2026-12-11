@@ -70,6 +70,13 @@ func NewTokensService(logger logging.Logger, publicParametersManager common.Publ
 			legacyDLog = nil
 		}
 	}
+	if InPlaceDLog(p, legacyDLog) {
+		dlogFormats, err := LegacyDLogFormats(legacyDLog.PP)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed computing ZKAT-DLOG token formats")
+		}
+		formats = append(formats, dlogFormats...)
+	}
 
 	return &TokensService{
 		Logger:                   logger,
@@ -102,6 +109,20 @@ func InPlaceFabtokenPrecisions(p *pp.PublicParams) []uint64 {
 	}
 
 	return res
+}
+
+// InPlaceDLog reports whether legacy ZKAT-DLOG outputs are spendable directly
+// inside transfers (upgraded in place) rather than requiring burn-and-re-issue
+// through the issuer. A legacy ZKAT-DLOG deployment is spendable in place when
+// every legacy value fits in the zkatsnark quantity precision and circuit range
+// check, i.e. legacy.PP.Precision() <= min(p.PrecisionValue, p.MaxBits).
+func InPlaceDLog(p *pp.PublicParams, legacy *pp.LegacyDLog) bool {
+	if p == nil || legacy == nil || legacy.PP == nil || p.MaxBits <= 0 {
+		return false
+	}
+	limit := min(p.PrecisionValue, uint64(p.MaxBits)) // #nosec G115 -- MaxBits is positive
+
+	return legacy.PP.Precision() <= limit
 }
 
 // SupportedTokenFormats returns the token formats spendable directly.

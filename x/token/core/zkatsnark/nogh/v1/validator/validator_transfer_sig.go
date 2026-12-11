@@ -177,6 +177,27 @@ func TransferSignatureValidate(c context.Context, ctx *Context) error {
 // fabtoken outputs whose quantity fits the zkatsnark precision are accepted;
 // larger ones must go through burn-and-re-issue.
 func ledgerInputOwner(ctx *Context, i int, id token2.ID, raw []byte, spend snarktoken.SpendDescription) (driver.Identity, error) {
+	if snarktoken.IsDLogOutput(raw) {
+		if spend.Migration == nil {
+			return nil, errors.Wrapf(ErrMalformedAction, "input [%d]: ZKAT-DLOG ledger token [%s] requires a migration spend", i, id)
+		}
+		if i >= len(ctx.TransferAction.InputTokens) || !bytes.Equal(raw, ctx.TransferAction.InputTokens[i]) {
+			return nil, errors.Wrapf(ErrCommitmentMismatch, "input [%d]: action InputTokens does not match ZKAT-DLOG ledger token [%s]", i, id)
+		}
+		legacy, err := ctx.PP.LegacyDLog()
+		if err != nil {
+			return nil, errors.WithMessagef(errors.Join(ErrMigrationNotConfigured, err), "input [%d]: %s", i, err.Error())
+		}
+		parsed, err := snarktoken.ParseDLogOutput(raw, legacy.PP)
+		if err != nil {
+			return nil, errors.WithMessagef(errors.Join(ErrMalformedAction, err), "input [%d]: ledger token [%s]: %s", i, id, err.Error())
+		}
+
+		return parsed.Owner, nil
+	}
+	if spend.Migration != nil {
+		return nil, errors.Wrapf(ErrMalformedAction, "input [%d]: migration spend on a non-ZKAT-DLOG ledger token [%s]", i, id)
+	}
 	if !snarktoken.IsFabtokenOutput(raw) {
 		if len(spend.UpgradeRandomness) != 0 {
 			return nil, errors.Wrapf(ErrMalformedAction, "input [%d]: upgrade randomness on a non-fabtoken input", i)

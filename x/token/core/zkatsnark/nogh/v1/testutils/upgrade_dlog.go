@@ -16,6 +16,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils/dlogpp"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
+	"github.com/LFDT-Panurus/panurus/token/core/common"
 	dlogtoken "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
@@ -116,6 +117,81 @@ func NewDLogUpgradeFixture(configuration *SetupConfiguration, values []uint64) (
 		f.AuditTokens[tok.ID.String()] = &token2.Token{Owner: f.Owners[i].ID, Type: UpgradeTokenType, Quantity: token2.NewQuantityFromUInt64(values[i]).Hex()}
 	}
 	f.AuditorService = newAuditorService(configuration, deserializer, f.AuditTokens)
+
+	return f, nil
+}
+
+// NewDLogInPlaceFixture builds a transfer spending one legacy ZKAT-DLOG output
+// of type UpgradeTokenType per entry of values, all owned by a fresh x509
+// owner, into a single zkatsnark output for a fresh recipient carrying their
+// total. configuration must have been built with SetupParams.LegacyDLog.
+func NewDLogInPlaceFixture(configuration *SetupConfiguration, values []uint64) (*InPlaceFixture, error) {
+	if configuration.LegacyDLog == nil {
+		return nil, errors.New("configuration has no ZKAT-DLOG public parameters")
+	}
+	owner, err := PrepareECDSASigner()
+	if err != nil {
+		return nil, err
+	}
+	recipient, err := PrepareECDSASigner()
+	if err != nil {
+		return nil, err
+	}
+	auditInfo := map[string][]byte{owner.ID.String(): owner.AuditInfo, recipient.ID.String(): recipient.AuditInfo}
+
+	deserializer, err := zkatsnarkdriver.NewDeserializer(configuration.PP)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to create deserializer")
+	}
+	v, err := validator.NewValidator(configuration.Verifier, deserializer, resourceLimitsFor(configuration))
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to instantiate validator")
+	}
+	format, err := dlogtoken.SupportedTokenFormat(configuration.LegacyDLog, configuration.LegacyDLog.BitLength())
+	if err != nil {
+		return nil, err
+	}
+
+	f := &InPlaceFixture{Configuration: configuration, Validator: v, Owner: owner, InputSigner: owner, Ledger: newLedger()}
+	loaded := make(map[string]common.LoadedToken[[]byte, []byte], len(values))
+	audited := make(map[string]*token2.Token, len(values))
+	ids := make([]*token2.ID, len(values))
+	var total uint64
+	for i, value := range values {
+		tok, err := dlogpp.Mint(configuration.LegacyDLog, owner.ID, UpgradeTokenType, value)
+		if err != nil {
+			return nil, err
+		}
+		id := token2.ID{TxId: DLogUpgradeTxID, Index: uint64(i)} // #nosec G115
+		ids[i] = &id
+		f.Tokens = append(f.Tokens, token2.LedgerToken{ID: id, Format: format, Token: tok.Raw, TokenMetadata: tok.Metadata})
+		f.Ledger.store(&id, tok.Raw)
+		loaded[id.String()] = common.LoadedToken[[]byte, []byte]{TokenFormat: format, Token: tok.Raw, Metadata: tok.Metadata}
+		audited[id.String()] = &token2.Token{Owner: owner.ID, Type: UpgradeTokenType, Quantity: token2.NewQuantityFromUInt64(value).Hex()}
+		total += value
+	}
+
+	ts, err := newTransferService(configuration, deserializer, &testTokenLoader{tokens: loaded}, auditInfo)
+	if err != nil {
+		return nil, err
+	}
+	f.TransferService = ts
+	f.IDs = ids
+	action, md, err := ts.Transfer(context.Background(), "tx", &testOwnerWallet{id: "owner", signer: owner}, ids, []*token2.Token{{
+		Owner:    recipient.ID,
+		Type:     UpgradeTokenType,
+		Quantity: token2.NewQuantityFromUInt64(total).Hex(),
+	}}, &driver.TransferOptions{})
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to build ZKAT-DLOG in-place upgrade transfer")
+	}
+	ta, ok := action.(*snarktoken.TransferAction)
+	if !ok {
+		return nil, errors.Errorf("expected *snarktoken.TransferAction, got [%T]", action)
+	}
+	f.Action = ta
+	f.Metadata = md
+	f.AuditorService = newAuditorService(configuration, deserializer, audited)
 
 	return f, nil
 }

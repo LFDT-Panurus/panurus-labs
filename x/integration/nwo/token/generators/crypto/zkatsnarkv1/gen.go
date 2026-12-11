@@ -71,6 +71,22 @@ func IsLazerOwners(tms *topology.TMS) bool {
 	return false
 }
 
+// WithLegacyDLog notifies the public parameters generator to embed the
+// network's ZKAT-DLOG public parameters and generate migration keys.
+func WithLegacyDLog(tms *topology.TMS) {
+	tms.BackendParams["legacy.dlog"] = true
+}
+
+// IsLegacyDLog returns true if this TMS embeds legacy ZKAT-DLOG public parameters.
+func IsLegacyDLog(tms *topology.TMS) bool {
+	boxed, ok := tms.BackendParams["legacy.dlog"]
+	if ok {
+		return boxed.(bool)
+	}
+
+	return false
+}
+
 // LazerCADir returns the directory of the lazer issuer keys of the TMS, given its idemix CA directory
 // (the one Setup returns).
 func LazerCADir(idemixRoot string) string {
