@@ -9,8 +9,10 @@ package setup
 import (
 	"testing"
 
+	mathlib "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus/token/core"
 	encoding "github.com/LFDT-Panurus/panurus/token/core/common/encoding/pp"
+	dlogsetup "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/setup"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/driver/protos-go/v1/pp"
 	"github.com/stretchr/testify/assert"
@@ -211,7 +213,16 @@ func FuzzPublicParams(f *testing.F) {
 	pp.AddIssuer(driver.Identity("issuer"))
 	raw, err := pp.Serialize()
 	require.NoError(f, err)
+	dlogPP, err := dlogsetup.Setup(32, []byte("dummy-idemix-pk"), mathlib.BN254)
+	require.NoError(f, err)
+	dlogRaw, err := dlogPP.Serialize()
+	require.NoError(f, err)
+	ppWithLegacy := *pp
+	ppWithLegacy.LegacyDLogPublicParams = dlogRaw
+	rawWithLegacy, err := ppWithLegacy.Serialize()
+	require.NoError(f, err)
 	f.Add(raw)
+	f.Add(rawWithLegacy)
 	f.Add([]byte{})
 	f.Add(raw[:len(raw)/2])
 	f.Add(raw[:len(raw)-1])
@@ -232,7 +243,16 @@ func FuzzPublicParamsFromBytes(f *testing.F) {
 	require.NoError(f, err)
 	raw, err := pp.Bytes()
 	require.NoError(f, err)
+	dlogPP, err := dlogsetup.Setup(32, []byte("dummy-idemix-pk"), mathlib.BN254)
+	require.NoError(f, err)
+	dlogRaw, err := dlogPP.Serialize()
+	require.NoError(f, err)
+	ppWithLegacy := *pp
+	ppWithLegacy.LegacyDLogPublicParams = dlogRaw
+	rawWithLegacy, err := ppWithLegacy.Bytes()
+	require.NoError(f, err)
 	f.Add(raw)
+	f.Add(rawWithLegacy)
 	f.Add(append(append([]byte(nil), raw...), '}'))
 	f.Add([]byte("{}"))
 	f.Add([]byte{})

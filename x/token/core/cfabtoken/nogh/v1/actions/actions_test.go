@@ -308,10 +308,111 @@ func TestDeserializeLimits(t *testing.T) {
 	require.NoError(t, tr.Deserialize(trRaw))
 }
 
+func TestLegacyInputsRoundTrip(t *testing.T) {
+	t.Run("transfer with mixed native and legacy inputs", func(t *testing.T) {
+		tr := &actions.TransferAction{
+			Inputs: []*actions.TransferActionInput{
+				{ID: &tok.ID{TxId: "tx1", Index: 0}, Input: newOutput(t, "USD", 5, "alice")},
+				{ID: &tok.ID{TxId: "tx2", Index: 1}, LedgerToken: []byte("fabtoken-raw-bytes")},
+				{ID: &tok.ID{TxId: "tx3", Index: 2}, LedgerToken: []byte("comm-raw-bytes"), LedgerMetadata: []byte("comm-meta-bytes")},
+			},
+			Outputs: []*actions.Output{newOutput(t, "USD", 15, "bob")},
+		}
+		require.NoError(t, tr.Validate())
+		raw, err := tr.Serialize()
+		require.NoError(t, err)
+
+		got := &actions.TransferAction{}
+		require.NoError(t, got.Deserialize(raw))
+		require.NoError(t, got.Validate())
+
+		assert.False(t, got.Inputs[0].IsLegacy())
+		assert.True(t, got.Inputs[1].IsLegacy())
+		assert.Nil(t, got.Inputs[1].LedgerMetadata)
+		assert.True(t, got.Inputs[2].IsLegacy())
+		assert.Equal(t, []byte("comm-meta-bytes"), got.Inputs[2].LedgerMetadata)
+
+		serIns, err := got.GetSerializedInputs()
+		require.NoError(t, err)
+		assert.Len(t, serIns, 3)
+		assert.Equal(t, []byte("fabtoken-raw-bytes"), serIns[1])
+		assert.Equal(t, []byte("comm-raw-bytes"), serIns[2])
+
+		raw2, err := got.Serialize()
+		require.NoError(t, err)
+		assert.Equal(t, raw, raw2)
+	})
+
+	t.Run("transfer rejects conflicting or incomplete legacy input", func(t *testing.T) {
+		both := &actions.TransferAction{
+			Inputs: []*actions.TransferActionInput{
+				{ID: &tok.ID{TxId: "tx1", Index: 0}, Input: newOutput(t, "USD", 5, "alice"), LedgerToken: []byte("x")},
+			},
+			Outputs: []*actions.Output{newOutput(t, "USD", 5, "bob")},
+		}
+		require.Error(t, both.Validate())
+		_, err := both.Serialize()
+		require.Error(t, err)
+
+		metaOnly := &actions.TransferAction{
+			Inputs: []*actions.TransferActionInput{
+				{ID: &tok.ID{TxId: "tx1", Index: 0}, LedgerMetadata: []byte("m")},
+			},
+			Outputs: []*actions.Output{newOutput(t, "USD", 5, "bob")},
+		}
+		require.Error(t, metaOnly.Validate())
+	})
+
+	t.Run("issue with legacy upgrade inputs", func(t *testing.T) {
+		ia := &actions.IssueAction{
+			Issuer: []byte("issuer"),
+			Inputs: []*actions.IssueActionInput{
+				{ID: &tok.ID{TxId: "tx1", Index: 0}, LedgerToken: []byte("fabtoken-raw")},
+				{ID: &tok.ID{TxId: "tx2", Index: 3}, LedgerToken: []byte("comm-raw"), LedgerMetadata: []byte("comm-meta")},
+			},
+			Outputs: []*actions.Output{newOutput(t, "USD", 10, "alice")},
+		}
+		require.NoError(t, ia.Validate())
+		raw, err := ia.Serialize()
+		require.NoError(t, err)
+
+		got := &actions.IssueAction{}
+		require.NoError(t, got.Deserialize(raw))
+		require.NoError(t, got.Validate())
+		assert.Equal(t, 2, got.NumInputs())
+		assert.Equal(t, []*tok.ID{{TxId: "tx1", Index: 0}, {TxId: "tx2", Index: 3}}, got.GetInputs())
+		serIns, err := got.GetSerializedInputs()
+		require.NoError(t, err)
+		assert.Equal(t, [][]byte{[]byte("fabtoken-raw"), []byte("comm-raw")}, serIns)
+		assert.Nil(t, got.Inputs[0].LedgerMetadata)
+		assert.Equal(t, []byte("comm-meta"), got.Inputs[1].LedgerMetadata)
+
+		raw2, err := got.Serialize()
+		require.NoError(t, err)
+		assert.Equal(t, raw, raw2)
+
+		// duplicate input rejected
+		ia.Inputs[1].ID = &tok.ID{TxId: "tx1", Index: 0}
+		require.Error(t, ia.Validate())
+
+		// MaxInputs limit enforced
+		limited := &actions.IssueAction{}
+		limited.SetLimits(lim(func(l *utils.ResourceLimits) { l.MaxInputs = 1 }))
+		require.ErrorIs(t, limited.Deserialize(raw), actions.ErrTooManyInputs)
+	})
+}
+
 func FuzzIssueActionDeserialize(f *testing.F) {
 	raw, err := validIssue(f).Serialize()
 	require.NoError(f, err)
+	withInputs := validIssue(f)
+	withInputs.Inputs = []*actions.IssueActionInput{
+		{ID: &tok.ID{TxId: "tx1", Index: 0}, LedgerToken: []byte("legacy-tok"), LedgerMetadata: []byte("legacy-meta")},
+	}
+	rawWithInputs, err := withInputs.Serialize()
+	require.NoError(f, err)
 	f.Add(raw)
+	f.Add(rawWithInputs)
 	f.Add([]byte{})
 	f.Add(raw[:len(raw)/2])
 	f.Add(append(append([]byte(nil), raw...), 1))
@@ -336,7 +437,16 @@ func FuzzIssueActionDeserialize(f *testing.F) {
 func FuzzTransferActionDeserialize(f *testing.F) {
 	raw, err := validTransfer(f).Serialize()
 	require.NoError(f, err)
+	withLegacy := validTransfer(f)
+	withLegacy.Inputs = append(withLegacy.Inputs, &actions.TransferActionInput{
+		ID:             &tok.ID{TxId: "tx2", Index: 0},
+		LedgerToken:    []byte("legacy-tok"),
+		LedgerMetadata: []byte("legacy-meta"),
+	})
+	rawWithLegacy, err := withLegacy.Serialize()
+	require.NoError(f, err)
 	f.Add(raw)
+	f.Add(rawWithLegacy)
 	f.Add([]byte{})
 	f.Add(raw[:len(raw)/2])
 	f.Add(append(append([]byte(nil), raw...), 1))

@@ -16,10 +16,23 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
 
+// IssueActionInput is a legacy ledger token (fabtoken or comm) redeemed by an upgrade issuance
+// (burn-and-re-issue). LedgerToken holds the serialized ledger bytes verbatim.
+type IssueActionInput struct {
+	// ID identifies the redeemed token.
+	ID *tok.ID
+	// LedgerToken holds the exact ledger bytes of the redeemed fabtoken or comm token, verbatim.
+	LedgerToken []byte
+	// LedgerMetadata holds the serialized opening of a redeemed comm token (empty for fabtoken).
+	LedgerMetadata []byte
+}
+
 // IssueAction encodes a cfabtoken issue.
 type IssueAction struct {
 	// Issuer is the issuer identity.
 	Issuer driver.Identity
+	// Inputs are the legacy tokens redeemed by an upgrade issuance (empty for a plain issue).
+	Inputs []*IssueActionInput
 	// Outputs are the new tokens.
 	Outputs []*Output
 	// Metadata of the action.
@@ -31,14 +44,39 @@ type IssueAction struct {
 // SetLimits configures the resource limits enforced by Validate and Deserialize.
 func (i *IssueAction) SetLimits(limits utils.ResourceLimits) { i.cfg.setLimits(limits) }
 
-// NumInputs returns 0.
-func (i *IssueAction) NumInputs() int { return 0 }
+// NumInputs returns the number of redeemed legacy inputs.
+func (i *IssueAction) NumInputs() int { return len(i.Inputs) }
 
-// GetInputs returns nil.
-func (i *IssueAction) GetInputs() []*tok.ID { return nil }
+// GetInputs returns the IDs of the redeemed legacy inputs, or nil for a plain issue.
+func (i *IssueAction) GetInputs() []*tok.ID {
+	if len(i.Inputs) == 0 {
+		return nil
+	}
+	res := make([]*tok.ID, len(i.Inputs))
+	for k, in := range i.Inputs {
+		if in != nil {
+			res[k] = in.ID
+		}
+	}
 
-// GetSerializedInputs returns nil.
-func (i *IssueAction) GetSerializedInputs() ([][]byte, error) { return nil, nil }
+	return res
+}
+
+// GetSerializedInputs returns the verbatim ledger bytes of the redeemed legacy inputs, or nil for a plain issue.
+func (i *IssueAction) GetSerializedInputs() ([][]byte, error) {
+	if len(i.Inputs) == 0 {
+		return nil, nil
+	}
+	res := make([][]byte, len(i.Inputs))
+	for k, in := range i.Inputs {
+		if in == nil || len(in.LedgerToken) == 0 {
+			return nil, errors.Errorf("nil or empty issue input at index [%d]", k)
+		}
+		res[k] = in.LedgerToken
+	}
+
+	return res, nil
+}
 
 // GetSerialNumbers returns nil.
 func (i *IssueAction) GetSerialNumbers() []string { return nil }
@@ -94,6 +132,32 @@ func (i *IssueAction) Validate() error {
 		return errors.New("issuer is not set")
 	}
 	limits := i.cfg.effectiveLimits()
+	if len(i.Inputs) > limits.MaxInputs {
+		return errors.Wrapf(ErrTooManyInputs, "limit [%d]", limits.MaxInputs)
+	}
+	seen := make(map[tok.ID]struct{}, len(i.Inputs))
+	for k, in := range i.Inputs {
+		if in == nil {
+			return errors.Errorf("invalid issue input at index [%d], empty input", k)
+		}
+		if in.ID == nil || len(in.ID.TxId) == 0 {
+			return errors.Errorf("invalid issue input ID at index [%d]", k)
+		}
+		if len(in.LedgerToken) == 0 {
+			return errors.Errorf("invalid issue input at index [%d], empty legacy token", k)
+		}
+		if len(in.LedgerToken) > MaxFieldLength {
+			return errors.Errorf("invalid issue input at index [%d], legacy token too long", k)
+		}
+		if len(in.LedgerMetadata) > MaxFieldLength {
+			return errors.Errorf("invalid issue input at index [%d], legacy metadata too long", k)
+		}
+		id := *in.ID
+		if _, dup := seen[id]; dup {
+			return errors.Errorf("duplicate issue input [%s:%d] at index [%d]", id.TxId, id.Index, k)
+		}
+		seen[id] = struct{}{}
+	}
 	if err := validateOutputs(i.Outputs, limits.MaxOutputs, false); err != nil {
 		return err
 	}
@@ -104,6 +168,16 @@ func (i *IssueAction) Validate() error {
 // Serialize encodes the action.
 func (i *IssueAction) Serialize() ([]byte, error) {
 	out := appendBytes([]byte{ProtocolV1}, i.Issuer)
+	out = binary.BigEndian.AppendUint32(out, uint32(len(i.Inputs))) // #nosec G115 -- bounded by limits
+	for k, in := range i.Inputs {
+		if in == nil || in.ID == nil || len(in.LedgerToken) == 0 {
+			return nil, errors.Errorf("invalid issue input at index [%d]", k)
+		}
+		out = appendBytes(out, []byte(in.ID.TxId))
+		out = binary.BigEndian.AppendUint64(out, in.ID.Index)
+		out = appendBytes(out, in.LedgerToken)
+		out = appendBytes(out, in.LedgerMetadata)
+	}
 	out, err := appendOutputs(out, i.Outputs)
 	if err != nil {
 		return nil, err
@@ -123,6 +197,44 @@ func (i *IssueAction) Deserialize(raw []byte) error {
 	if err != nil {
 		return errors.Wrap(err, "failed reading issuer")
 	}
+	nInputs, err := r.count(limits.MaxInputs, ErrTooManyInputs)
+	if err != nil {
+		return err
+	}
+	var inputs []*IssueActionInput
+	if nInputs > 0 {
+		inputs = make([]*IssueActionInput, 0, nInputs)
+		for k := range nInputs {
+			txID, err := r.bytes()
+			if err != nil {
+				return errors.Wrapf(err, "failed reading issue input [%d] tx id", k)
+			}
+			idx, err := r.u64()
+			if err != nil {
+				return errors.Wrapf(err, "failed reading issue input [%d] index", k)
+			}
+			ledgerTok, err := r.bytes()
+			if err != nil {
+				return errors.Wrapf(err, "failed reading issue input [%d] token", k)
+			}
+			if len(ledgerTok) == 0 {
+				return errors.Errorf("empty legacy token at issue input [%d]", k)
+			}
+			ledgerMeta, err := r.bytes()
+			if err != nil {
+				return errors.Wrapf(err, "failed reading issue input [%d] metadata", k)
+			}
+			var md []byte
+			if len(ledgerMeta) > 0 {
+				md = ledgerMeta
+			}
+			inputs = append(inputs, &IssueActionInput{
+				ID:             &tok.ID{TxId: string(txID), Index: idx},
+				LedgerToken:    ledgerTok,
+				LedgerMetadata: md,
+			})
+		}
+	}
 	outputs, err := r.outputs(limits.MaxOutputs)
 	if err != nil {
 		return err
@@ -135,6 +247,7 @@ func (i *IssueAction) Deserialize(raw []byte) error {
 		return err
 	}
 	i.Issuer = issuer
+	i.Inputs = inputs
 	i.Outputs = outputs
 	i.Metadata = md
 

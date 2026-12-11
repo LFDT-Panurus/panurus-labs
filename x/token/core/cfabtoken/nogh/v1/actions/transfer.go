@@ -16,12 +16,30 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
 
-// TransferActionInput is a spent token: its ID and its ledger form with the opening.
+const (
+	inputKindNative byte = 0
+	inputKindLegacy byte = 1
+)
+
+// TransferActionInput is a spent token: its ID and either its native hashcomm ledger form
+// with opening (Input) or its verbatim legacy ledger bytes (LedgerToken) and optional opening
+// metadata (LedgerMetadata, set for comm tokens and empty for fabtoken).
 type TransferActionInput struct {
 	// ID identifies the token.
 	ID *tok.ID
-	// Input is the spent output: ledger owner and commitment, plus the opening.
+	// Input is the spent native hashcomm output: ledger owner and commitment, plus the opening.
+	// Mutually exclusive with LedgerToken.
 	Input *Output
+	// LedgerToken holds the exact ledger bytes of a legacy input (fabtoken or comm), verbatim.
+	// Mutually exclusive with Input.
+	LedgerToken []byte
+	// LedgerMetadata holds the serialized opening of a legacy comm input (empty for fabtoken).
+	LedgerMetadata []byte
+}
+
+// IsLegacy reports whether this input is a legacy (fabtoken or comm) token.
+func (a *TransferActionInput) IsLegacy() bool {
+	return a != nil && len(a.LedgerToken) > 0
 }
 
 // Opening returns the opening of the spent token, or nil.
@@ -127,6 +145,11 @@ func (t *TransferAction) GetSerializedInputs() ([][]byte, error) {
 
 			continue
 		}
+		if in.IsLegacy() {
+			res = append(res, in.LedgerToken)
+
+			continue
+		}
 		if in.Input == nil {
 			return nil, errors.Errorf("nil input token at index [%d]", k)
 		}
@@ -194,7 +217,9 @@ func (t *TransferAction) Validate() error {
 			return errors.Errorf("duplicate input [%s:%d] at index [%d]", id.TxId, id.Index, i)
 		}
 		seen[id] = struct{}{}
-		ops = append(ops, in.Input.Op)
+		if in.Input != nil {
+			ops = append(ops, in.Input.Op)
+		}
 	}
 	if err := validateOutputs(t.Outputs, limits.MaxOutputs, false); err != nil {
 		return err
@@ -219,6 +244,22 @@ func validateTransferInput(i int, in *TransferActionInput) error {
 	if len(in.ID.TxId) == 0 {
 		return errors.Errorf("invalid input's ID at index [%d], tx id is empty", i)
 	}
+	if in.Input != nil && len(in.LedgerToken) > 0 {
+		return errors.Errorf("invalid input at index [%d], cannot set both native and legacy token", i)
+	}
+	if len(in.LedgerToken) > 0 {
+		if len(in.LedgerToken) > MaxFieldLength {
+			return errors.Errorf("invalid input at index [%d], legacy token too long", i)
+		}
+		if len(in.LedgerMetadata) > MaxFieldLength {
+			return errors.Errorf("invalid input at index [%d], legacy metadata too long", i)
+		}
+
+		return nil
+	}
+	if len(in.LedgerMetadata) > 0 {
+		return errors.Errorf("invalid input at index [%d], legacy metadata without legacy token", i)
+	}
 	if in.Input == nil {
 		return errors.Errorf("invalid input's token at index [%d], empty token", i)
 	}
@@ -234,15 +275,29 @@ func (t *TransferAction) Serialize() ([]byte, error) {
 	out := []byte{ProtocolV1}
 	out = binary.BigEndian.AppendUint32(out, uint32(len(t.Inputs))) // #nosec G115 -- bounded by limits
 	for k, in := range t.Inputs {
-		if in == nil || in.ID == nil || in.Input == nil {
+		if in == nil || in.ID == nil {
+			return nil, errors.Errorf("invalid input at index [%d]", k)
+		}
+		if in.Input != nil && len(in.LedgerToken) > 0 {
+			return nil, errors.Errorf("invalid input at index [%d]: both native and legacy set", k)
+		}
+		out = appendBytes(out, []byte(in.ID.TxId))
+		out = binary.BigEndian.AppendUint64(out, in.ID.Index)
+		if len(in.LedgerToken) > 0 {
+			out = append(out, inputKindLegacy)
+			out = appendBytes(out, in.LedgerToken)
+			out = appendBytes(out, in.LedgerMetadata)
+
+			continue
+		}
+		if in.Input == nil {
 			return nil, errors.Errorf("invalid input at index [%d]", k)
 		}
 		raw, err := in.Input.serialize()
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed to serialize input [%d]", k)
 		}
-		out = appendBytes(out, []byte(in.ID.TxId))
-		out = binary.BigEndian.AppendUint64(out, in.ID.Index)
+		out = append(out, inputKindNative)
 		out = append(out, raw...)
 	}
 	out, err := appendOutputs(out, t.Outputs)
@@ -275,11 +330,38 @@ func (t *TransferAction) Deserialize(raw []byte) error {
 		if err != nil {
 			return errors.Wrapf(err, "failed reading input [%d] index", k)
 		}
-		o, err := r.output()
+		kind, err := r.u8()
 		if err != nil {
-			return errors.Wrapf(err, "failed reading input [%d]", k)
+			return errors.Wrapf(err, "failed reading input [%d] kind", k)
 		}
-		inputs = append(inputs, &TransferActionInput{ID: &tok.ID{TxId: string(txID), Index: idx}, Input: o})
+		id := &tok.ID{TxId: string(txID), Index: idx}
+		switch kind {
+		case inputKindNative:
+			o, err := r.output()
+			if err != nil {
+				return errors.Wrapf(err, "failed reading input [%d]", k)
+			}
+			inputs = append(inputs, &TransferActionInput{ID: id, Input: o})
+		case inputKindLegacy:
+			ledgerTok, err := r.bytes()
+			if err != nil {
+				return errors.Wrapf(err, "failed reading legacy input [%d] token", k)
+			}
+			if len(ledgerTok) == 0 {
+				return errors.Errorf("empty legacy token at input [%d]", k)
+			}
+			ledgerMeta, err := r.bytes()
+			if err != nil {
+				return errors.Wrapf(err, "failed reading legacy input [%d] metadata", k)
+			}
+			var md []byte
+			if len(ledgerMeta) > 0 {
+				md = ledgerMeta
+			}
+			inputs = append(inputs, &TransferActionInput{ID: id, LedgerToken: ledgerTok, LedgerMetadata: md})
+		default:
+			return errors.Errorf("unknown input kind [%d] at index [%d]", kind, k)
+		}
 	}
 	outputs, err := r.outputs(limits.MaxOutputs)
 	if err != nil {

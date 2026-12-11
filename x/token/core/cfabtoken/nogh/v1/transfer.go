@@ -14,6 +14,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/actions"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/setup"
 	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/validator"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	"github.com/LFDT-Panurus/panurus/token/core/common/meta"
 	"github.com/LFDT-Panurus/panurus/token/driver"
@@ -76,17 +77,17 @@ func (s *TransferService) Transfer(
 	}
 	pp := s.PublicParametersManager.PublicParams()
 
-	inputs, err := s.loadInputs(ctx, pp, ids)
+	actionInputs, resolved, err := s.loadInputs(ctx, pp, ids)
 	if err != nil {
 		return nil, nil, err
 	}
-	typ := inputs[0].Op.Type
+	typ := resolved[0].Type
 	var inputSum uint64
-	for _, in := range inputs {
-		if in.Op.Type != typ {
-			return nil, nil, errors.Errorf("input type [%s] does not match type [%s]", in.Op.Type, typ)
+	for _, in := range resolved {
+		if in.Type != typ {
+			return nil, nil, errors.Errorf("input type [%s] does not match type [%s]", in.Type, typ)
 		}
-		if inputSum, err = addUint64(inputSum, in.Op.Value); err != nil {
+		if inputSum, err = addUint64(inputSum, in.Value); err != nil {
 			return nil, nil, errors.Wrap(err, "input sum")
 		}
 	}
@@ -99,13 +100,9 @@ func (s *TransferService) Transfer(
 		return nil, nil, errors.Errorf("input sum [%d] does not match output sum [%d]", inputSum, outputSum)
 	}
 
-	inputsMetadata, err := s.transferInputsMetadata(ctx, inputs, ids)
+	inputsMetadata, err := s.transferInputsMetadata(ctx, resolved, ids)
 	if err != nil {
 		return nil, nil, err
-	}
-	actionInputs := make([]*actions.TransferActionInput, len(ids))
-	for i, id := range ids {
-		actionInputs[i] = &actions.TransferActionInput{ID: id, Input: inputs[i]}
 	}
 	transfer := &actions.TransferAction{Inputs: actionInputs, Outputs: outs}
 	if opts != nil {
@@ -130,37 +127,50 @@ func (s *TransferService) Transfer(
 	return transfer, transferMetadata, nil
 }
 
-// loadInputs loads the tokens with the given IDs and checks that each commitment opens to its metadata.
-func (s *TransferService) loadInputs(ctx context.Context, pp *setup.PublicParams, ids []*token.ID) ([]*actions.Output, error) {
+// loadInputs loads the tokens with the given IDs and checks each native or legacy input.
+func (s *TransferService) loadInputs(ctx context.Context, pp *setup.PublicParams, ids []*token.ID) ([]*actions.TransferActionInput, []*validator.ResolvedInput, error) {
 	for i, id := range ids {
 		if id == nil {
-			return nil, errors.Errorf("nil token id at index [%d]", i)
+			return nil, nil, errors.Errorf("nil token id at index [%d]", i)
 		}
 	}
 	loaded, err := s.TokenLoader.LoadTokens(ctx, ids)
 	if err != nil {
-		return nil, errors.Wrapf(err, "failed to load tokens")
+		return nil, nil, errors.Wrapf(err, "failed to load tokens")
 	}
 	if len(loaded) != len(ids) {
-		return nil, errors.Errorf("loaded [%d] tokens, expected [%d]", len(loaded), len(ids))
+		return nil, nil, errors.Errorf("loaded [%d] tokens, expected [%d]", len(loaded), len(ids))
 	}
-	inputs := make([]*actions.Output, len(loaded))
+	resolver := validator.NewInputResolver(pp)
+	actionInputs := make([]*actions.TransferActionInput, len(loaded))
+	resolved := make([]*validator.ResolvedInput, len(loaded))
 	for i, l := range loaded {
-		tok := &ctoken.Token{}
-		if err := tok.Deserialize(l.Token); err != nil {
-			return nil, errors.Wrapf(err, "failed deserializing input [%d]", i)
+		var in *actions.TransferActionInput
+		switch {
+		case ctoken.IsFabtokenOutput(l.Token):
+			in = &actions.TransferActionInput{ID: ids[i], LedgerToken: l.Token}
+		case ctoken.IsDLogOutput(l.Token):
+			in = &actions.TransferActionInput{ID: ids[i], LedgerToken: l.Token, LedgerMetadata: l.Metadata}
+		default:
+			tok := &ctoken.Token{}
+			if err := tok.Deserialize(l.Token); err != nil {
+				return nil, nil, errors.Wrapf(err, "failed deserializing input [%d]", i)
+			}
+			op := &ctoken.Opening{}
+			if err := op.Deserialize(l.Metadata); err != nil {
+				return nil, nil, errors.Wrapf(err, "failed deserializing opening of input [%d]", i)
+			}
+			in = &actions.TransferActionInput{ID: ids[i], Input: &actions.Output{Owner: tok.Owner, Data: tok.Data, Op: op}}
 		}
-		op := &ctoken.Opening{}
-		if err := op.Deserialize(l.Metadata); err != nil {
-			return nil, errors.Wrapf(err, "failed deserializing opening of input [%d]", i)
+		res, err := resolver.ResolveTransferInput(in)
+		if err != nil {
+			return nil, nil, errors.WithMessagef(err, "invalid input [%d]", i)
 		}
-		if err := checkCommitment(pp, tok.Data, op); err != nil {
-			return nil, errors.WithMessagef(err, "invalid input [%d]", i)
-		}
-		inputs[i] = &actions.Output{Owner: tok.Owner, Data: tok.Data, Op: op}
+		actionInputs[i] = in
+		resolved[i] = res
 	}
 
-	return inputs, nil
+	return actionInputs, resolved, nil
 }
 
 // buildOutputs builds the action outputs and their metadata for the requested outputs of type typ.
@@ -214,12 +224,12 @@ func (s *TransferService) buildOutputs(ctx context.Context, pp *setup.PublicPara
 }
 
 // transferInputsMetadata returns, for each input, its token ID and its owner as the auditable sender.
-func (s *TransferService) transferInputsMetadata(ctx context.Context, inputs []*actions.Output, ids []*token.ID) ([]*driver.TransferInputMetadata, error) {
+func (s *TransferService) transferInputsMetadata(ctx context.Context, inputs []*validator.ResolvedInput, ids []*token.ID) ([]*driver.TransferInputMetadata, error) {
 	res := make([]*driver.TransferInputMetadata, 0, len(inputs))
 	for i, in := range inputs {
 		auditInfo, err := s.Deserializer.GetAuditInfo(ctx, in.Owner, s.WalletService)
 		if err != nil {
-			return nil, errors.Wrapf(err, "failed getting audit info for sender identity [%s]", driver.Identity(in.Owner).String())
+			return nil, errors.Wrapf(err, "failed getting audit info for sender identity [%s]", in.Owner.String())
 		}
 		res = append(res, &driver.TransferInputMetadata{
 			TokenID: ids[i],
@@ -312,20 +322,23 @@ func (s *TransferService) VerifyTransfer(ctx context.Context, tr driver.Transfer
 	return nil
 }
 
-// checkBalance checks the commitments of the inputs and outputs of the action, the owners of the
+// checkBalance checks the commitments/openings of the inputs and outputs of the action, the owners of the
 // outputs, that all share one type, and that the sums are equal.
 func checkBalance(pp *setup.PublicParams, action *actions.TransferAction) error {
-	typ := action.Inputs[0].Input.Op.Type
+	resolver := validator.NewInputResolver(pp)
+	var typ token.Type
 	var inputSum, outputSum uint64
-	var err error
 	for i, in := range action.Inputs {
-		if err := checkCommitment(pp, in.Input.Data, in.Input.Op); err != nil {
+		res, err := resolver.ResolveTransferInput(in)
+		if err != nil {
 			return errors.WithMessagef(err, "invalid input [%d]", i)
 		}
-		if in.Input.Op.Type != typ {
-			return errors.Errorf("input type [%s] does not match type [%s]", in.Input.Op.Type, typ)
+		if i == 0 {
+			typ = res.Type
+		} else if res.Type != typ {
+			return errors.Errorf("input type [%s] does not match type [%s]", res.Type, typ)
 		}
-		if inputSum, err = addUint64(inputSum, in.Input.Op.Value); err != nil {
+		if inputSum, err = addUint64(inputSum, res.Value); err != nil {
 			return errors.Wrap(err, "input sum")
 		}
 	}
@@ -344,6 +357,7 @@ func checkBalance(pp *setup.PublicParams, action *actions.TransferAction) error 
 				return errors.WithMessagef(err, "invalid owner of output [%d]", i)
 			}
 		}
+		var err error
 		if outputSum, err = addUint64(outputSum, out.Op.Value); err != nil {
 			return errors.Wrap(err, "output sum")
 		}

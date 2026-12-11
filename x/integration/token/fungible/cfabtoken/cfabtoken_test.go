@@ -7,23 +7,39 @@ SPDX-License-Identifier: Apache-2.0
 package cfabtoken
 
 import (
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
 	token "github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/generators/crypto/cfabtokenv1"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/common/sdk/chaguarcfabtoken"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible/topology"
+	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible/views"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/setup"
 	integration2 "github.com/LFDT-Panurus/panurus/integration"
+	nwotoken "github.com/LFDT-Panurus/panurus/integration/nwo/token"
+	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/crypto/fabtokenv1"
+	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/crypto/zkatdlognoghv1"
+	ntopology "github.com/LFDT-Panurus/panurus/integration/nwo/token/topology"
 	token2 "github.com/LFDT-Panurus/panurus/integration/token"
 	"github.com/LFDT-Panurus/panurus/integration/token/common"
 	"github.com/hyperledger-labs/fabric-smart-client/integration"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fabricx"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fsc"
 	"github.com/hyperledger-labs/fabric-smart-client/node"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 	. "github.com/onsi/ginkgo/v2"
+	"github.com/onsi/gomega"
 )
 
 // endorserNode is the single FSC endorser the Chaguar topology deploys.
 const endorserNode = "endorser-1"
+
+// upgradeTMSAlias names the extra 32-bit cfabtoken TMS used by the legacy-token upgrade scenarios.
+const upgradeTMSAlias ntopology.TMSAlias = "cfabtoken-32bits"
 
 const (
 	AuditorAsIssuer = 1 << iota
@@ -38,9 +54,9 @@ const (
 //   - T8 (Fabric CA owners): owners come from the owner CA of the TMS, not from a Fabric CA.
 //   - T2.1 (public parameters update by appending an auditor): the public parameters hold one auditor,
 //     so the previous auditor stops being recognized.
-//   - T12, T14 (multisig, policy identities): the driver accepts committed-EID owners and HTLC scripts
-//     wrapping them only.
-//   - T15 (lazer owners), T17, T18 (token upgrade): no lazer owners, no upgrade path from another driver.
+//   - T12, T14 (multisig, policy identities): new cfabtoken outputs accept committed-EID owners and
+//     HTLC scripts wrapping them only.
+//   - T15 (lazer owners): no lazer owners.
 //   - Aries and HSM variants: they apply to idemix and to HSM-backed x509 keys, which are not covered here.
 var _ = Describe("EndToEnd", func() {
 	for _, t := range integration2.LibP2PNoReplicationOnly {
@@ -113,6 +129,48 @@ var _ = Describe("EndToEnd", func() {
 			AfterEach(ts.TearDown)
 			It("Test redeem", Label("T13"), func() { fungible.TestRedeem(ts.II, selector, "default") })
 		})
+
+		// fabtoken 64 bits -> cfabtoken 32 bits: the fabtoken tokens are not spendable in place and
+		// must be upgraded through the issuer (burn and re-issue).
+		Describe("Fabtoken Upgrade with Auditor ne Issuer", t.Label, func() {
+			ts, selector := newUpgradeTestSuite(t.CommType, fabtokenv1.DriverIdentifier, 64, t.ReplicationFactor, "alice", "bob", "charlie")
+			BeforeEach(ts.Setup)
+			AfterEach(ts.TearDown)
+			It("succeeded", Label("T17"), func() {
+				fungible.TestTokensUpgradeWithAlias(ts.II, "auditor", nil, selector, upgradeTMSAlias)
+			})
+		})
+
+		// fabtoken 32 bits -> cfabtoken 32 bits: the fabtoken tokens are spendable in place.
+		Describe("Fabtoken Local Upgrade with Auditor ne Issuer", t.Label, func() {
+			ts, selector := newUpgradeTestSuite(t.CommType, fabtokenv1.DriverIdentifier, 32, t.ReplicationFactor, "alice", "bob", "charlie")
+			BeforeEach(ts.Setup)
+			AfterEach(ts.TearDown)
+			It("succeeded", Label("T18"), func() {
+				fungible.TestLocalTokensUpgradeWithAlias(ts.II, "auditor", nil, selector, upgradeTMSAlias)
+			})
+		})
+
+		// zkatdlog (comm) 64 bits -> cfabtoken 32 bits: the comm tokens are not spendable in place
+		// and must be upgraded through the issuer (burn and re-issue).
+		Describe("DLog Upgrade with Auditor ne Issuer", t.Label, func() {
+			ts, selector := newUpgradeTestSuite(t.CommType, zkatdlognoghv1.DriverIdentifier, 64, t.ReplicationFactor, "alice", "bob", "charlie")
+			BeforeEach(ts.Setup)
+			AfterEach(ts.TearDown)
+			It("succeeded", Label("T19"), func() {
+				testDLogToCfabtokenUpgrade(ts.II, "auditor", selector, false)
+			})
+		})
+
+		// zkatdlog (comm) 32 bits -> cfabtoken 32 bits: the comm tokens are spendable in place.
+		Describe("DLog Local Upgrade with Auditor ne Issuer", t.Label, func() {
+			ts, selector := newUpgradeTestSuite(t.CommType, zkatdlognoghv1.DriverIdentifier, 32, t.ReplicationFactor, "alice", "bob", "charlie")
+			BeforeEach(ts.Setup)
+			AfterEach(ts.TearDown)
+			It("succeeded", Label("T20"), func() {
+				testDLogToCfabtokenUpgrade(ts.II, "auditor", selector, true)
+			})
+		})
 	}
 
 	for _, tokenSelector := range integration2.TokenSelectors {
@@ -178,6 +236,40 @@ func newTestSuite(commType fsc.P2PCommunicationType, mask int, factor int, token
 		TokenSelector:       tokenSelector,
 	}
 
+	return newSuite(tmsOpts), selector
+}
+
+// newUpgradeTestSuite returns a suite running on fabricx a network that starts with legacyDriver
+// (fabtoken or zkatdlog) public parameters of the passed precision, plus a transient 32-bit
+// cfabtoken TMS (alias upgradeTMSAlias) whose public parameters the upgrade tests install later.
+func newUpgradeTestSuite(commType fsc.P2PCommunicationType, legacyDriver string, legacyPrecision int, factor int, names ...string) (*testSuite, *token2.ReplicaSelector) {
+	opts, selector := token2.NewReplicationOptions(factor, names...)
+	tmsOpts := common.Opts{
+		Backend:  fabricx.PlatformName, // select fabricx platform for NWO
+		CommType: commType,
+		DefaultTMSOpts: common.TMSOpts{
+			TokenSDKDriver:      legacyDriver,
+			PublicParamsGenArgs: []string{strconv.Itoa(legacyPrecision)},
+			Aries:               true,
+		},
+		ExtraTMSs: []common.TMSOpts{
+			{
+				Alias:               upgradeTMSAlias,
+				TokenSDKDriver:      cfabtokenv1.DriverIdentifier,
+				PublicParamsGenArgs: []string{"32"},
+				Aries:               true,
+			},
+		},
+		SDKs:                []node.SDK{&chaguarcfabtoken.SDK{}},
+		ReplicationOpts:     opts,
+		FSCBasedEndorsement: true,
+		FSCLogSpec:          "info",
+	}
+
+	return newSuite(tmsOpts), selector
+}
+
+func newSuite(tmsOpts common.Opts) *testSuite {
 	ts := &testSuite{}
 	ts.TestSuite = integration.NewTestSuite(func() (*integration.Infrastructure, error) {
 		i, err := integration.New(StartPortCfabtoken(), "./testdata", topology.Topology(tmsOpts)...)
@@ -198,5 +290,91 @@ func newTestSuite(commType fsc.P2PCommunicationType, mask int, factor int, token
 		return i, nil
 	})
 
-	return ts, selector
+	return ts
+}
+
+// testDLogToCfabtokenUpgrade starts on zkatdlog (comm), issues tokens to alice, embeds the
+// zkatdlog public parameters into the 32-bit cfabtoken public parameters, switches the network
+// to cfabtoken, and verifies either in-place spending (inPlace=true, 32-bit comm -> 32-bit cfabtoken)
+// or issuer-mediated burn-and-re-issue (inPlace=false, 64-bit comm -> 32-bit cfabtoken).
+func testDLogToCfabtokenUpgrade(network *integration.Infrastructure, auditorID string, sel *token2.ReplicaSelector, inPlace bool) {
+	auditor := sel.Get(auditorID)
+	issuer := sel.Get("issuer")
+	alice := sel.Get("alice")
+	bob := sel.Get("bob")
+	charlie := sel.Get("charlie")
+	manager := sel.Get("manager")
+	endorsers := fungible.GetEndorsers(network, sel)
+	fungible.RegisterAuditor(network, auditor)
+
+	tokenPlatform, ok := network.NWOCtx.PlatformsByName["token"].(*nwotoken.Platform)
+	gomega.Expect(ok).To(gomega.BeTrue())
+
+	time.Sleep(10 * time.Second)
+	fungible.SetKVSEntry(network, issuer, "auditor", auditor.Id())
+	fungible.CheckPublicParams(network, issuer, auditor, alice, bob, charlie, manager)
+
+	gomega.Eventually(fungible.DoesWalletExist).WithArguments(network, issuer, "", views.IssuerWallet).WithTimeout(1 * time.Minute).WithPolling(15 * time.Second).Should(gomega.BeTrue())
+	gomega.Eventually(fungible.DoesWalletExist).WithArguments(network, alice, "", views.OwnerWallet).WithTimeout(1 * time.Minute).WithPolling(15 * time.Second).Should(gomega.BeTrue())
+
+	fungible.IssueSuccessfulCash(network, "", "EUR", 110, alice, auditor, true, issuer, endorsers...)
+	fungible.CheckBalanceAndHolding(network, alice, "", "EUR", 110, auditor)
+	fungible.CheckBalanceAndHolding(network, bob, "", "EUR", 0, auditor)
+	fungible.CheckOwnerStore(network, nil, issuer, alice, bob, charlie, manager)
+	fungible.CheckAuditorStore(network, auditor, "", nil)
+
+	// Embed the active zkatdlog public parameters into the cfabtoken public parameters.
+	defaultTMS := tokenPlatform.GetTopology().TMSs[0]
+	dlogPPBytes, err := os.ReadFile(tokenPlatform.PublicParametersFile(defaultTMS))
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+
+	upgradeTMS := fungible.GetTMSByAlias(network, upgradeTMSAlias)
+	cfabPPBytes, err := os.ReadFile(tokenPlatform.PublicParametersFile(upgradeTMS))
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+
+	cfabPP, err := setup.NewPublicParamsFromBytes(cfabPPBytes, setup.DriverName, setup.ProtocolV1)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	cfabPP.LegacyDLogPublicParams = dlogPPBytes
+	gomega.Expect(cfabPP.Validate()).NotTo(gomega.HaveOccurred())
+	updatedPPBytes, err := cfabPP.Serialize()
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+
+	fungible.UpdatePublicParamsAndWait(network, updatedPPBytes, upgradeTMS, issuer, auditor, alice, bob, charlie, manager)
+
+	gomega.Eventually(fungible.DoesWalletExist).WithArguments(network, issuer, "", views.IssuerWallet).WithTimeout(1 * time.Minute).WithPolling(15 * time.Second).Should(gomega.BeTrue())
+	gomega.Eventually(fungible.DoesWalletExist).WithArguments(network, alice, "", views.OwnerWallet).WithTimeout(1 * time.Minute).WithPolling(15 * time.Second).Should(gomega.BeTrue())
+	gomega.Eventually(fungible.DoesWalletExist).WithArguments(network, auditor, "", views.AuditorWallet).WithTimeout(1 * time.Minute).WithPolling(15 * time.Second).Should(gomega.BeTrue())
+
+	if !inPlace {
+		fungible.CheckOwnerStore(network, func(errMsgs []string) error {
+			if len(errMsgs) != 1 {
+				return errors.Errorf("expected one error but got %v", errMsgs)
+			}
+			if !strings.Contains(errMsgs[0], "token format not supported [") {
+				return errors.Errorf("expected error format not supported [%v]", errMsgs)
+			}
+
+			return nil
+		}, alice)
+		fungible.CheckOwnerStore(network, nil, issuer, bob, charlie, manager)
+		fungible.CheckAuditorStore(network, auditor, "", nil)
+		fungible.CheckBalanceAndHolding(network, alice, "", "EUR", 110, auditor)
+		fungible.CheckBalanceAndHolding(network, bob, "", "EUR", 0, auditor)
+
+		fungible.TransferCash(network, alice, "", "EUR", 110, bob, auditor, "insufficient funds, only [0] tokens of type [EUR] are available, but [110] were requested and no other process has any tokens locked")
+		fungible.TokensUpgrade(network, nil, alice, "", "EUR", auditor, issuer)
+		fungible.CheckBalanceAndHolding(network, alice, "", "EUR", 110, auditor)
+		fungible.CheckBalanceAndHolding(network, bob, "", "EUR", 0, auditor)
+	} else {
+		fungible.CheckOwnerStore(network, nil, issuer, alice, bob, charlie, manager)
+		fungible.CheckAuditorStore(network, auditor, "", nil)
+		fungible.CheckBalanceAndHolding(network, alice, "", "EUR", 110, auditor)
+		fungible.CheckBalanceAndHolding(network, bob, "", "EUR", 0, auditor)
+	}
+
+	fungible.TransferCash(network, alice, "", "EUR", 110, bob, auditor)
+	fungible.CheckOwnerStore(network, nil, issuer, alice, bob, charlie, manager)
+	fungible.CheckAuditorStore(network, auditor, "", nil)
+	fungible.CheckBalanceAndHolding(network, alice, "", "EUR", 0, auditor)
+	fungible.CheckBalanceAndHolding(network, bob, "", "EUR", 110, auditor)
 }

@@ -10,6 +10,7 @@ import (
 	"context"
 
 	v1 "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1"
+	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
@@ -43,8 +44,11 @@ func (l *VaultTokenLoader) LoadTokens(ctx context.Context, ids []*token.ID) ([]v
 	}
 	res := make([]v1.LoadedToken, len(ids))
 	for i := range ids {
-		if len(outputs[i]) == 0 || len(metadata[i]) == 0 {
-			return nil, errors.Errorf("token [%s] has no output or opening in the vault", ids[i])
+		if len(outputs[i]) == 0 {
+			return nil, errors.Errorf("token [%s] has no output in the vault", ids[i])
+		}
+		if len(metadata[i]) == 0 && !ctoken.IsFabtokenOutput(outputs[i]) {
+			return nil, errors.Errorf("token [%s] has no opening in the vault", ids[i])
 		}
 		res[i] = v1.LoadedToken{Token: outputs[i], Metadata: metadata[i]}
 	}

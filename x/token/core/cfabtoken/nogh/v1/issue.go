@@ -17,21 +17,32 @@ import (
 	cid "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/identity"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/setup"
 	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/validator"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	"github.com/LFDT-Panurus/panurus/token/core/common/encoding/json"
 	"github.com/LFDT-Panurus/panurus/token/core/common/meta"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
 	"github.com/LFDT-Panurus/panurus/token/services/interop/htlc"
+	"github.com/LFDT-Panurus/panurus/token/services/utils"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
 
+// TokensUpgradeProcessor verifies an owner's upgrade request off-chain before the issuer burns and re-issues.
+type TokensUpgradeProcessor interface {
+	ProcessTokensUpgradeRequest(ctx context.Context, utp *driver.TokenUpgradeRequest) ([]token2.Token, error)
+}
+
 // IssueService creates and verifies issue actions.
 type IssueService struct {
-	PublicParamsManager common.PublicParametersManager[*setup.PublicParams]
-	WalletService       driver.WalletService
-	Deserializer        driver.Deserializer
+	PublicParamsManager  common.PublicParametersManager[*setup.PublicParams]
+	WalletService        driver.WalletService
+	Deserializer         driver.Deserializer
+	TokensUpgradeService TokensUpgradeProcessor
+	// MaxOutputs caps the number of outputs created when splitting an upgrade total.
+	// Zero falls back to utils.DefaultResourceLimits().MaxOutputs.
+	MaxOutputs int
 }
 
 // NewIssueService returns a new IssueService.
@@ -39,11 +50,23 @@ func NewIssueService(publicParamsManager common.PublicParametersManager[*setup.P
 	return &IssueService{PublicParamsManager: publicParamsManager, WalletService: walletService, Deserializer: deserializer}
 }
 
+func (s *IssueService) maxOutputs() int {
+	if s.MaxOutputs > 0 {
+		return s.MaxOutputs
+	}
+
+	return utils.DefaultResourceLimits().MaxOutputs
+}
+
 // Issue returns an IssueAction and its metadata. Each output is a commitment to a fresh opening.
 // The opening is serialized in the output metadata. The owners must be eid-commitment identities
-// or HTLC scripts that wrap them.
+// or HTLC scripts that wrap them. When opts.TokensUpgradeRequest is set, it burns the legacy
+// fabtoken or comm inputs and re-issues native cfabtoken outputs of the same type and total value.
 func (s *IssueService) Issue(ctx context.Context, issuerIdentity driver.Identity, tokenType token2.Type, values []uint64, owners [][]byte, opts *driver.IssueOptions) (driver.IssueAction, *driver.IssueMetadata, error) {
-	if err := validateIssueArgs(issuerIdentity, tokenType, values, owners, opts); err != nil {
+	if opts != nil && opts.TokensUpgradeRequest != nil {
+		return s.issueUpgrade(ctx, issuerIdentity, owners, opts)
+	}
+	if err := validateIssueArgs(issuerIdentity, tokenType, values, owners); err != nil {
 		return nil, nil, err
 	}
 
@@ -80,7 +103,7 @@ func (s *IssueService) Issue(ctx context.Context, issuerIdentity driver.Identity
 	}, nil
 }
 
-func validateIssueArgs(issuerIdentity driver.Identity, tokenType token2.Type, values []uint64, owners [][]byte, opts *driver.IssueOptions) error {
+func validateIssueArgs(issuerIdentity driver.Identity, tokenType token2.Type, values []uint64, owners [][]byte) error {
 	if issuerIdentity.IsNone() || len(tokenType) == 0 || len(values) == 0 {
 		return errors.Errorf("issuer identity, token type and values should be defined")
 	}
@@ -92,11 +115,115 @@ func validateIssueArgs(issuerIdentity driver.Identity, tokenType token2.Type, va
 			return errors.Errorf("all recipients should be defined")
 		}
 	}
-	if opts != nil && opts.TokensUpgradeRequest != nil {
-		return errors.Errorf("redeem during issue is not supported")
-	}
 
 	return nil
+}
+
+// issueUpgrade burns the legacy fabtoken or comm inputs in opts.TokensUpgradeRequest and
+// re-issues native cfabtoken outputs of the same type and total value to owners[0].
+func (s *IssueService) issueUpgrade(ctx context.Context, issuerIdentity driver.Identity, owners [][]byte, opts *driver.IssueOptions) (driver.IssueAction, *driver.IssueMetadata, error) {
+	if s.TokensUpgradeService == nil {
+		return nil, nil, errors.New("token upgrade is not configured")
+	}
+	pp := s.PublicParamsManager.PublicParams()
+	if len(pp.Issuers()) == 0 {
+		return nil, nil, errors.New("token upgrade is not supported under an open issuer policy")
+	}
+	if len(owners) != 1 || len(owners[0]) == 0 {
+		return nil, nil, errors.Errorf("token upgrade requires exactly one recipient owner, got [%d]", len(owners))
+	}
+	if err := checkOwner(owners[0], false); err != nil {
+		return nil, nil, errors.WithMessage(err, "invalid recipient owner")
+	}
+	if _, err := s.TokensUpgradeService.ProcessTokensUpgradeRequest(ctx, opts.TokensUpgradeRequest); err != nil {
+		return nil, nil, errors.Wrap(err, "failed to verify token upgrade request")
+	}
+	reqTokens := opts.TokensUpgradeRequest.Tokens
+	if len(reqTokens) == 0 {
+		return nil, nil, errors.New("no tokens to upgrade")
+	}
+	resolver := validator.NewInputResolver(pp)
+
+	actionInputs := make([]*actions.IssueActionInput, len(reqTokens))
+	inputsMetadata := make([]*driver.IssueInputMetadata, len(reqTokens))
+	seen := make(map[token2.ID]struct{}, len(reqTokens))
+	var tokenType token2.Type
+	var total uint64
+	for i, tok := range reqTokens {
+		if _, dup := seen[tok.ID]; dup {
+			return nil, nil, errors.Errorf("duplicate upgrade input [%s] at index [%d]", tok.ID, i)
+		}
+		seen[tok.ID] = struct{}{}
+		id := tok.ID
+		var md []byte
+		if ctoken.IsDLogOutput(tok.Token) {
+			md = tok.TokenMetadata
+		}
+		in := &actions.IssueActionInput{ID: &id, LedgerToken: tok.Token, LedgerMetadata: md}
+		res, err := resolver.ResolveIssueUpgradeInput(in)
+		if err != nil {
+			return nil, nil, errors.WithMessagef(err, "invalid upgrade input [%d]", i)
+		}
+		if i == 0 {
+			tokenType = res.Type
+		} else if res.Type != tokenType {
+			return nil, nil, errors.Errorf("upgrade input [%d] type [%s] does not match type [%s]", i, res.Type, tokenType)
+		}
+		if total, err = addUint64(total, res.Value); err != nil {
+			return nil, nil, errors.Wrap(err, "upgrade input sum")
+		}
+		actionInputs[i] = in
+		inputsMetadata[i] = &driver.IssueInputMetadata{TokenID: &id}
+	}
+
+	if issuerIdentity.IsNone() {
+		if opts.Wallet == nil {
+			return nil, nil, errors.New("issuer wallet is required to select issuer identity for upgrade")
+		}
+		var err error
+		issuerIdentity, err = opts.Wallet.GetIssuerIdentity(tokenType)
+		if err != nil {
+			return nil, nil, errors.Wrapf(err, "failed getting issuer identity for type [%s]", tokenType)
+		}
+	}
+	if !slices.ContainsFunc(pp.Issuers(), issuerIdentity.Equal) {
+		return nil, nil, errors.Errorf("issuer [%s] is not a recognized issuer", issuerIdentity)
+	}
+
+	values, err := splitUpgradeTotal(total, pp.MaxTokenValue(), s.maxOutputs())
+	if err != nil {
+		return nil, nil, err
+	}
+	outs := make([]*actions.Output, 0, len(values))
+	outputsMetadata := make([]*driver.IssueOutputMetadata, 0, len(values))
+	for i, v := range values {
+		out, outputMetadata, err := s.issueOutput(ctx, pp, issuerIdentity, i, v, owners[0], tokenType)
+		if err != nil {
+			return nil, nil, err
+		}
+		outs = append(outs, out)
+		outputsMetadata = append(outputsMetadata, outputMetadata)
+	}
+	issuerAuditInfo, err := s.Deserializer.GetAuditInfo(ctx, issuerIdentity, s.WalletService)
+	if err != nil {
+		return nil, nil, errors.Wrapf(err, "failed to get audit info for issuer identity")
+	}
+
+	action := &actions.IssueAction{
+		Issuer:   issuerIdentity,
+		Inputs:   actionInputs,
+		Outputs:  outs,
+		Metadata: meta.IssueActionMetadata(opts.Attributes),
+	}
+
+	return action, &driver.IssueMetadata{
+		Issuer: driver.AuditableIdentity{
+			Identity:  issuerIdentity,
+			AuditInfo: issuerAuditInfo,
+		},
+		Inputs:  inputsMetadata,
+		Outputs: outputsMetadata,
+	}, nil
 }
 
 // issueOutput builds the i-th output of an issue action and its metadata.
@@ -157,6 +284,8 @@ func (s *IssueService) VerifyIssue(ctx context.Context, ia driver.IssueAction, m
 	if issuers := pp.Issuers(); len(issuers) != 0 && !slices.ContainsFunc(issuers, action.Issuer.Equal) {
 		return errors.Errorf("issuer [%s] is not a recognized issuer", action.Issuer)
 	}
+	var outputSum uint64
+	var outputType token2.Type
 	for i, out := range action.Outputs {
 		if err := checkCommitment(pp, out.Data, out.Op); err != nil {
 			return errors.WithMessagef(err, "invalid output [%d]", i)
@@ -169,6 +298,13 @@ func (s *IssueService) VerifyIssue(ctx context.Context, ia driver.IssueAction, m
 		}
 		if err := checkOwner(out.Owner, false); err != nil {
 			return errors.WithMessagef(err, "invalid owner of output [%d]", i)
+		}
+		if i == 0 {
+			outputType = out.Op.Type
+		}
+		var err error
+		if outputSum, err = addUint64(outputSum, out.Op.Value); err != nil {
+			return errors.Wrap(err, "output sum")
 		}
 		// Metadata can be absent for outputs filtered by enrollment ID (see fabtoken).
 		om := metadata[i]
@@ -184,6 +320,38 @@ func (s *IssueService) VerifyIssue(ctx context.Context, ia driver.IssueAction, m
 		if err := verifyOutputReceivers(ctx, s.Deserializer, i, out.Owner, om.OutputAuditInfo, om.Receivers); err != nil {
 			return err
 		}
+	}
+	if len(action.Inputs) > 0 {
+		if err := verifyIssueUpgradeInputs(pp, action.Inputs, outputType, outputSum); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// verifyIssueUpgradeInputs checks that an upgrade issue has registered issuers, valid legacy
+// inputs of outputType, and that their values sum to outputSum.
+func verifyIssueUpgradeInputs(pp *setup.PublicParams, inputs []*actions.IssueActionInput, outputType token2.Type, outputSum uint64) error {
+	if len(pp.Issuers()) == 0 {
+		return errors.New("issue with inputs is not supported under an open issuer policy")
+	}
+	resolver := validator.NewInputResolver(pp)
+	var inputSum uint64
+	for i, in := range inputs {
+		res, err := resolver.ResolveIssueUpgradeInput(in)
+		if err != nil {
+			return errors.WithMessagef(err, "invalid issue input [%d]", i)
+		}
+		if res.Type != outputType {
+			return errors.Errorf("issue input [%d] type [%s] does not match output type [%s]", i, res.Type, outputType)
+		}
+		if inputSum, err = addUint64(inputSum, res.Value); err != nil {
+			return errors.Wrap(err, "issue input sum")
+		}
+	}
+	if inputSum != outputSum {
+		return errors.Errorf("issue input sum [%d] does not match output sum [%d]", inputSum, outputSum)
 	}
 
 	return nil

@@ -83,6 +83,7 @@ The token format ID is the SHA-256 digest of: driver name, driver version, the t
 | `Auditor` | One auditor identity (x509), or none. |
 | `IssuerIDs` | Authorized issuers (x509). An empty list means that anyone can issue. |
 | `ExtraData` | Owner CAs, plus custom entries. |
+| `LegacyDLogPublicParams` | Optional serialized ZKAT-DLOG (`zkatdlognogh.v1`) public parameters for `comm` input token compatibility (any ZKAT-DLOG curve). |
 
 - `Bytes` marshals to JSON. `Serialize` wraps it in the Panurus public parameters container with the driver identifier.
   `Deserialize` rejects another identifier.
@@ -105,7 +106,7 @@ An owner certificate is accepted only if it chains to the owner CAs. They are in
 and that each intermediate chains to a root. It allows at most 64 entries per list and 8 intermediates per chain.
 
 The tokengen of the labs (`x/integration/cmd/tokengen`, `cfabtoken.v1`) generates the parameters. The flags are `--owner-roots`, `--owner-intermediates`,
-`--issuers`, `--auditors`, `--precision` and `--extra`. It writes `cfabtokenv1_pp.json`, and it warns when no issuer is set.
+`--issuers`, `--auditors`, `--precision`, `--legacy-dlog-pp` and `--extra`. It writes `cfabtokenv1_pp.json`, and it warns when no issuer is set.
 
 ## Identity stack
 
@@ -193,9 +194,9 @@ The check does not look at validity periods and has no revocation.
 `identity.Deserializer` and the multiplex built by `driver.NewDeserializer` (`driver/deserializer.go`):
 
 - A committed-EID identity is accepted as a bare payload (exactly 32 bytes) or as a typed identity. The two forms cannot be confused: the typed form is longer.
-- The multiplex maps type `8` to the committed-EID deserializer, the HTLC type to the HTLC deserializer, and x509 to the x509 deserializer.
-  The HTLC deserializer resolves the sender and the recipient of a script through the committed-EID deserializer.
-- The audit info deserializer (`NewEIDRHDeserializer`) knows the same three types. A committed-EID identity has no revocation handle.
+- The multiplex maps type `8` to the committed-EID deserializer, `x509` to the x509 deserializer, and (when `LegacyDLogPublicParams` is set) `idemix` and `idemixnym` to the idemix deserializers derived from the embedded ZKAT-DLOG issuer public keys.
+  `htlc`, `multisig`, and `boolpolicy` wrap the owner multiplex so legacy inputs owned by those identity types can be verified. New outputs remain strictly restricted to committed-EID (and HTLC scripts over committed-EID) by `checkOwner`.
+- The audit info deserializer (`NewEIDRHDeserializer`) knows committed-EID, `x509`, `idemix`, `idemixnym`, `htlc`, `multisig`, and `boolpolicy`. A committed-EID identity has no revocation handle.
 
 ### Audit info and matching
 
@@ -221,10 +222,11 @@ The format is custom and versioned (`actions/`, version byte `1`). Every length 
 | Action | Wire format |
 |--------|-------------|
 | Output | `len(owner) owner · len(data) data · len(opening) opening` |
-| Issue | `1 · len(issuer) issuer · n outputs · metadata` |
-| Transfer | `1 · n inputs · (len(txid) txid · index u64 · output) × n · n outputs · len(issuer) issuer · metadata` |
+| Issue | `1 · len(issuer) issuer · n inputs · (len(txid) txid · index u64 · len(ledgerToken) ledgerToken · len(ledgerMetadata) ledgerMetadata) × n · n outputs · metadata` |
+| Transfer | `1 · n inputs · (len(txid) txid · index u64 · kind(1) · (output \| len(ledgerToken) ledgerToken · len(ledgerMetadata) ledgerMetadata)) × n · n outputs · len(issuer) issuer · metadata` |
 
-- A transfer input is a token ID and its ledger form with the opening.
+- A transfer input is a token ID and either a native `hashcomm` output with its opening (`kind = 0`) or verbatim legacy ledger bytes (`kind = 1`, with optional opening metadata for `comm` tokens and empty metadata for `fabtoken`).
+- An issue action carries `Inputs` only for burn-and-re-issue upgrades (`TokensUpgradeRequest`), with each redeemed legacy token's verbatim ledger bytes and optional `comm` opening metadata.
 - The metadata map is serialized with sorted keys. A duplicate key is rejected.
 - The deserializers reject trailing bytes and unknown versions. They check the counts and the metadata limits against the Panurus `ResourceLimits`
   (`MaxInputs`, `MaxOutputs`, `MaxMetadataEntries`, key and value sizes) before they allocate.
@@ -259,11 +261,21 @@ enrollment ID, as in fabtoken.
 
 `VerifyTransfer` repeats the balance check on the action and checks the receivers.
 
-### Tokens
+### Tokens and Legacy Input Compatibility
 
-`TokensService.Deobfuscate` rebuilds the clear token from the ledger output and its opening. It fails if the opening does not match the commitment or the value exceeds
-`MaxToken`. The quantity is returned as a hex string with the precision of the public parameters. The recipients are the owner, or the recipient of an HTLC script.
-There is no token upgrade: `TokensUpgradeService` returns "not supported".
+`cfabtoken` supports all input token types defined in Panurus under `token/services/tokens/core`:
+
+| Source | In place, during a transfer | Through the issuer (`TokensUpgradeService`) |
+|--------|-----------------------------|---------------------------------------------|
+| `fabtoken` (type `1`), precision `p <= pp.Precision()` and `2^p - 1 <= pp.MaxTokenValue()` | Yes | No (already spendable) |
+| `fabtoken` (type `1`), higher precision or exceeding `MaxTokenValue` | No | Yes |
+| `comm` / ZKAT-DLOG (type `2`), `LegacyDLogPublicParams` configured, precision fits in place | Yes | No (already spendable) |
+| `comm` / ZKAT-DLOG (type `2`), `LegacyDLogPublicParams` configured, higher precision or exceeding `MaxTokenValue` | No | Yes |
+| `comm` / ZKAT-DLOG (type `2`), no `LegacyDLogPublicParams` | No (fails closed) | No (fails closed) |
+
+- **In place.** `TokensService.SupportedTokenFormats()` returns the native `hashcomm` format plus the in-place `fabtoken` and (when configured) `comm` formats. `TransferService.Transfer` loads legacy inputs verbatim (`GetSerializedInputs()` never re-encodes them), verifies `comm` Pedersen commitments against `LegacyDLogPublicParams`, and creates normal `cfabtoken` outputs.
+- **Through the issuer.** `TokensUpgradeService` reuses Panurus's ZKAT-DLOG upgrade protocol (32-byte challenge, per-owner signatures over `SHA-256(challenge ‖ tokens)`). It accepts the exact complement of `SupportedTokenFormats()`. `IssueService.Issue` with `TokensUpgradeRequest` splits the redeemed total into outputs of at most `MaxTokenValue`, attaches the redeemed ledger bytes to `IssueAction.Inputs`, and requires registered issuers (refused under an open issuer policy).
+- `TokensService.Deobfuscate` and `Recipients` handle native `hashcomm`, `fabtoken`, and (when configured) `comm` outputs.
 
 ## Validation
 
@@ -322,7 +334,7 @@ The auditor (`auditor.go`) receives the token request and its metadata, and the 
 - The enrollment ID is known to the endorsers and the auditor. The ledger holds only commitments, and the hash of the request, not the request.
 - The graph is public: an input is a token ID.
 - A certificate is not checked for validity period or revocation.
-- No token upgrade from other drivers. No range proofs: values are bounded by the public parameters.
+- Only one legacy ZKAT-DLOG public parameters generation can be embedded in `LegacyDLogPublicParams`. No range proofs: values are bounded by the public parameters.
 - The values and sums rely on the endorsers checking the openings. A party that breaks the binding of a commitment breaks the balance.
 - The commitments are hiding in the random oracle model, not perfectly. The hiding rests on the 256 bits of `bf` and `r`.
 
@@ -387,7 +399,7 @@ The cfabtoken module has no test with ML-DSA keys, so this path is not exercised
 - The confidentiality of the request in transit depends on the transport, as above.
 - The ledger platform signs and endorses with its own keys.
 - The scheme is not audited. The hiding and binding claims above are an analysis of the construction, not a proof.
-- `TokensUpgradeService` is not supported: there is no token upgrade.
+- Legacy `comm` (ZKAT-DLOG) tokens use classical Pedersen commitments and (typically) idemix signatures; their post-quantum migration happens once spent or upgraded into `cfabtoken` outputs.
 
 ## Tests
 
@@ -395,3 +407,5 @@ Unit tests run with `make unit-tests`.
 The integration suite runs with `make integration-tests-chaguar-cfabtoken TEST_FILTER="T1"`.
 It includes a privacy check (T10): the ledger holds only commitments, the owner is a type-`8` identity without the enrollment ID, the request bytes are not in the rwset,
 and the auditor records the enrollment IDs of the sender and the recipient.
+It also includes legacy-token compatibility scenarios: `T17` (64-bit `fabtoken` → 32-bit `cfabtoken` burn-and-re-issue), `T18` (32-bit `fabtoken` → 32-bit `cfabtoken` in-place transfer),
+`T19` (64-bit `zkatdlog` `comm` → 32-bit `cfabtoken` burn-and-re-issue), and `T20` (32-bit `zkatdlog` `comm` → 32-bit `cfabtoken` in-place transfer).

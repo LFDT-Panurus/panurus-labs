@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/actions"
+	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	"github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/validator"
 	"github.com/LFDT-Panurus/panurus/token/driver"
@@ -39,15 +40,34 @@ func TransferSignatureValidate(c context.Context, ctx *Context) error {
 		return errors.Errorf("invalid number of token inputs, expected at least 1")
 	}
 
+	resolver := NewInputResolver(ctx.PP)
+
 	verifierCache := make(map[string]driver.Verifier)
 	var inputToken []*actions.Output
 	for i, in := range ctx.TransferAction.Inputs {
-		if in == nil || in.Input == nil {
-			return errors.Errorf("invalid input at index [%d]: nil input or nil token", i)
+		if in == nil {
+			return errors.Errorf("invalid input at index [%d]: nil input", i)
 		}
-		tok := in.Input
+		var tok *actions.Output
+		var owner []byte
+		if !in.IsLegacy() {
+			if in.Input == nil {
+				return errors.Errorf("invalid input at index [%d]: nil input or nil token", i)
+			}
+			tok = in.Input
+			owner = tok.GetOwner()
+		} else {
+			res, err := resolver.ResolveTransferInput(in)
+			if err != nil {
+				return errors.Wrapf(err, "invalid input [%d]", i)
+			}
+			tok = &actions.Output{
+				Owner: res.Owner,
+				Op:    &ctoken.Opening{Type: res.Type, Value: res.Value},
+			}
+			owner = res.Owner
+		}
 		inputToken = append(inputToken, tok)
-		owner := tok.GetOwner()
 		verifier, cached := verifierCache[string(owner)]
 		if !cached {
 			var err error
@@ -122,28 +142,25 @@ func TransferBalanceValidate(_ context.Context, ctx *Context) error {
 	if ctx.TransferAction.NumOutputs() == 0 {
 		return errors.New("there is no output")
 	}
-	if len(ctx.InputTokens) == 0 {
+	if len(ctx.TransferAction.Inputs) == 0 {
 		return errors.New("there is no input")
 	}
+	resolver := NewInputResolver(ctx.PP)
 	now := time.Now()
 
 	var typ string
 	var inputSum, outputSum uint64
-	for i, in := range ctx.InputTokens {
-		if in == nil {
-			return errors.Errorf("input [%d] is nil", i)
-		}
-		if err := verifyCommitment(ctx.PP, in); err != nil {
+	for i, in := range ctx.TransferAction.Inputs {
+		res, err := resolver.ResolveTransferInput(in)
+		if err != nil {
 			return errors.Wrapf(err, "invalid input [%d]", i)
 		}
-		op := in.Opening()
 		if i == 0 {
-			typ = string(op.Type)
-		} else if string(op.Type) != typ {
-			return errors.Errorf("input [%d] type [%s] does not match type [%s]", i, op.Type, typ)
+			typ = string(res.Type)
+		} else if string(res.Type) != typ {
+			return errors.Errorf("input [%d] type [%s] does not match type [%s]", i, res.Type, typ)
 		}
-		var err error
-		if inputSum, err = add(inputSum, op.Value, ctx.PP.MaxTokenValue()); err != nil {
+		if inputSum, err = add(inputSum, res.Value, ctx.PP.MaxTokenValue()); err != nil {
 			return errors.Wrap(err, "failed summing inputs")
 		}
 	}

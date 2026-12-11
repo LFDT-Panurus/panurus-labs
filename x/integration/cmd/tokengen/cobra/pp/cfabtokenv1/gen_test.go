@@ -79,6 +79,26 @@ func TestGen(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("with legacy dlog pp", func(t *testing.T) {
+		out := t.TempDir()
+		dlogPPPath := filepath.Join(testdataDir, "zkatdlognoghv1_pp.json")
+		raw, err := Gen(&GeneratorArgs{
+			OutputDir:        out,
+			Issuers:          []string{issuerDir},
+			Auditors:         []string{auditorDir},
+			OwnerRoots:       []string{ca},
+			Precision:        64,
+			LegacyDLogPPPath: dlogPPPath,
+		})
+		require.NoError(t, err)
+		pp, err := setup.NewPublicParamsFromBytes(raw, setup.DriverName, setup.ProtocolV1)
+		require.NoError(t, err)
+		legacy, err := pp.LegacyDLog()
+		require.NoError(t, err)
+		assert.NotNil(t, legacy.PP)
+		assert.NotEmpty(t, legacy.Hash)
+	})
+
 	t.Run("no owner roots", func(t *testing.T) {
 		_, err := Gen(&GeneratorArgs{OutputDir: t.TempDir(), Issuers: []string{issuerDir}, Precision: 16})
 		require.Error(t, err)

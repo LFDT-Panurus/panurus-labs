@@ -44,17 +44,21 @@ type PublicParams struct {
 	IssuerIDs []driver.Identity
 	// ExtraData contains custom data.
 	ExtraData driver.Extras
+	// LegacyDLogPublicParams is the optional serialized ZKAT-DLOG (zkatdlognogh.v1) public parameters
+	// whose commitment tokens (comm) can be spent or upgraded by this cfabtoken TMS.
+	LegacyDLogPublicParams []byte
 }
 
 // serialized is the wire form of PublicParams.
 type serialized struct {
-	TokenDriverName    string            `json:"token_driver_name"`
-	TokenDriverVersion uint32            `json:"token_driver_version"`
-	QuantityPrecision  uint64            `json:"quantity_precision"`
-	MaxToken           uint64            `json:"max_token"`
-	Auditor            []byte            `json:"auditor,omitempty"`
-	Issuers            [][]byte          `json:"issuers,omitempty"`
-	Metadata           map[string][]byte `json:"metadata,omitempty"`
+	TokenDriverName        string            `json:"token_driver_name"`
+	TokenDriverVersion     uint32            `json:"token_driver_version"`
+	QuantityPrecision      uint64            `json:"quantity_precision"`
+	MaxToken               uint64            `json:"max_token"`
+	Auditor                []byte            `json:"auditor,omitempty"`
+	Issuers                [][]byte          `json:"issuers,omitempty"`
+	Metadata               map[string][]byte `json:"metadata,omitempty"`
+	LegacyDLogPublicParams []byte            `json:"legacy_dlog_public_params,omitempty"`
 }
 
 // Setup returns public parameters with the given precision.
@@ -140,13 +144,14 @@ func (p *PublicParams) toSerialized() *serialized {
 	}
 
 	return &serialized{
-		TokenDriverName:    string(p.DriverName),
-		TokenDriverVersion: uint32(p.DriverVersion),
-		QuantityPrecision:  p.QuantityPrecision,
-		MaxToken:           p.MaxToken,
-		Auditor:            p.Auditor,
-		Issuers:            issuers,
-		Metadata:           p.ExtraData,
+		TokenDriverName:        string(p.DriverName),
+		TokenDriverVersion:     uint32(p.DriverVersion),
+		QuantityPrecision:      p.QuantityPrecision,
+		MaxToken:               p.MaxToken,
+		Auditor:                p.Auditor,
+		Issuers:                issuers,
+		Metadata:               p.ExtraData,
+		LegacyDLogPublicParams: p.LegacyDLogPublicParams,
 	}
 }
 
@@ -192,6 +197,7 @@ func (p *PublicParams) FromBytes(data []byte) error {
 	if p.ExtraData == nil {
 		p.ExtraData = driver.Extras{}
 	}
+	p.LegacyDLogPublicParams = s.LegacyDLogPublicParams
 
 	return nil
 }
@@ -293,6 +299,11 @@ func (p *PublicParams) Validate() error {
 	for i, id := range p.IssuerIDs {
 		if id.IsNone() {
 			return errors.Errorf("empty issuer identity at index [%d]", i)
+		}
+	}
+	if len(p.LegacyDLogPublicParams) != 0 {
+		if _, err := p.LegacyDLog(); err != nil {
+			return err
 		}
 	}
 

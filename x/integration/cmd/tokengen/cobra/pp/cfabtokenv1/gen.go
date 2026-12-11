@@ -50,6 +50,9 @@ type GeneratorArgs struct {
 	Version uint32
 	// Extras lists extra data entries in key=path format.
 	Extras []string
+	// LegacyDLogPPPath is an optional path to serialized ZKAT-DLOG (zkatdlognogh.v1) public parameters
+	// to embed so that cfabtoken can spend or upgrade comm tokens from that generation.
+	LegacyDLogPPPath string
 }
 
 // Cmd returns the Cobra command that generates cfabtoken public parameters.
@@ -80,6 +83,7 @@ func Cmd() *cobra.Command {
 	flags.Uint64VarP(&genArgs.Precision, "precision", "p", DefaultPrecision, "token quantity precision (at most 64)")
 	flags.Uint32VarP(&genArgs.Version, "version", "v", 0, "overrides the version number put in the public params")
 	flags.StringArrayVarP(&genArgs.Extras, "extra", "x", []string{}, "extra data in key=path format, where path is a file whose content is stored under key")
+	flags.StringVar(&genArgs.LegacyDLogPPPath, "legacy-dlog-pp", "", "optional path to serialized ZKAT-DLOG public parameters for comm token compatibility")
 
 	return c
 }
@@ -120,6 +124,13 @@ func Gen(args *GeneratorArgs) ([]byte, error) {
 	}
 	if err := cdriver.SetOwnerCAs(pp, roots, intermediates); err != nil {
 		return nil, err
+	}
+	if args.LegacyDLogPPPath != "" {
+		legacyRaw, err := os.ReadFile(args.LegacyDLogPPPath)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to read legacy ZKAT-DLOG public parameters from [%s]", args.LegacyDLogPPPath)
+		}
+		pp.LegacyDLogPublicParams = legacyRaw
 	}
 
 	if err := pp.Validate(); err != nil {

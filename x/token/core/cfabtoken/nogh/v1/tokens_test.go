@@ -114,7 +114,8 @@ func TestTokensService(t *testing.T) {
 	})
 
 	t.Run("formats", func(t *testing.T) {
-		assert.Len(t, s.SupportedTokenFormats(), 1)
+		// testPrecision is 32: native hashcomm + fabtoken 16-bit + fabtoken 32-bit
+		assert.Len(t, s.SupportedTokenFormats(), 3)
 		pp64, err := setup.Setup(64)
 		require.NoError(t, err)
 		f1, err := cfab.SupportedTokenFormat(f.pp)
@@ -130,7 +131,9 @@ func TestTokensService(t *testing.T) {
 	_, err = cfab.NewTokensService(nil, f.des)
 	require.Error(t, err)
 
-	u := &cfab.TokensUpgradeService{}
-	_, err = u.NewUpgradeChallenge()
-	require.Error(t, err)
+	u, err := cfab.NewTokensUpgradeService(nil, f.des, nil, s.SupportedTokenFormats(), nil)
+	require.NoError(t, err)
+	ch, err := u.NewUpgradeChallenge()
+	require.NoError(t, err)
+	assert.Len(t, ch, 32)
 }
