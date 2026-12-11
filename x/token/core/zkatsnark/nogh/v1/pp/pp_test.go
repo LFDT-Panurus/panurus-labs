@@ -7,14 +7,19 @@ package pp_test
 
 import (
 	"bytes"
+	"math"
 	"testing"
 
 	mathlib "github.com/IBM/mathlib"
 	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/proto"
 	"github.com/stretchr/testify/require"
 
+	snarkpp "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/protos-go/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
+	pp3 "github.com/LFDT-Panurus/panurus/token/core/common/encoding/pp"
 	"github.com/LFDT-Panurus/panurus/token/driver"
+	pp2 "github.com/LFDT-Panurus/panurus/token/driver/protos-go/v1/pp"
 )
 
 // defaultValidPP returns a valid, fully-initialised PublicParams that passes
@@ -271,6 +276,46 @@ func TestPublicParams_DeserializePublicParams_GarbageBytes_Error(t *testing.T) {
 func TestPublicParams_DeserializePublicParams_EmptyBytes_Error(t *testing.T) {
 	_, err := pp.DeserializePublicParams([]byte{})
 	require.Error(t, err)
+}
+
+func TestPublicParams_DeserializePublicParams_RejectsTruncatedCurvesAndWrongIdentifier(t *testing.T) {
+	orig := defaultValidPP()
+	raw, err := orig.Serialize()
+	require.NoError(t, err)
+
+	container, err := pp3.Unmarshal(raw)
+	require.NoError(t, err)
+
+	t.Run("curve_uint64_truncation", func(t *testing.T) {
+		pb := &snarkpp.PublicParameters{}
+		require.NoError(t, proto.Unmarshal(container.Raw, pb))
+		pb.Curve = uint64(ecc.BLS12_381) + (1 << 16)
+		b, err := proto.Marshal(pb)
+		require.NoError(t, err)
+		wrapped, err := pp3.Marshal(&pp2.PublicParameters{Identifier: container.Identifier, Raw: b})
+		require.NoError(t, err)
+		_, err = pp.DeserializePublicParams(wrapped)
+		require.Error(t, err)
+	})
+
+	t.Run("idemix_curve_out_of_range", func(t *testing.T) {
+		pb := &snarkpp.PublicParameters{}
+		require.NoError(t, proto.Unmarshal(container.Raw, pb))
+		pb.IdemixIssuerPublicKeys[0].CurveId = math.MaxUint64
+		b, err := proto.Marshal(pb)
+		require.NoError(t, err)
+		wrapped, err := pp3.Marshal(&pp2.PublicParameters{Identifier: container.Identifier, Raw: b})
+		require.NoError(t, err)
+		_, err = pp.DeserializePublicParams(wrapped)
+		require.Error(t, err)
+	})
+
+	t.Run("wrong_container_identifier", func(t *testing.T) {
+		wrapped, err := pp3.Marshal(&pp2.PublicParameters{Identifier: "zkatdlog.v1", Raw: container.Raw})
+		require.NoError(t, err)
+		_, err = pp.DeserializePublicParams(wrapped)
+		require.Error(t, err)
+	})
 }
 
 // ── Hash ──────────────────────────────────────────────────────────────────────

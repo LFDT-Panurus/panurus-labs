@@ -15,7 +15,6 @@ import (
 const (
 	fieldElementLen = 32 // one Fr element, canonical encoding (BLS12-381 / BN254)
 	signatureLen    = 96 // R.X (32) || R.Y (32) || S (32)
-	fpElementLen    = 48 // one BLS12-381 base-field (Fp) element
 )
 
 // Validate performs a structural self-check on the OutputDescription.

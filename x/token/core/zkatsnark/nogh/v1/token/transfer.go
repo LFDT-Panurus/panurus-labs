@@ -226,6 +226,20 @@ func (a *TransferAction) Deserialize(raw []byte) error {
 		return errors.Wrap(err, "failed to deserialize transfer action")
 	}
 
+	limits := effectiveLimits(a.limits)
+	if err := checkCountLimits(len(pb.Inputs), len(pb.Outputs), limits); err != nil {
+		return err
+	}
+	if len(pb.InputIds) > limits.MaxInputs {
+		return errors.Wrapf(ErrTooManyInputs, "transfer action has %d input IDs, max is %d", len(pb.InputIds), limits.MaxInputs)
+	}
+	if len(pb.InputTokens) > limits.MaxInputs {
+		return errors.Wrapf(ErrTooManyInputs, "transfer action has %d input tokens, max is %d", len(pb.InputTokens), limits.MaxInputs)
+	}
+	if err := checkMetadataLimits(pb.Metadata, limits); err != nil {
+		return err
+	}
+
 	a.TypeCommitment = pb.TypeCommitment
 	a.BindingSignature = pb.BindingSignature
 	a.Issuer = pb.Issuer
@@ -252,7 +266,7 @@ func (a *TransferAction) Deserialize(raw []byte) error {
 		a.Outputs[i] = outputDescriptionFromProto(out)
 	}
 
-	return a.checkLimits()
+	return nil
 }
 
 // checkLimits enforces the configured resource limits on the action.
@@ -260,6 +274,12 @@ func (a *TransferAction) checkLimits() error {
 	limits := effectiveLimits(a.limits)
 	if err := checkCountLimits(len(a.Inputs), len(a.Outputs), limits); err != nil {
 		return err
+	}
+	if len(a.InputIDs) > limits.MaxInputs {
+		return errors.Wrapf(ErrTooManyInputs, "transfer action has %d input IDs, max is %d", len(a.InputIDs), limits.MaxInputs)
+	}
+	if len(a.InputTokens) > limits.MaxInputs {
+		return errors.Wrapf(ErrTooManyInputs, "transfer action has %d input tokens, max is %d", len(a.InputTokens), limits.MaxInputs)
 	}
 
 	return checkMetadataLimits(a.Metadata, limits)

@@ -36,7 +36,10 @@ func NewDeserializer(ppp *pp.PublicParams) (*Deserializer, error) {
 
 	des := deserializer.NewTypedVerifierDeserializerMultiplex()
 
-	for _, idemixIssuerPublicKey := range ppp.IdemixIssuerPublicKeys {
+	for i, idemixIssuerPublicKey := range ppp.IdemixIssuerPublicKeys {
+		if idemixIssuerPublicKey == nil {
+			return nil, errors.Errorf("nil idemix issuer public key at index [%d]", i)
+		}
 		idemixDes, err := idemix.NewDeserializer(idemixIssuerPublicKey.PublicKey, idemixIssuerPublicKey.Curve)
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed getting idemix deserializer for curve [%d]", idemixIssuerPublicKey.Curve)

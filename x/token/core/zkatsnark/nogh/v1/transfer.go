@@ -93,6 +93,9 @@ func (s *TransferService) Transfer(
 	if err != nil {
 		return nil, nil, errors.Wrapf(err, "failed to load tokens")
 	}
+	if len(loadedTokens) != len(tokenIDs) {
+		return nil, nil, errors.Errorf("failed to load tokens: expected %d, got %d", len(tokenIDs), len(loadedTokens))
+	}
 
 	var tokenType string
 	inputs := make([]prover.SpendRequest, len(loadedTokens))
@@ -103,6 +106,9 @@ func (s *TransferService) Transfer(
 		note, owner, upgraded, err := s.inputNote(loadedToken, pp)
 		if err != nil {
 			return nil, nil, errors.Wrapf(err, "failed loading input %s", tokenIDs[i])
+		}
+		if note.TokenType == "" {
+			return nil, nil, errors.Errorf("input %s has empty token type", tokenIDs[i])
 		}
 		inputs[i] = prover.SpendRequest{
 			Note:     note,
@@ -132,9 +138,7 @@ func (s *TransferService) Transfer(
 	var isRedeem bool
 	outputs := make([]prover.OutputRequest, len(outputTokens))
 	for i, output := range outputTokens {
-		if i == 0 && tokenType == "" {
-			tokenType = string(output.Type)
-		} else if string(output.Type) != tokenType {
+		if string(output.Type) != tokenType {
 			return nil, nil, errors.New("all output tokens must have the same type as inputs")
 		}
 
@@ -198,7 +202,7 @@ func (s *TransferService) Transfer(
 		} else {
 			outputAuditInfo, err = s.Deserializer.GetAuditInfo(ctx, output.Owner, s.WalletService)
 			if err != nil {
-				return nil, nil, errors.Wrapf(err, "failed getting audit info for sender identity")
+				return nil, nil, errors.Wrapf(err, "failed getting audit info for recipient identity")
 			}
 			recipients, err := s.Deserializer.Recipients(output.Owner)
 			if err != nil {
@@ -206,11 +210,11 @@ func (s *TransferService) Transfer(
 			}
 			receivers = append(receivers, recipients...)
 			for _, receiver := range receivers {
-				receiverAudiInfo, err := s.Deserializer.GetAuditInfo(ctx, receiver, s.WalletService)
+				receiverAuditInfo, err := s.Deserializer.GetAuditInfo(ctx, receiver, s.WalletService)
 				if err != nil {
 					return nil, nil, errors.Wrapf(err, "failed getting audit info for receiver identity")
 				}
-				receiversAuditInfo = append(receiversAuditInfo, receiverAudiInfo)
+				receiversAuditInfo = append(receiversAuditInfo, receiverAuditInfo)
 			}
 			outputReceivers = make([]*driver.AuditableIdentity, 0, len(recipients))
 		}

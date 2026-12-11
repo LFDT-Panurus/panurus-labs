@@ -106,7 +106,7 @@ func InPlaceFabtokenPrecisions(p *pp.PublicParams) []uint64 {
 
 // SupportedTokenFormats returns the token formats spendable directly.
 func (s *TokensService) SupportedTokenFormats() []token.Format {
-	return s.SupportedTokenFormatList
+	return slices.Clone(s.SupportedTokenFormatList)
 }
 
 // Deobfuscate opens output with outputMetadata. It returns the clear token, the issuer,

@@ -55,6 +55,9 @@ type anyVerifier []driver.Verifier
 
 // Verify returns nil if one of the verifiers accepts the signature.
 func (a anyVerifier) Verify(message, sigma []byte) error {
+	if len(a) == 0 {
+		return errors.New("signature not valid: no lazer issuer verifiers configured")
+	}
 	var errs []error
 	for _, v := range a {
 		err := v.Verify(message, sigma)
@@ -71,6 +74,9 @@ type anyMatcher []driver.Matcher
 
 // Match returns nil if one of the matchers accepts the identity.
 func (a anyMatcher) Match(ctx context.Context, id []byte) error {
+	if len(a) == 0 {
+		return errors.New("identity does not match: no lazer issuer matchers configured")
+	}
 	var errs []error
 	for _, m := range a {
 		err := m.Match(ctx, id)

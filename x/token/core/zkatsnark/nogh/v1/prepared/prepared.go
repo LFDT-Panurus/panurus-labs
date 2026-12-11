@@ -80,6 +80,9 @@ func (b *Params) MigrationCS() constraint.ConstraintSystem { return b.migrationC
 // proof-system backend selected by p.ProofSystem and p.Curve. It performs
 // no key deserialization. Call once per set of public parameters.
 func NewParams(p *pp.PublicParams) (*Params, error) {
+	if p == nil {
+		return nil, errors.New("prepared: public parameters must not be nil")
+	}
 	b, err := backend.NewProofSystemBackend(p.ProofSystem, p.Curve)
 	if err != nil {
 		return nil, errors.Wrapf(err, "prepared: creating proof system backend")
@@ -137,6 +140,9 @@ func NewVerifier(p *pp.PublicParams) (*Verifier, error) {
 // callers that build both a Prover and a Verifier over the same parameters
 // and want to share the compiled constraint systems.
 func NewVerifierFrom(base *Params) (*Verifier, error) {
+	if base == nil || base.pp == nil || base.backend == nil {
+		return nil, errors.New("prepared: base params must not be nil")
+	}
 	vkSpend, err := loadVerifyingKey(base, setup.CircuitSpend)
 	if err != nil {
 		return nil, errors.Wrapf(err, "prepared: loading spend verifying key")
@@ -227,6 +233,9 @@ func NewProver(p *pp.PublicParams) (*Prover, error) {
 
 // NewProverFrom builds a Prover over an already-prepared Params.
 func NewProverFrom(base *Params) (*Prover, error) {
+	if base == nil || base.pp == nil || base.backend == nil {
+		return nil, errors.New("prepared: base params must not be nil")
+	}
 	pkSpend, err := loadProvingKey(base, setup.CircuitSpend)
 	if err != nil {
 		return nil, errors.Wrapf(err, "prepared: loading spend proving key")

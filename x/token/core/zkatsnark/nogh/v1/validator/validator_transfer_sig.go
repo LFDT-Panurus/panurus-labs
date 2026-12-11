@@ -49,6 +49,9 @@ var (
 // This function populates ctx.InputTokens with *snarktoken.Input entries
 // carrying the owner identity for downstream validators.
 func TransferSignatureValidate(c context.Context, ctx *Context) error {
+	if ctx == nil || ctx.TransferAction == nil {
+		return errors.Wrap(ErrMalformedAction, "nil transfer action")
+	}
 	action := ctx.TransferAction
 
 	if len(action.Inputs) == 0 {
@@ -66,6 +69,9 @@ func TransferSignatureValidate(c context.Context, ctx *Context) error {
 	for i, inputID := range inputIDs {
 		if inputID == nil {
 			return errors.Wrapf(ErrNilInputID, "input [%d]", i)
+		}
+		if utils.IsNil(ctx.Ledger) {
+			return errors.New("validator: nil ledger")
 		}
 
 		// Load the on-chain output (OutputDescription) to get the owner
@@ -138,7 +144,7 @@ func TransferSignatureValidate(c context.Context, ctx *Context) error {
 			}
 
 			if !slices.ContainsFunc(ctx.PP.Issuers(), issuer.Equal) {
-				return errors.New("issuer not authorized")
+				return ErrUnauthorizedIssuer
 			}
 
 			issuerVerifier, err := ctx.Deserializer.GetIssuerVerifier(c, issuer)
@@ -188,7 +194,7 @@ func ledgerInputOwner(ctx *Context, i int, id token2.ID, raw []byte, spend snark
 
 	fab, err := snarktoken.ParseFabtokenOutput(raw, ctx.PP.PrecisionValue)
 	if err != nil {
-		return nil, errors.Join(ErrMalformedAction, errors.Wrapf(err, "input [%d]: ledger token [%s]", i, id))
+		return nil, errors.WithMessagef(errors.Join(ErrMalformedAction, err), "input [%d]: ledger token [%s]: %s", i, id, err.Error())
 	}
 	if fab.Value > ctx.PP.MaxTokenValue() {
 		return nil, errors.Wrapf(ErrMalformedAction, "input [%d]: fabtoken value exceeds the maximum token value", i)

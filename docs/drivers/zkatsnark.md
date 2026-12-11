@@ -95,6 +95,13 @@ parameters generated with the fork remain valid.
   circuits are 2^14), which bounds the allocation to about 0.4 GB.
 - **`TotalValue`** of an issue action must fit in 64 bits; a field element above that is rejected rather than
   truncated.
+- **Binding signature and action hash hardening.** `ComputeActionHash` length-prefixes the input count,
+  output count, and each commitment so distinct input/output splits cannot collide (breaking change for
+  existing binding signatures; golden regression vectors regenerated). `edwards.Curve.Verify` and
+  `DeserializeSignature` reject identity `R`, identity `pk`, off-curve `pk`, and small-subgroup `pk`, and
+  `Sign`/`SignBinding` wipe secret scalars and nonces after use.
+- **Public parameter envelope hardening.** `pp.DeserializePublicParams` rejects out-of-range curve IDs
+  before casting and verifies `container.Identifier` matches the driver identifier.
 
 #### Serialization
 
@@ -865,7 +872,7 @@ generator logs it as a warning; neither fails.
 - The driver is experimental. It has not been audited. Wire formats and APIs can change without notice.
 - It is a separate Go module, `github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark`.
   It depends on a Panurus pseudo-version of `main`, without a `replace` directive.
-- It is pure Go. It needs no native build.
+- It links the `lazer` identity module, so it requires cgo and `liblazer.a` (`make lazer-install` before building).
 - `tokengen` runs a single-party setup. Its parameters are for development and tests only
   (see [Generation](#generation)).
 - The Fabric token chaincode does not register the driver. Only the in-process SDK does.

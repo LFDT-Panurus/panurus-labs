@@ -9,11 +9,15 @@ import (
 	"strings"
 	"testing"
 
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
-
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
-	token2 "github.com/LFDT-Panurus/panurus/token/token"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/proto"
 	"github.com/stretchr/testify/require"
+
+	snarkactions "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/protos-go/v1/actions"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
+	protosv1 "github.com/LFDT-Panurus/panurus/token/driver/protos-go/v1"
+	"github.com/LFDT-Panurus/panurus/token/services/tokens/core/comm"
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+	token2 "github.com/LFDT-Panurus/panurus/token/token"
 )
 
 func TestActionMetadata(t *testing.T) {
@@ -126,4 +130,82 @@ func check(t *testing.T, target, err error) {
 		return
 	}
 	require.ErrorIs(t, err, target)
+}
+
+func TestTransferDeserializeEnforcesMaxInputsOnInputIDsAndTokens(t *testing.T) {
+	t.Parallel()
+	limits := putils.ResourceLimits{MaxInputs: 2, MaxOutputs: 2}
+
+	t.Run("too_many_input_ids", func(t *testing.T) {
+		raw, err := proto.Marshal(&snarkactions.TransferAction{
+			InputIds: []*protosv1.TokenID{{TxId: "t1"}, {TxId: "t2"}, {TxId: "t3"}},
+		})
+		require.NoError(t, err)
+		ta := &token.TransferAction{}
+		ta.SetLimits(limits)
+		require.ErrorIs(t, ta.Deserialize(raw), token.ErrTooManyInputs)
+	})
+
+	t.Run("too_many_input_tokens", func(t *testing.T) {
+		raw, err := proto.Marshal(&snarkactions.TransferAction{
+			InputTokens: [][]byte{[]byte("a"), []byte("b"), []byte("c")},
+		})
+		require.NoError(t, err)
+		ta := &token.TransferAction{}
+		ta.SetLimits(limits)
+		require.ErrorIs(t, ta.Deserialize(raw), token.ErrTooManyInputs)
+	})
+}
+
+func TestIssueActionValidate_MigrationFieldsAndTypeRandomnessLength(t *testing.T) {
+	t.Parallel()
+	dlogRaw, err := comm.WrapTokenWithType([]byte{1, 2, 3})
+	require.NoError(t, err)
+	f32 := make([]byte, 32)
+	f32[31] = 1
+	baseAction := func() *token.IssueAction {
+		return &token.IssueAction{
+			Issuer:         []byte("issuer"),
+			TokenType:      "USD",
+			TypeCommitment: f32,
+			Outputs: []token.OutputDescription{{
+				CommitmentOut:   f32,
+				ValueCommitOutX: f32,
+				ValueCommitOutY: f32,
+				TypeCommitment:  f32,
+				OutputProof:     []byte{1},
+				Recipient:       []byte("bob"),
+			}},
+			BindingSignature: make([]byte, 96),
+			TotalValue:       make([]byte, 32),
+			Inputs: []*token.IssueActionInput{{
+				ID:    token2.ID{TxId: "tx1", Index: 0},
+				Token: dlogRaw,
+				Migration: &token.MigrationDescription{
+					ValueCommitInX: f32,
+					ValueCommitInY: f32,
+					MigrationProof: []byte{1},
+				},
+			}},
+			TypeRandomness: f32,
+		}
+	}
+
+	require.NoError(t, baseAction().Validate())
+
+	badTR := baseAction()
+	badTR.TypeRandomness = []byte{0x01}
+	require.Error(t, badTR.Validate())
+
+	badX := baseAction()
+	badX.Inputs[0].Migration.ValueCommitInX = nil
+	require.ErrorIs(t, badX.Validate(), token.ErrInvalidUpgradeInput)
+
+	badY := baseAction()
+	badY.Inputs[0].Migration.ValueCommitInY = []byte{1, 2}
+	require.ErrorIs(t, badY.Validate(), token.ErrInvalidUpgradeInput)
+
+	badProof := baseAction()
+	badProof.Inputs[0].Migration.MigrationProof = nil
+	require.ErrorIs(t, badProof.Validate(), token.ErrInvalidUpgradeInput)
 }

@@ -1296,3 +1296,18 @@ func TestValidator(t *testing.T) {
 		})
 	}
 }
+
+func TestValidator_TransferNilGuards(t *testing.T) {
+	var val *validator.Validator
+	require.ErrorIs(t, val.ValidateTransfer(nil), validator.ErrMalformedAction)
+	require.ErrorIs(t, val.TransferZKValidate(context.Background(), nil), validator.ErrMalformedAction)
+	require.ErrorIs(t, val.TransferZKValidate(context.Background(), &validator.Context{}), validator.ErrMalformedAction)
+	require.ErrorIs(t, validator.TransferSignatureValidate(context.Background(), nil), validator.ErrMalformedAction)
+	require.ErrorIs(t, validator.TransferSignatureValidate(context.Background(), &validator.Context{}), validator.ErrMalformedAction)
+	require.Error(t, validator.TransferSignatureValidate(context.Background(), &validator.Context{
+		TransferAction: &snarktoken.TransferAction{
+			Inputs:   []snarktoken.SpendDescription{{}},
+			InputIDs: []*token2.ID{{TxId: "tx1", Index: 0}},
+		},
+	}))
+}

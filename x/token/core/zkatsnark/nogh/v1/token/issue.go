@@ -184,8 +184,8 @@ func (a *IssueAction) validateInputs() error {
 
 		return nil
 	}
-	if len(a.TypeRandomness) == 0 {
-		return errors.New("upgrade issue action must reveal its type randomness")
+	if len(a.TypeRandomness) != fieldElementLen {
+		return errors.Errorf("upgrade issue action type randomness must be %d bytes, got %d", fieldElementLen, len(a.TypeRandomness))
 	}
 	seen := make(map[token2.ID]struct{}, len(a.Inputs))
 	for i, in := range a.Inputs {
@@ -221,6 +221,17 @@ func (a *IssueAction) CheckUpgradeInputKinds() error {
 			}
 
 			return errors.Wrapf(ErrInvalidUpgradeInput, "fabtoken input [%d] carries a migration proof", i)
+		}
+		if in.Migration != nil {
+			if len(in.Migration.ValueCommitInX) != fieldElementLen {
+				return errors.Wrapf(ErrInvalidUpgradeInput, "ZKAT-DLOG input [%d] ValueCommitInX must be %d bytes, got %d", i, fieldElementLen, len(in.Migration.ValueCommitInX))
+			}
+			if len(in.Migration.ValueCommitInY) != fieldElementLen {
+				return errors.Wrapf(ErrInvalidUpgradeInput, "ZKAT-DLOG input [%d] ValueCommitInY must be %d bytes, got %d", i, fieldElementLen, len(in.Migration.ValueCommitInY))
+			}
+			if len(in.Migration.MigrationProof) == 0 {
+				return errors.Wrapf(ErrInvalidUpgradeInput, "ZKAT-DLOG input [%d] MigrationProof must not be empty", i)
+			}
 		}
 	}
 

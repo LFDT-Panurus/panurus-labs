@@ -155,7 +155,9 @@ func (c *MigrationCircuit) Define(api frontend.API) error {
 	bitsTypePed := api.ToBinary(c.TokenTypePed, 255)
 	scalarTypePed := scalarField.FromBits(bitsTypePed...)
 
-	bitsValue := api.ToBinary(c.Value, 255)
+	// Decompose Value to maxBits once: this both constrains 0 <= Value < 2^maxBits
+	// (Constraint Group 3) and supplies the bits to lift Value into emulated Fr.
+	bitsValue := api.ToBinary(c.Value, maxBits)
 	scalarValue := scalarField.FromBits(bitsValue...)
 
 	bitsBF := api.ToBinary(c.RandomnessPed, 255)
@@ -195,14 +197,9 @@ func (c *MigrationCircuit) Define(api frontend.API) error {
 	// ── Constraint Group 3: Range Check ────────────────────────────────
 	// Enforce: 1 <= Value < 2^MaxBits
 	//
-	// Same technique as OutputCircuit: ToBinary decomposes Value into
-	// maxBits bits (implicitly constraining 0 <= Value < 2^maxBits),
-	// and AssertIsDifferent excludes zero. Combined: 1 <= Value < 2^maxBits.
-	//
-	// A redeemed value must satisfy the same bound as any output value, so
-	// that the binding signature's sums cannot wrap around the Jubjub
-	// group order.
-	_ = api.ToBinary(c.Value, maxBits)
+	// The upper bound 0 <= Value < 2^maxBits is already enforced by the
+	// maxBits-wide ToBinary decomposition above; AssertIsDifferent excludes
+	// zero. Combined: 1 <= Value < 2^maxBits.
 	api.AssertIsDifferent(c.Value, 0)
 
 	return nil

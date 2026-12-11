@@ -16,7 +16,10 @@ SPDX-License-Identifier: Apache-2.0
 // I/O of any kind.
 package validator
 
-import "github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+import (
+	dlogvalidator "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/validator"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+)
 
 var (
 	// ErrMalformedAction is returned for any structural violation: wrong
@@ -41,9 +44,10 @@ var (
 	// signature does not verify against the independently-recomputed bvk.
 	ErrInvalidBindingSignature = errors.New("validator: binding signature invalid")
 
-	// ErrUnauthorizedIssuer is returned when an IssueAction's issuer is
-	// not present in PublicParams.Issuers().
-	ErrUnauthorizedIssuer = errors.New("validator: issuer not authorized")
+	// ErrUnauthorizedIssuer is returned when an IssueAction's or redeem
+	// TransferAction's issuer is not present in PublicParams.Issuers().
+	// It aliases zkatdlog's sentinel so callers matching either error work.
+	ErrUnauthorizedIssuer = dlogvalidator.ErrIssuerNotAuthorized
 
 	// ErrMigrationNotConfigured is returned for an upgrade issuance of
 	// ZKAT-DLOG outputs when this deployment cannot verify it: no migration
@@ -55,7 +59,4 @@ var (
 var (
 	// ErrInvalidHTLCAction is returned when an HTLC action is invalid.
 	ErrInvalidHTLCAction = errors.New("invalid transfer action: an htlc script only transfers the ownership of a token")
-
-	// ErrHTLCOutputNotFound is returned when the HTLC output is not found.
-	ErrHTLCOutputNotFound = errors.New("invalid transfer action: an htlc script only transfers the ownership of a token, output not found")
 )

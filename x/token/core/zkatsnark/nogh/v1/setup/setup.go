@@ -53,10 +53,6 @@ const (
 // run, or was run without that particular circuit.
 var ErrMissingKey = errors.New("setup: key missing from public parameters")
 
-// ErrNotImplemented is returned for proof-system paths that are declared in
-// PublicParams.ProofSystem but not yet implemented in this package.
-var ErrNotImplemented = errors.New("setup: not yet implemented")
-
 // ── Curve-dependent generator selection ─────────────────────────────────────────
 
 // generatorCoords holds the affine coordinates of V and R generators
@@ -212,7 +208,7 @@ func PedersenGeneratorCoordsFromDLog(legacy *dlogsetup.PublicParams) (PedersenGe
 		return PedersenGeneratorCoords{}, errors.New("setup: nil ZKAT-DLOG public parameters")
 	}
 	if !pp.IsLegacyDLogCurve(legacy.Curve) {
-		return PedersenGeneratorCoords{}, errors.Errorf("setup: ZKAT-DLOG curve [%s] is not BLS12-381", legacy.Curve)
+		return PedersenGeneratorCoords{}, errors.Errorf("setup: ZKAT-DLOG curve [%d] is not BLS12-381", legacy.Curve)
 	}
 	if len(legacy.PedersenGenerators) != 3 {
 		return PedersenGeneratorCoords{}, errors.Errorf("setup: expected 3 ZKAT-DLOG Pedersen generators, got %d", len(legacy.PedersenGenerators))

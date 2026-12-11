@@ -175,3 +175,20 @@ func TestProver_WithMigration_MissingKeyIsError(t *testing.T) {
 	require.Error(t, err, "WithMigration must fail when no migration proving key is configured")
 	require.ErrorIs(t, err, setup.ErrMissingKey)
 }
+
+func TestPrepared_NilGuards(t *testing.T) {
+	_, err := prepared.NewParams(nil)
+	require.Error(t, err)
+
+	_, err = prepared.NewVerifierFrom(nil)
+	require.Error(t, err)
+
+	_, err = prepared.NewVerifierFrom(&prepared.Params{})
+	require.Error(t, err)
+
+	_, err = prepared.NewProverFrom(nil)
+	require.Error(t, err)
+
+	_, err = prepared.NewProverFrom(&prepared.Params{})
+	require.Error(t, err)
+}

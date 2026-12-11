@@ -60,7 +60,7 @@ func (pp *PublicParams) LegacyDLog() (*LegacyDLog, error) {
 		return nil, errors.Wrap(err, "pp: invalid ZKAT-DLOG public parameters")
 	}
 	if !IsLegacyDLogCurve(legacy.Curve) {
-		return nil, errors.Errorf("pp: ZKAT-DLOG public parameters on curve [%s] cannot be upgraded, BLS12-381 is required", legacy.Curve)
+		return nil, errors.Errorf("pp: ZKAT-DLOG public parameters on curve [%d] cannot be upgraded, BLS12-381 is required", legacy.Curve)
 	}
 	digest := sha256.Sum256(pp.LegacyDLogPublicParams)
 

@@ -26,10 +26,24 @@ type Signature[F, P any] struct {
 	S F
 }
 
+// wipeBigInt zeroes the backing word slice of x to avoid leaving secret
+// scalars or nonces in heap memory after use.
+func wipeBigInt(x *big.Int) {
+	if x == nil {
+		return
+	}
+	clear(x.Bits())
+	x.SetInt64(0)
+}
+
 // Sign produces a Schnorr signature over msg using sk.
 // base is the group generator: G for standard key pairs, R for the binding signature.
 // A fresh nonce from crypto/rand is used on every call.
 func (c *Curve[F, PF, P]) Sign(sk F, msg []byte, base P) (Signature[F, P], error) {
+	defer func() {
+		PF(&sk).SetZero()
+	}()
+
 	order := c.g.Order
 	for {
 		kBig, err := rand.Int(rand.Reader, order)
@@ -37,6 +51,8 @@ func (c *Curve[F, PF, P]) Sign(sk F, msg []byte, base P) (Signature[F, P], error
 			return Signature[F, P]{}, errors.Wrapf(err, "schnorr: nonce generation")
 		}
 		if kBig.Sign() == 0 {
+			wipeBigInt(kBig)
+
 			continue
 		}
 
@@ -49,8 +65,13 @@ func (c *Curve[F, PF, P]) Sign(sk F, msg []byte, base P) (Signature[F, P], error
 		sBig := new(big.Int).Sub(kBig, eBig.Mul(eBig, skBig))
 		sBig.Mod(sBig, order)
 
+		wipeBigInt(kBig)
+		wipeBigInt(skBig)
+		wipeBigInt(eBig)
+
 		var s F
 		PF(&s).SetBigInt(sBig) // order < modulus, enforced by New
+		wipeBigInt(sBig)
 
 		return Signature[F, P]{R: nonce, S: s}, nil
 	}
@@ -58,7 +79,15 @@ func (c *Curve[F, PF, P]) Sign(sk F, msg []byte, base P) (Signature[F, P], error
 
 // Verify checks a Schnorr signature: S·base == R - e·pk.
 // For the binding signature, pk is bvk = Σcv_in - Σcv_out.
+// Both pk and sig.R must be non-identity points in the prime-order subgroup.
 func (c *Curve[F, PF, P]) Verify(pk P, msg []byte, sig Signature[F, P], base P) error {
+	if c.Equal(pk, c.Identity()) || !c.g.OnCurve(pk) || !c.Equal(c.g.ScalarMul(pk, c.g.Order), c.Identity()) {
+		return ErrInvalidSignature
+	}
+	if c.Equal(sig.R, c.Identity()) || !c.g.OnCurve(sig.R) || !c.Equal(c.g.ScalarMul(sig.R, c.g.Order), c.Identity()) {
+		return ErrInvalidSignature
+	}
+
 	e := c.challenge(sig.R, pk, msg)
 
 	lhs := c.g.ScalarMul(base, PF(&sig.S).BigInt(new(big.Int)))
@@ -134,6 +163,9 @@ func (c *Curve[F, PF, P]) DeserializeSignature(raw []byte) (Signature[F, P], err
 		return Signature[F, P]{}, errors.Errorf("%s: S must be smaller than the subgroup order", c.g.Name)
 	}
 	r := c.g.NewPoint(rx, ry)
+	if c.Equal(r, c.Identity()) {
+		return Signature[F, P]{}, errors.Errorf("%s: R must not be the identity point", c.g.Name)
+	}
 	if !c.g.OnCurve(r) {
 		return Signature[F, P]{}, errors.Errorf("%s: R is not on the curve", c.g.Name)
 	}
