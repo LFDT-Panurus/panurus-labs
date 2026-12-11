@@ -119,6 +119,11 @@ func TestAuditorCheckIssue(t *testing.T) {
 		{name: "foreign owner type", owner: alice.owner, wantErr: "unsupported owner identity type", mutate: func(a *actions.IssueAction, _ *driver.IssueMetadata) {
 			a.Outputs[0].Owner = foreign
 		}},
+		{name: "issuer omitted in output metadata", owner: alice.owner, wantErr: "issuer in the metadata opening", mutate: func(a *actions.IssueAction, md *driver.IssueMetadata) {
+			op := a.Outputs[0].Op.Clone()
+			op.Issuer = nil
+			md.Outputs[0].OutputMetadata = opBytes(t, op)
+		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,6 +140,12 @@ func TestAuditorCheckIssue(t *testing.T) {
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
+
+	f.pp.SetIssuers([]driver.Identity{f.issuer})
+	a, md := f.issue("USD", []uint64{5}, alice.owner)
+	a.Issuer = []byte("unauth")
+	md.Issuer.Identity = a.Issuer
+	require.ErrorContains(t, f.checkIssue(a, md), "not a recognized issuer")
 }
 
 func TestAuditorCheckTransfer(t *testing.T) {
@@ -150,6 +161,22 @@ func TestAuditorCheckTransfer(t *testing.T) {
 	}{
 		{name: "ok", outputs: []*token.Token{clearToken(bob.owner, "USD", 4), clearToken(alice.owner, "USD", 6)}},
 		{name: "ok redeem", outputs: []*token.Token{clearToken(bob.owner, "USD", 4), clearToken(nil, "USD", 6)}},
+		{
+			name:    "redeem with bogus receiver",
+			outputs: []*token.Token{clearToken(bob.owner, "USD", 4), clearToken(nil, "USD", 6)},
+			wantErr: "must not have receiver",
+			mutate: func(_ *actions.TransferAction, md *driver.TransferMetadata, _ map[string]*token.Token, _ *token.ID) {
+				md.Outputs[1].Receivers = []*driver.AuditableIdentity{{Identity: bob.owner, AuditInfo: bob.ai}}
+			},
+		},
+		{
+			name:    "redeem with bogus audit info",
+			outputs: []*token.Token{clearToken(bob.owner, "USD", 4), clearToken(nil, "USD", 6)},
+			wantErr: "must not have audit info",
+			mutate: func(_ *actions.TransferAction, md *driver.TransferMetadata, _ map[string]*token.Token, _ *token.ID) {
+				md.Outputs[1].OutputAuditInfo = bob.ai
+			},
+		},
 		{name: "sender audit info of another owner", wantErr: "does not match token owner", mutate: func(_ *actions.TransferAction, md *driver.TransferMetadata, _ map[string]*token.Token, _ *token.ID) {
 			md.Inputs[0].Senders[0].AuditInfo = bob.ai
 		}},

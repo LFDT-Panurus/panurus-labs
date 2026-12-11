@@ -31,7 +31,7 @@ func NewVerifier(owner []byte, cas *crypto.OwnerCAs) (*Verifier, error) {
 		return nil, err
 	}
 
-	return &Verifier{e: e, cas: cas}, nil
+	return &Verifier{e: bytes.Clone(e), cas: cas}, nil
 }
 
 // Verify checks that raw is a valid Sig over msg:

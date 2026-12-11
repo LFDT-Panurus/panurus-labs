@@ -159,6 +159,9 @@ func checkType(typ idriver.IdentityType) error {
 
 // DeserializeVerifier returns the verifier of the payload raw.
 func (t *TypedDeserializer) DeserializeVerifier(_ context.Context, typ idriver.IdentityType, raw []byte) (driver.Verifier, error) {
+	if t == nil || t.d == nil {
+		return nil, errors.New("nil deserializer")
+	}
 	if err := checkType(typ); err != nil {
 		return nil, err
 	}
@@ -180,9 +183,12 @@ func (t *TypedDeserializer) GetAuditInfo(ctx context.Context, id driver.Identity
 	if err := checkType(typ); err != nil {
 		return nil, err
 	}
+	if p == nil {
+		return nil, errors.New("nil audit info provider")
+	}
 	ai, err := p.GetAuditInfo(ctx, id)
 	if err != nil {
-		return nil, errors.Wrapf(err, "failed getting audit info for [%s]", id)
+		return nil, errors.Wrapf(err, "failed getting audit info for [%x]", id)
 	}
 
 	return ai, nil
@@ -190,6 +196,10 @@ func (t *TypedDeserializer) GetAuditInfo(ctx context.Context, id driver.Identity
 
 // GetAuditInfoMatcher returns the matcher of the passed audit info.
 func (t *TypedDeserializer) GetAuditInfoMatcher(ctx context.Context, owner driver.Identity, auditInfo []byte) (driver.Matcher, error) {
+	if t == nil || t.d == nil {
+		return nil, errors.New("nil deserializer")
+	}
+
 	return t.d.GetAuditInfoMatcher(ctx, owner, auditInfo)
 }
 

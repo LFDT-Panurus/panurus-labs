@@ -137,8 +137,16 @@ func TestVerifyTransfer(t *testing.T) {
 		{name: "wrong receiver audit info", wantErr: "failed matching audit info", mutate: func(_ *actions.TransferAction, md []*driver.TransferOutputMetadata) {
 			md[0].Receivers[0].AuditInfo = alice.ai
 		}},
+		{name: "spoofed receiver identity", wantErr: "missing from the receivers", mutate: func(_ *actions.TransferAction, md []*driver.TransferOutputMetadata) {
+			md[0].Receivers = []*driver.AuditableIdentity{{Identity: alice.owner, AuditInfo: alice.ai}}
+		}},
+		{name: "nil receiver entry", wantErr: "missing from the receivers", mutate: func(_ *actions.TransferAction, md []*driver.TransferOutputMetadata) {
+			md[0].Receivers = []*driver.AuditableIdentity{nil}
+		}},
 		{name: "foreign owner", wantErr: "unsupported owner identity type", mutate: func(a *actions.TransferAction, _ []*driver.TransferOutputMetadata) {
-			a.Outputs[0].Owner, _ = identity.WrapWithType(1, []byte("x"))
+			var err error
+			a.Outputs[0].Owner, err = identity.WrapWithType(1, []byte("x"))
+			require.NoError(t, err)
 		}},
 	}
 	for _, tc := range tests {
@@ -157,4 +165,11 @@ func TestVerifyTransfer(t *testing.T) {
 		})
 	}
 	require.Error(t, f.transferService(nil).VerifyTransfer(t.Context(), nil, nil))
+
+	l, ids, _ := f.vault("USD", []uint64{10}, alice.owner)
+	a, md, err := f.transfer(l, ids, []*token.Token{clearToken(nil, "USD", 10)})
+	require.NoError(t, err)
+	f.pp.SetIssuers([]driver.Identity{f.issuer})
+	a.Issuer = []byte("unauth")
+	require.ErrorContains(t, f.transferService(l).VerifyTransfer(t.Context(), a, md.Outputs), "not a recognized issuer")
 }

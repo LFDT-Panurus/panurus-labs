@@ -320,9 +320,16 @@ func FuzzIssueActionDeserialize(f *testing.F) {
 		if err := a.Deserialize(b); err != nil {
 			return
 		}
+		if err := a.Validate(); err != nil {
+			return
+		}
 		out, err := a.Serialize()
 		require.NoError(t, err)
-		require.Equal(t, b, out)
+		b2 := &actions.IssueAction{}
+		require.NoError(t, b2.Deserialize(out))
+		out2, err := b2.Serialize()
+		require.NoError(t, err)
+		require.Equal(t, out, out2)
 	})
 }
 

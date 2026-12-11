@@ -7,11 +7,16 @@ SPDX-License-Identifier: Apache-2.0
 package identity
 
 import (
+	"context"
 	"testing"
+
+	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
+	"github.com/stretchr/testify/require"
 )
 
 func FuzzSigDeserialize(f *testing.F) {
-	valid, _ := (&Sig{Cert: []byte("cert"), R: make([]byte, 32), Sigma: []byte("sigma")}).Serialize()
+	valid, err := (&Sig{Cert: []byte("cert"), R: make([]byte, 32), Sigma: []byte("sigma")}).Serialize()
+	require.NoError(f, err)
 	f.Add(valid)
 	f.Add([]byte{})
 	f.Add(valid[:len(valid)/2])
@@ -29,7 +34,8 @@ func FuzzSigDeserialize(f *testing.F) {
 }
 
 func FuzzIdentityDeserialize(f *testing.F) {
-	e, _ := Commit("alice", make([]byte, 32))
+	e, err := Commit("alice", make([]byte, 32))
+	require.NoError(f, err)
 	f.Add(e)
 	f.Add([]byte{})
 	f.Add(e[:31])
@@ -47,7 +53,8 @@ func FuzzIdentityDeserialize(f *testing.F) {
 }
 
 func FuzzAuditInfoDeserialize(f *testing.F) {
-	valid, _ := (&AuditInfo{EID: "alice", R: make([]byte, 32), Cert: []byte("cert")}).Bytes()
+	valid, err := (&AuditInfo{EID: "alice", R: make([]byte, 32), Cert: []byte("cert")}).Bytes()
+	require.NoError(f, err)
 	f.Add(valid)
 	f.Add([]byte{})
 	f.Add(valid[:len(valid)/2])
@@ -61,5 +68,43 @@ func FuzzAuditInfoDeserialize(f *testing.F) {
 		if err != nil || string(again) != string(raw) {
 			t.Fatalf("not canonical: %v", err)
 		}
+	})
+}
+
+func FuzzEIDOpeningDeserialize(f *testing.F) {
+	valid, err := (&EIDOpening{EID: "alice", R: make([]byte, 32)}).Serialize()
+	require.NoError(f, err)
+	f.Add(valid)
+	f.Add([]byte{})
+	f.Add(valid[:len(valid)/2])
+	f.Add(append(append([]byte{}, valid...), 0))
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		o := &EIDOpening{}
+		if err := o.Deserialize(raw); err != nil {
+			return
+		}
+		again, err := o.Serialize()
+		if err != nil || string(again) != string(raw) {
+			t.Fatalf("not canonical: %v", err)
+		}
+	})
+}
+
+func FuzzDeserializerVerifier(f *testing.F) {
+	root := crypto.NewTestCertificate(f, crypto.NewTestCATemplate("root"), nil)
+	cas, err := crypto.NewOwnerCAs([][]byte{root.PEM}, nil)
+	require.NoError(f, err)
+	d, err := NewDeserializer(cas)
+	require.NoError(f, err)
+	e, err := Commit("alice", make([]byte, 32))
+	require.NoError(f, err)
+	f.Add(e, []byte("msg"), []byte("sig"))
+	f.Add([]byte{}, []byte{}, []byte{})
+	f.Fuzz(func(_ *testing.T, id, msg, sig []byte) {
+		v, err := d.DeserializeVerifier(context.Background(), id)
+		if err != nil {
+			return
+		}
+		_ = v.Verify(msg, sig)
 	})
 }

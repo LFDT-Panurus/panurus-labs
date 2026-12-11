@@ -35,12 +35,20 @@ func NewDeserializer(pp *setup.PublicParams, cas *crypto.OwnerCAs) (*Deserialize
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to create the committed-EID deserializer")
 	}
-	des := deserializer.NewTypedVerifierDeserializerMultiplex()
-	des.AddTypedVerifierDeserializer(identity.IdentityType, identity.NewTypedDeserializer(ownerDes))
-	des.AddTypedVerifierDeserializer(htlc2.ScriptType, htlc.NewTypedIdentityDeserializer(ownerDes))
-	des.AddTypedVerifierDeserializer(x509.IdentityType, deserializer.NewTypedIdentityVerifierDeserializer(&x509.IdentityDeserializer{}, &x509.AuditMatcherDeserializer{}))
+	ownerMux := deserializer.NewTypedVerifierDeserializerMultiplex()
+	ownerMux.AddTypedVerifierDeserializer(identity.IdentityType, identity.NewTypedDeserializer(ownerDes))
+	ownerMux.AddTypedVerifierDeserializer(htlc2.ScriptType, htlc.NewTypedIdentityDeserializer(ownerDes))
 
-	return &Deserializer{Deserializer: common.NewDeserializer(des, des, des, des, des)}, nil
+	x509Typed := deserializer.NewTypedIdentityVerifierDeserializer(&x509.IdentityDeserializer{}, &x509.AuditMatcherDeserializer{})
+	x509Mux := deserializer.NewTypedVerifierDeserializerMultiplex()
+	x509Mux.AddTypedVerifierDeserializer(x509.IdentityType, x509Typed)
+
+	auditMux := deserializer.NewTypedVerifierDeserializerMultiplex()
+	auditMux.AddTypedVerifierDeserializer(identity.IdentityType, identity.NewTypedDeserializer(ownerDes))
+	auditMux.AddTypedVerifierDeserializer(htlc2.ScriptType, htlc.NewTypedIdentityDeserializer(ownerDes))
+	auditMux.AddTypedVerifierDeserializer(x509.IdentityType, x509Typed)
+
+	return &Deserializer{Deserializer: common.NewDeserializer(x509Mux, ownerMux, x509Mux, auditMux, ownerMux)}, nil
 }
 
 // EIDRHDeserializer returns enrollment ID and revocation handle behind the owners of token.

@@ -97,7 +97,7 @@ func redeemIssuerSignature(c context.Context, ctx *Context) ([]byte, bool, error
 		return nil, false, nil
 	}
 	issuer := ctx.TransferAction.GetIssuer()
-	if issuer == nil {
+	if issuer.IsNone() {
 		return nil, false, errors.Errorf("on redeem, the action must have an issuer")
 	}
 	if !slices.ContainsFunc(ctx.PP.Issuers(), issuer.Equal) {
@@ -162,7 +162,7 @@ func TransferBalanceValidate(_ context.Context, ctx *Context) error {
 			return errors.Errorf("output [%d] has zero value", i)
 		}
 		if !out.IsRedeem() {
-			if err := checkOwner(ctx.PP, out.Owner, now); err != nil {
+			if err := checkOwner(out.Owner, now, true); err != nil {
 				return errors.Wrapf(err, "invalid owner of output [%d]", i)
 			}
 		}

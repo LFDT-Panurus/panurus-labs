@@ -25,6 +25,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/validator"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
+	"github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 	"github.com/stretchr/testify/assert"
@@ -275,4 +276,32 @@ func TestTransferBalanceValidateHTLCOwner(t *testing.T) {
 	require.NoError(t, run(script(alice, bob)))
 	require.ErrorContains(t, run(script(alice, x509ID)), "must be an eid-commitment identity")
 	require.ErrorContains(t, run(script(x509ID, bob)), "must be an eid-commitment identity")
+
+	// HTLC owner is rejected on issue
+	issueCtx := &validator.Context{
+		PP:                pp,
+		IssueAction:       &actions.IssueAction{Issuer: issuerID, Outputs: []*actions.Output{newOut(t, pp, "USD", 5, script(alice, bob))}},
+		Deserializer:      fakeDeserializer{},
+		SignatureProvider: fakeSigs{},
+	}
+	require.ErrorContains(t, validator.IssueValidate(t.Context(), issueCtx), "htlc owner is not allowed")
+}
+
+func TestActionDeserializerNilRequest(t *testing.T) {
+	_, _, err := (&validator.ActionDeserializer{}).DeserializeActions(nil)
+	require.Error(t, err)
+}
+
+func FuzzActionDeserializer(f *testing.F) {
+	f.Add([]byte(nil), []byte(nil))
+	f.Add([]byte{1, 0, 0, 0, 0}, []byte{1, 0, 0, 0, 0})
+	f.Fuzz(func(_ *testing.T, issueRaw, transferRaw []byte) {
+		tr := &driver.TokenRequest{}
+		tr.Actions = []*driver.TypedAction{
+			{Type: 1, Raw: issueRaw},
+			{Type: 2, Raw: transferRaw},
+		}
+		ad := &validator.ActionDeserializer{Limits: utils.DefaultResourceLimits()}
+		_, _, _ = ad.DeserializeActions(tr)
+	})
 }

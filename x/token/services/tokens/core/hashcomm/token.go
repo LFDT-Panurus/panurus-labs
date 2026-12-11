@@ -72,7 +72,7 @@ func (t *Token) Deserialize(raw []byte) error {
 	if err != nil {
 		return errors.Wrap(err, "failed reading owner")
 	}
-	data, err := r.bytes(MaxFieldLength)
+	data, err := r.bytes(DigestSize)
 	if err != nil {
 		return errors.Wrap(err, "failed reading data")
 	}

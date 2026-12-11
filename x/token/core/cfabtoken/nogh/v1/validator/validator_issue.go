@@ -44,7 +44,7 @@ func IssueValidate(c context.Context, ctx *Context) error {
 		if out.Opening().Value == 0 {
 			return errors.Errorf("output [%d] has zero value", i)
 		}
-		if err := checkOwner(ctx.PP, out.Owner, now); err != nil {
+		if err := checkOwner(out.Owner, now, false); err != nil {
 			return errors.Wrapf(err, "invalid owner of output [%d]", i)
 		}
 	}

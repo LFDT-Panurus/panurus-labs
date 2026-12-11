@@ -72,11 +72,11 @@ func (d *Driver) NewTokenService(tmsID driver.TMSID, publicParams []byte) (drive
 
 	n, err := d.networkProvider.GetNetwork(tmsID.Network, tmsID.Channel)
 	if err != nil {
-		return nil, errors.Errorf("failed getting network [%s]", err)
+		return nil, errors.Wrap(err, "failed getting network")
 	}
 	vault, err := d.vaultProvider.Vault(tmsID.Network, tmsID.Channel, tmsID.Namespace)
 	if err != nil {
-		return nil, errors.Errorf("failed getting vault [%s]", err)
+		return nil, errors.Wrap(err, "failed getting vault")
 	}
 	tmsConfig, err := d.configService.ConfigurationFor(tmsID.Network, tmsID.Channel, tmsID.Namespace)
 	if err != nil {

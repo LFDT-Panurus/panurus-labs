@@ -116,7 +116,7 @@ func (d BaseWalletServiceFactory) newWalletService(
 
 	walletDB, err := storageProvider.WalletStore(tmsID)
 	if err != nil {
-		return nil, errors.Wrapf(err, "failed to get identity storage provider")
+		return nil, errors.Wrapf(err, "failed to open wallet store")
 	}
 	signerRouter.SetConfIDResolver(walletDB)
 	des, err := NewDeserializer(ppp, cas)

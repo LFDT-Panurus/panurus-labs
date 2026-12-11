@@ -111,6 +111,12 @@ func (o *EIDOpening) Serialize() ([]byte, error) {
 // Deserialize strictly decodes an opening produced by Serialize.
 // It rejects trailing bytes, non-canonical encodings, and a wrong-length R.
 func (o *EIDOpening) Deserialize(raw []byte) error {
+	if o == nil {
+		return errors.New("nil opening")
+	}
+	if len(raw) > MaxEIDLength+maxRLen+64 {
+		return errors.New("opening too large")
+	}
 	var a eidOpeningASN1
 	if err := marshal.UnmarshalCanonicalDER(raw, &a); err != nil {
 		return errors.Wrap(err, "invalid opening encoding")

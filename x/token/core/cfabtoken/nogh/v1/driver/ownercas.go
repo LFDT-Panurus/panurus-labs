@@ -77,7 +77,13 @@ func OwnerCAsFromPP(pp *setup.PublicParams) (*crypto.OwnerCAs, error) {
 func concat(items [][]byte) []byte {
 	var out []byte
 	for _, it := range items {
+		if len(it) == 0 {
+			continue
+		}
 		out = append(out, it...)
+		if it[len(it)-1] != '\n' {
+			out = append(out, '\n')
+		}
 	}
 
 	return out

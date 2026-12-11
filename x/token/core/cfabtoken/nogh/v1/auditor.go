@@ -141,6 +141,9 @@ func IssueAuditValidate() ValidateIssueAuditFunc {
 		if auditCtx.Deserializer == nil {
 			return errors.Errorf("deserializer is nil")
 		}
+		if issuers := auditCtx.PP.Issuers(); len(issuers) != 0 && !slices.ContainsFunc(issuers, action.Issuer.Equal) {
+			return errors.Errorf("issuer [%s] is not a recognized issuer", action.Issuer)
+		}
 		var typ token.Type
 		for j, out := range action.Outputs {
 			if out.IsRedeem() {
@@ -151,7 +154,7 @@ func IssueAuditValidate() ValidateIssueAuditFunc {
 			} else if out.Op.Type != typ {
 				return errors.Errorf("output [%d] type [%s] does not match type [%s]", j, out.Op.Type, typ)
 			}
-			if err := auditOutput(ctx, auditCtx.Deserializer, auditCtx.PP, j, out, metadata.Outputs[j], action.Issuer); err != nil {
+			if err := auditOutput(ctx, auditCtx.Deserializer, auditCtx.PP, j, out, metadata.Outputs[j], action.Issuer, false); err != nil {
 				return err
 			}
 		}
@@ -188,7 +191,7 @@ func TransferAuditValidate() ValidateTransferAuditFunc {
 			return errors.Wrapf(err, "transfer action inputs do not match metadata")
 		}
 		for j, out := range action.Outputs {
-			if err := auditOutput(ctx, auditCtx.Deserializer, pp, j, out, metadata.Outputs[j], nil); err != nil {
+			if err := auditOutput(ctx, auditCtx.Deserializer, pp, j, out, metadata.Outputs[j], nil, true); err != nil {
 				return err
 			}
 		}
@@ -219,7 +222,7 @@ type outputMetadata struct {
 // auditOutput checks the j-th output of an action against its metadata: the commitment opens to the opening
 // of the action and of the metadata, and, unless the output is a redeem, the owner is valid and the audit info
 // of the owner and of its recipients matches (commitment opening, certificate eid, certificate chain).
-func auditOutput(ctx context.Context, des driver.Deserializer, pp *setup.PublicParams, j int, out *actions.Output, om any, issuer []byte) error {
+func auditOutput(ctx context.Context, des driver.Deserializer, pp *setup.PublicParams, j int, out *actions.Output, om any, issuer []byte, allowHTLC bool) error {
 	md, err := toOutputMetadata(om)
 	if err != nil {
 		return errors.WithMessagef(err, "output [%d]", j)
@@ -237,39 +240,13 @@ func auditOutput(ctx context.Context, des driver.Deserializer, pp *setup.PublicP
 		return errors.Errorf("output [%d] has zero value", j)
 	}
 	if out.IsRedeem() {
-		return nil
+		return checkRedeemMetadata(j, md.OutputAuditInfo, md.Receivers)
 	}
-	if err := checkOwner(pp, out.Owner); err != nil {
+	if err := checkOwner(out.Owner, allowHTLC); err != nil {
 		return errors.WithMessagef(err, "invalid owner of output [%d]", j)
 	}
-	if len(md.OutputAuditInfo) == 0 {
-		return errors.Errorf("output [%d] has no audit info", j)
-	}
-	if err := des.MatchIdentity(ctx, out.Owner, md.OutputAuditInfo); err != nil {
-		return errors.Wrapf(err, "audit info of output [%d] does not match its owner", j)
-	}
-	expected, err := des.Recipients(out.Owner)
-	if err != nil {
-		return errors.Wrapf(err, "failed getting recipients of output [%d]", j)
-	}
-	if len(md.Receivers) != len(expected) {
-		return errors.Errorf("output [%d] has [%d] receivers, expected [%d]", j, len(md.Receivers), len(expected))
-	}
-	for _, e := range expected {
-		if !slices.ContainsFunc(md.Receivers, func(r *driver.AuditableIdentity) bool { return r != nil && bytes.Equal(r.Identity, e) }) {
-			return errors.Errorf("recipient [%s] of output [%d] missing from the receivers", e, j)
-		}
-	}
-	for _, r := range md.Receivers {
-		if r == nil || len(r.AuditInfo) == 0 {
-			return errors.Errorf("receiver of output [%d] has no audit info", j)
-		}
-		if err := des.MatchIdentity(ctx, r.Identity, r.AuditInfo); err != nil {
-			return errors.Wrapf(err, "audit info of a receiver of output [%d] does not match", j)
-		}
-	}
 
-	return nil
+	return verifyOutputReceivers(ctx, des, j, out.Owner, md.OutputAuditInfo, md.Receivers)
 }
 
 func toOutputMetadata(om any) (*outputMetadata, error) {

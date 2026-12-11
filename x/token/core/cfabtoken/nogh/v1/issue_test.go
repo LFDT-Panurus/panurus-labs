@@ -90,8 +90,19 @@ func TestVerifyIssue(t *testing.T) {
 			op.Issuer = []byte("another issuer")
 			md[0].OutputMetadata = opBytes(t, op)
 		}},
+		{name: "issuer omitted in metadata", wantErr: "issuer in the metadata opening", mutate: func(a *actions.IssueAction, md []*driver.IssueOutputMetadata) {
+			op := a.Outputs[0].Op.Clone()
+			op.Issuer = nil
+			md[0].OutputMetadata = opBytes(t, op)
+		}},
 		{name: "wrong receiver audit info", wantErr: "failed matching audit info", mutate: func(_ *actions.IssueAction, md []*driver.IssueOutputMetadata) {
 			md[0].Receivers[0].AuditInfo = bob.ai
+		}},
+		{name: "spoofed receiver identity", wantErr: "missing from the receivers", mutate: func(_ *actions.IssueAction, md []*driver.IssueOutputMetadata) {
+			md[0].Receivers = []*driver.AuditableIdentity{{Identity: bob.owner, AuditInfo: bob.ai}}
+		}},
+		{name: "nil receiver entry", wantErr: "missing from the receivers", mutate: func(_ *actions.IssueAction, md []*driver.IssueOutputMetadata) {
+			md[0].Receivers = []*driver.AuditableIdentity{nil}
 		}},
 		{name: "no receivers", wantErr: "missing receivers", mutate: func(_ *actions.IssueAction, md []*driver.IssueOutputMetadata) {
 			md[0].Receivers = nil
@@ -100,7 +111,9 @@ func TestVerifyIssue(t *testing.T) {
 			a.Outputs[0].Op.Value++
 		}},
 		{name: "foreign owner", wantErr: "unsupported owner identity type", mutate: func(a *actions.IssueAction, _ []*driver.IssueOutputMetadata) {
-			a.Outputs[0].Owner, _ = identity.WrapWithType(1, []byte("x"))
+			var err error
+			a.Outputs[0].Owner, err = identity.WrapWithType(1, []byte("x"))
+			require.NoError(t, err)
 		}},
 		{name: "redeem output", wantErr: "cannot be a redeem", mutate: func(a *actions.IssueAction, _ []*driver.IssueOutputMetadata) {
 			a.Outputs[0].Owner = nil
@@ -122,4 +135,8 @@ func TestVerifyIssue(t *testing.T) {
 	require.Error(t, f.issueService().VerifyIssue(t.Context(), nil, nil))
 	a, md := f.issue("USD", []uint64{5}, alice.owner)
 	require.ErrorContains(t, f.issueService().VerifyIssue(t.Context(), a, append(md.Outputs, nil)), "does not match number of metadata")
+
+	f.pp.SetIssuers([]driver.Identity{f.issuer})
+	unauth := &actions.IssueAction{Issuer: []byte("unauth"), Outputs: a.Outputs}
+	require.ErrorContains(t, f.issueService().VerifyIssue(t.Context(), unauth, md.Outputs), "not a recognized issuer")
 }

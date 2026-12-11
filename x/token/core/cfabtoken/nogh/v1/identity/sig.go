@@ -7,6 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 package identity
 
 import (
+	"bytes"
+
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/marshal"
@@ -85,7 +87,7 @@ func NewSigner(inner driver.Signer, cert, r []byte) (*Signer, error) {
 	if inner == nil {
 		return nil, errors.New("nil signer")
 	}
-	s := &Signer{inner: inner, cert: cert, r: r}
+	s := &Signer{inner: inner, cert: bytes.Clone(cert), r: bytes.Clone(r)}
 	if err := (&Sig{Cert: cert, R: r, Sigma: []byte{0}}).check(); err != nil {
 		return nil, err
 	}

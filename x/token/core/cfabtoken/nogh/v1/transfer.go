@@ -9,6 +9,7 @@ package v1
 import (
 	"context"
 	"math/bits"
+	"slices"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/actions"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/setup"
@@ -190,7 +191,7 @@ func (s *TransferService) buildOutputs(ctx context.Context, pp *setup.PublicPara
 		}
 		if len(o.Owner) == 0 {
 			isRedeem = true
-		} else if err := checkOwner(pp, o.Owner); err != nil {
+		} else if err := checkOwner(o.Owner, true); err != nil {
 			return nil, nil, false, 0, errors.WithMessagef(err, "invalid owner of output [%d]", i)
 		}
 		out, opRaw, err := newOutput(o.Owner, typ, v)
@@ -269,24 +270,43 @@ func (s *TransferService) VerifyTransfer(ctx context.Context, tr driver.Transfer
 	}
 	for i, out := range action.Outputs {
 		om := outputMetadata[i]
-		// Metadata can be absent for outputs filtered by enrollment ID (see fabtoken).
-		if out.IsRedeem() || om == nil || (len(om.OutputMetadata) == 0 && len(om.Receivers) == 0) {
+		if out.IsRedeem() {
+			if om == nil {
+				continue
+			}
+			if len(om.OutputMetadata) != 0 {
+				if err := matchOpeningBytes(om.OutputMetadata, out.Op, nil); err != nil {
+					return errors.WithMessagef(err, "output [%d] metadata", i)
+				}
+			}
+			if err := checkRedeemMetadata(i, om.OutputAuditInfo, om.Receivers); err != nil {
+				return err
+			}
+
 			continue
+		}
+		// Metadata can be absent for outputs filtered by enrollment ID (see fabtoken).
+		if om == nil || (len(om.OutputMetadata) == 0 && len(om.OutputAuditInfo) == 0 && len(om.Receivers) == 0) {
+			continue
+		}
+		if len(om.OutputMetadata) == 0 {
+			return errors.Errorf("output [%d] has no opening in the metadata", i)
 		}
 		if err := matchOpeningBytes(om.OutputMetadata, out.Op, nil); err != nil {
 			return errors.WithMessagef(err, "output [%d] metadata", i)
 		}
-		if len(om.Receivers) == 0 {
-			return errors.Errorf("missing receivers metadata for output [%d]", i)
-		}
-		for _, receiver := range om.Receivers {
-			if err := s.Deserializer.MatchIdentity(ctx, receiver.Identity, receiver.AuditInfo); err != nil {
-				return errors.Wrapf(err, "failed matching audit info for receiver of output [%d]", i)
-			}
+		if err := verifyOutputReceivers(ctx, s.Deserializer, i, out.Owner, om.OutputAuditInfo, om.Receivers); err != nil {
+			return err
 		}
 	}
-	if action.IsRedeem() && len(action.GetIssuer()) == 0 && len(pp.Issuers()) > 0 {
-		return errors.Errorf("transfer action redeems tokens but does not carry an issuer identity")
+	if action.IsRedeem() && len(pp.Issuers()) > 0 {
+		issuer := action.GetIssuer()
+		if len(issuer) == 0 {
+			return errors.Errorf("transfer action redeems tokens but does not carry an issuer identity")
+		}
+		if !slices.ContainsFunc(pp.Issuers(), issuer.Equal) {
+			return errors.Errorf("issuer [%s] is not a recognized issuer", issuer)
+		}
 	}
 
 	return nil
@@ -320,7 +340,7 @@ func checkBalance(pp *setup.PublicParams, action *actions.TransferAction) error 
 			return errors.Errorf("output [%d] has zero value", i)
 		}
 		if !out.IsRedeem() {
-			if err := checkOwner(pp, out.Owner); err != nil {
+			if err := checkOwner(out.Owner, true); err != nil {
 				return errors.WithMessagef(err, "invalid owner of output [%d]", i)
 			}
 		}

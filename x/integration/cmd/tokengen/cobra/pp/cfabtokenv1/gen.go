@@ -98,6 +98,9 @@ func Gen(args *GeneratorArgs) ([]byte, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "failed setting up public parameters")
 	}
+	if len(args.Auditors) > 1 {
+		return nil, errors.Errorf("cfabtoken supports at most one auditor, got [%d]", len(args.Auditors))
+	}
 	if err := common.SetupIssuersAndAuditors(pp, args.Auditors, args.Issuers); err != nil {
 		return nil, err
 	}

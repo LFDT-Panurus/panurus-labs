@@ -69,6 +69,9 @@ func (s *TokensService) Deobfuscate(_ context.Context, output driver.TokenOutput
 	if err := op.Deserialize(outputMetadata); err != nil {
 		return nil, nil, nil, "", errors.Wrap(err, "failed unmarshalling token information")
 	}
+	if op.Value == 0 {
+		return nil, nil, nil, "", errors.New("token value cannot be zero")
+	}
 	if op.Value > s.pp.MaxTokenValue() {
 		return nil, nil, nil, "", errors.Errorf("value [%d] exceeds the maximum [%d]", op.Value, s.pp.MaxTokenValue())
 	}
@@ -76,9 +79,12 @@ func (s *TokensService) Deobfuscate(_ context.Context, output driver.TokenOutput
 	if err != nil {
 		return nil, nil, nil, "", errors.Wrap(err, "failed to deobfuscate token")
 	}
-	recipients, err := s.Recipients(output)
-	if err != nil {
-		return nil, nil, nil, "", err
+	var recipients []driver.Identity
+	if !tok.IsRedeem() {
+		recipients, err = s.IdentityDeserializer.Recipients(tok.Owner)
+		if err != nil {
+			return nil, nil, nil, "", errors.Wrapf(err, "failed to get recipients")
+		}
 	}
 
 	var issuer driver.Identity

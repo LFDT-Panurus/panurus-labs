@@ -10,6 +10,7 @@ package v1
 import (
 	"bytes"
 	"context"
+	"slices"
 	"time"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/actions"
@@ -106,7 +107,7 @@ func (s *IssueService) issueOutput(ctx context.Context, pp *setup.PublicParams, 
 	if v > pp.MaxTokenValue() {
 		return nil, nil, errors.Errorf("output [%d] value [%d] exceeds the maximum [%d]", i, v, pp.MaxTokenValue())
 	}
-	if err := checkOwner(pp, owner); err != nil {
+	if err := checkOwner(owner, false); err != nil {
 		return nil, nil, errors.WithMessagef(err, "invalid owner of output [%d]", i)
 	}
 	out, _, err := newOutput(owner, tokenType, v)
@@ -153,6 +154,9 @@ func (s *IssueService) VerifyIssue(ctx context.Context, ia driver.IssueAction, m
 	}
 
 	pp := s.PublicParamsManager.PublicParams()
+	if issuers := pp.Issuers(); len(issuers) != 0 && !slices.ContainsFunc(issuers, action.Issuer.Equal) {
+		return errors.Errorf("issuer [%s] is not a recognized issuer", action.Issuer)
+	}
 	for i, out := range action.Outputs {
 		if err := checkCommitment(pp, out.Data, out.Op); err != nil {
 			return errors.WithMessagef(err, "invalid output [%d]", i)
@@ -163,24 +167,22 @@ func (s *IssueService) VerifyIssue(ctx context.Context, ia driver.IssueAction, m
 		if out.IsRedeem() {
 			return errors.Errorf("output [%d] of an issue action cannot be a redeem", i)
 		}
-		if err := checkOwner(pp, out.Owner); err != nil {
+		if err := checkOwner(out.Owner, false); err != nil {
 			return errors.WithMessagef(err, "invalid owner of output [%d]", i)
 		}
 		// Metadata can be absent for outputs filtered by enrollment ID (see fabtoken).
 		om := metadata[i]
-		if om == nil || len(om.OutputMetadata) == 0 {
+		if om == nil || (len(om.OutputMetadata) == 0 && len(om.OutputAuditInfo) == 0 && len(om.Receivers) == 0) {
 			continue
+		}
+		if len(om.OutputMetadata) == 0 {
+			return errors.Errorf("output [%d] has no opening in the metadata", i)
 		}
 		if err := matchOpeningBytes(om.OutputMetadata, out.Op, action.Issuer); err != nil {
 			return errors.WithMessagef(err, "output [%d] metadata", i)
 		}
-		if len(om.Receivers) == 0 {
-			return errors.Errorf("missing receivers metadata for output [%d]", i)
-		}
-		for _, receiver := range om.Receivers {
-			if err := s.Deserializer.MatchIdentity(ctx, receiver.Identity, receiver.AuditInfo); err != nil {
-				return errors.Wrapf(err, "failed matching audit info for receiver of output [%d]", i)
-			}
+		if err := verifyOutputReceivers(ctx, s.Deserializer, i, out.Owner, om.OutputAuditInfo, om.Receivers); err != nil {
+			return err
 		}
 	}
 
@@ -236,25 +238,78 @@ func matchOpeningBytes(raw []byte, op *ctoken.Opening, issuer []byte) error {
 	if got.Type != op.Type || got.Value != op.Value || !bytes.Equal(got.BF, op.BF) {
 		return errors.New("opening in metadata does not match the action")
 	}
-	// the issuer is not part of the commitment: it must be absent or the one of the action
-	if len(got.Issuer) != 0 && !bytes.Equal(got.Issuer, issuer) {
+	// the issuer is not part of the commitment: it must match the action issuer (empty for transfers, action.Issuer for issues)
+	if !bytes.Equal(got.Issuer, issuer) {
 		return errors.New("issuer in the metadata opening does not match the action issuer")
 	}
 
 	return nil
 }
 
-// checkOwner checks that owner is an eid-commitment identity, or an HTLC script whose sender and
-// recipient are eid-commitment identities.
-func checkOwner(pp *setup.PublicParams, owner []byte) error {
+// verifyOutputReceivers checks that outputAuditInfo matches owner and that receivers match
+// the expected recipients of owner with valid audit infos.
+func verifyOutputReceivers(ctx context.Context, des driver.Deserializer, j int, owner, outputAuditInfo []byte, receivers []*driver.AuditableIdentity) error {
+	if len(outputAuditInfo) == 0 {
+		return errors.Errorf("output [%d] has no audit info", j)
+	}
+	if err := des.MatchIdentity(ctx, owner, outputAuditInfo); err != nil {
+		return errors.Wrapf(err, "audit info of output [%d] does not match its owner", j)
+	}
+	expected, err := des.Recipients(owner)
+	if err != nil {
+		return errors.Wrapf(err, "failed getting recipients of output [%d]", j)
+	}
+	if len(receivers) != len(expected) {
+		return errors.Errorf("missing receivers: output [%d] has [%d] receivers, expected [%d]", j, len(receivers), len(expected))
+	}
+	for _, e := range expected {
+		if !slices.ContainsFunc(receivers, func(r *driver.AuditableIdentity) bool { return r != nil && bytes.Equal(r.Identity, e) }) {
+			return errors.Errorf("recipient [%s] of output [%d] missing from the receivers", e, j)
+		}
+	}
+	for _, r := range receivers {
+		if r == nil || len(r.AuditInfo) == 0 {
+			return errors.Errorf("receiver of output [%d] has no audit info", j)
+		}
+		if err := des.MatchIdentity(ctx, r.Identity, r.AuditInfo); err != nil {
+			return errors.Wrapf(err, "failed matching audit info for receiver of output [%d] (does not match)", j)
+		}
+	}
+
+	return nil
+}
+
+// checkRedeemMetadata checks that a redeem output carries no owner audit info and no non-empty receivers.
+func checkRedeemMetadata(j int, outputAuditInfo []byte, receivers []*driver.AuditableIdentity) error {
+	if len(outputAuditInfo) != 0 {
+		return errors.Errorf("redeem output [%d] must not have audit info", j)
+	}
+	for _, r := range receivers {
+		if r == nil {
+			continue
+		}
+		if len(r.Identity) != 0 || len(r.AuditInfo) != 0 {
+			return errors.Errorf("redeem output [%d] must not have receiver identity or audit info", j)
+		}
+	}
+
+	return nil
+}
+
+// checkOwner checks that owner is an eid-commitment identity, or (when allowHTLC is true) an HTLC script
+// whose sender and recipient are eid-commitment identities.
+func checkOwner(owner []byte, allowHTLC bool) error {
 	typed, err := identity.UnmarshalTypedIdentity(owner)
 	if err != nil {
 		return errors.Wrap(err, "invalid owner")
 	}
 	switch typed.Type {
 	case cid.CommittedEIDIdentityType:
-		return checkEIDIdentity(pp, typed)
+		return checkEIDIdentity(typed)
 	case htlc.ScriptType:
+		if !allowHTLC {
+			return errors.New("htlc owner is not allowed in this action")
+		}
 		script := &htlc.Script{}
 		if err := json.Unmarshal(typed.Identity, script); err != nil {
 			return errors.Wrap(err, "invalid htlc script")
@@ -262,16 +317,23 @@ func checkOwner(pp *setup.PublicParams, owner []byte) error {
 		if err := script.Validate(time.Now()); err != nil {
 			return errors.Wrap(err, "htlc script invalid")
 		}
-		for name, id := range map[string][]byte{"sender": script.Sender, "recipient": script.Recipient} {
-			t, err := identity.UnmarshalTypedIdentity(id)
+		parties := []struct {
+			name string
+			id   []byte
+		}{
+			{"sender", script.Sender},
+			{"recipient", script.Recipient},
+		}
+		for _, p := range parties {
+			t, err := identity.UnmarshalTypedIdentity(p.id)
 			if err != nil {
-				return errors.Wrapf(err, "invalid htlc %s", name)
+				return errors.Wrapf(err, "invalid htlc %s", p.name)
 			}
 			if t.Type != cid.CommittedEIDIdentityType {
-				return errors.Errorf("htlc %s must be an eid-commitment identity, got type [%d]", name, t.Type)
+				return errors.Errorf("htlc %s must be an eid-commitment identity, got type [%d]", p.name, t.Type)
 			}
-			if err := checkEIDIdentity(pp, t); err != nil {
-				return errors.Wrapf(err, "invalid htlc %s", name)
+			if err := checkEIDIdentity(t); err != nil {
+				return errors.Wrapf(err, "invalid htlc %s", p.name)
 			}
 		}
 
@@ -281,7 +343,7 @@ func checkOwner(pp *setup.PublicParams, owner []byte) error {
 	}
 }
 
-func checkEIDIdentity(pp *setup.PublicParams, typed *identity.TypedIdentity) error {
+func checkEIDIdentity(typed *identity.TypedIdentity) error {
 	_, err := cid.ParseCommitment(typed.Identity)
 
 	return errors.Wrap(err, "invalid eid commitment")

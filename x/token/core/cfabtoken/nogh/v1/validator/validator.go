@@ -41,6 +41,9 @@ type ActionDeserializer struct {
 
 // DeserializeActions deserializes the issue and transfer actions of tr.
 func (a *ActionDeserializer) DeserializeActions(tr *driver.TokenRequest) ([]*actions.IssueAction, []*actions.TransferAction, error) {
+	if tr == nil {
+		return nil, nil, common.ErrNilTokenRequest
+	}
 	issues := tr.GetIssues()
 	issueActions := make([]*actions.IssueAction, len(issues))
 	for i := range issues {

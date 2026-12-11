@@ -144,11 +144,22 @@ func (r *reader) u64() (uint64, error) {
 }
 
 func (r *reader) bytes() ([]byte, error) {
+	return r.bytesMax(MaxFieldLength, nil)
+}
+
+func (r *reader) bytesMax(limit int, tooLong error) ([]byte, error) {
 	n, err := r.u32()
 	if err != nil {
 		return nil, err
 	}
 	if n > MaxFieldLength {
+		return nil, errors.Errorf("field too long [%d]", n)
+	}
+	if limit < 0 || uint64(n) > uint64(limit) {
+		if tooLong != nil {
+			return nil, errors.Wrapf(tooLong, "limit [%d] bytes", limit)
+		}
+
 		return nil, errors.Errorf("field too long [%d]", n)
 	}
 	if uint64(len(r.b)) < uint64(n) {
@@ -166,7 +177,7 @@ func (r *reader) count(max int, tooMany error) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if uint64(n) > uint64(max) { //nolint:gosec // max is a non-negative limit
+	if max < 0 || uint64(n) > uint64(max) {
 		return 0, errors.Wrapf(tooMany, "limit [%d]", max)
 	}
 
@@ -183,19 +194,13 @@ func (r *reader) metadata(l utils.ResourceLimits) (map[string][]byte, error) {
 	}
 	m := make(map[string][]byte, n)
 	for range n {
-		k, err := r.bytes()
+		k, err := r.bytesMax(l.MaxMetadataKeyBytes, ErrMetadataKeyTooLarge)
 		if err != nil {
 			return nil, errors.Wrap(err, "failed reading metadata key")
 		}
-		if len(k) > l.MaxMetadataKeyBytes {
-			return nil, errors.Wrapf(ErrMetadataKeyTooLarge, "limit [%d] bytes", l.MaxMetadataKeyBytes)
-		}
-		v, err := r.bytes()
+		v, err := r.bytesMax(l.MaxMetadataValueBytes, ErrMetadataValueTooLarge)
 		if err != nil {
 			return nil, errors.Wrap(err, "failed reading metadata value")
-		}
-		if len(v) > l.MaxMetadataValueBytes {
-			return nil, errors.Wrapf(ErrMetadataValueTooLarge, "limit [%d] bytes", l.MaxMetadataValueBytes)
 		}
 		if _, dup := m[string(k)]; dup {
 			return nil, errors.New("duplicate metadata key")

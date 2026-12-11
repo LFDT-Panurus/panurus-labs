@@ -327,9 +327,23 @@ func TestDeserializerAndMatcher(t *testing.T) {
 	require.NoError(t, v.Verify(msg, sig))
 	_, err = td.DeserializeVerifier(t.Context(), 7, e)
 	require.Error(t, err)
-	wrongTyped, _ := identity.WrapWithType(7, e)
+	wrongTyped, err := identity.WrapWithType(7, e)
+	require.NoError(t, err)
 	_, err = d.DeserializeVerifier(t.Context(), wrongTyped)
 	require.Error(t, err)
+
+	// nil guards on TypedDeserializer
+	_, err = NewTypedDeserializer(nil).DeserializeVerifier(t.Context(), IdentityType, e)
+	require.Error(t, err)
+	_, err = NewTypedDeserializer(nil).GetAuditInfoMatcher(t.Context(), typed, nil)
+	require.Error(t, err)
+	_, err = td.GetAuditInfo(t.Context(), typed, IdentityType, e, nil)
+	require.Error(t, err)
+
+	// nil receiver and oversized input on EIDOpening.Deserialize
+	var nilOpening *EIDOpening
+	require.Error(t, nilOpening.Deserialize([]byte{0x30, 0x00}))
+	require.Error(t, (&EIDOpening{}).Deserialize(make([]byte, MaxEIDLength+maxRLen+65)))
 
 	rec, err := td.Recipients(typed, IdentityType, e)
 	require.NoError(t, err)
@@ -339,12 +353,17 @@ func TestDeserializerAndMatcher(t *testing.T) {
 	aiRaw, err := ai.Bytes()
 	require.NoError(t, err)
 
-	other, _ := Commit("alice", f.rand(t))
-	wrongEIDCom, _ := Commit("bob", r)
-	bobAI, _ := (&AuditInfo{EID: "alice", R: r, Cert: bob.PEM}).Bytes() // cert eid != EID
+	other, err := Commit("alice", f.rand(t))
+	require.NoError(t, err)
+	wrongEIDCom, err := Commit("bob", r)
+	require.NoError(t, err)
+	bobAI, err := (&AuditInfo{EID: "alice", R: r, Cert: bob.PEM}).Bytes() // cert eid != EID
+	require.NoError(t, err)
 	untrusted := crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate("alice"), nil)
-	untrustedAI, _ := (&AuditInfo{EID: "alice", R: r, Cert: untrusted.PEM}).Bytes()
-	wrongR, _ := (&AuditInfo{EID: "alice", R: f.rand(t), Cert: alice.PEM}).Bytes()
+	untrustedAI, err := (&AuditInfo{EID: "alice", R: r, Cert: untrusted.PEM}).Bytes()
+	require.NoError(t, err)
+	wrongR, err := (&AuditInfo{EID: "alice", R: f.rand(t), Cert: alice.PEM}).Bytes()
+	require.NoError(t, err)
 	shortR := marshalAuditInfo(t, &AuditInfo{EID: "alice", R: r[:31], Cert: alice.PEM})
 
 	tests := []struct {
@@ -438,7 +457,8 @@ func TestHTLCComposition(t *testing.T) {
 	_, err = h.DeserializeVerifier(t.Context(), IdentityType, e)
 	require.Error(t, err)
 
-	aiRaw, _ := (&AuditInfo{EID: "alice", R: r, Cert: alice.PEM}).Bytes()
+	aiRaw, err := (&AuditInfo{EID: "alice", R: r, Cert: alice.PEM}).Bytes()
+	require.NoError(t, err)
 	m := &htlc.AuditInfoMatcher{AuditInfo: []byte(`{"Sender":null,"Recipient":null}`), Deserializer: d}
 	require.Error(t, m.Match(t.Context(), []byte("junk")))
 	require.NoError(t, d.MatchIdentity(t.Context(), typed, aiRaw))

@@ -390,6 +390,14 @@ jobs:
             dir: ./x/token/core/cfabtoken
             pkg: ./nogh/v1/identity
             func: FuzzAuditInfoDeserialize
+          - name: cfabtoken-identity-eid-opening-deserialize
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/identity
+            func: FuzzEIDOpeningDeserialize
+          - name: cfabtoken-identity-deserializer-verifier
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/identity
+            func: FuzzDeserializerVerifier
           - name: cfabtoken-actions-issue-action-deserialize
             dir: ./x/token/core/cfabtoken
             pkg: ./nogh/v1/actions
@@ -402,6 +410,18 @@ jobs:
             dir: ./x/token/core/cfabtoken
             pkg: ./nogh/v1/setup
             func: FuzzPublicParams
+          - name: cfabtoken-setup-public-params-from-bytes
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/setup
+            func: FuzzPublicParamsFromBytes
+          - name: cfabtoken-validator-action-deserializer
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/validator
+            func: FuzzActionDeserializer
+          - name: cfabtoken-driver-owner-cas-from-pp
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/driver
+            func: FuzzOwnerCAsFromPP
 
     steps:
       - name: Checkout code
@@ -410,8 +430,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: "x/token/core/cfabtoken/go.mod"
-          cache-dependency-path: "x/token/core/cfabtoken/go.sum"
+          go-version-file: "${{ matrix.dir }}/go.mod"
+          cache-dependency-path: "${{ matrix.dir }}/go.sum"
 
       - name: Restore fuzz corpus cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

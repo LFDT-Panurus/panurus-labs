@@ -10,6 +10,7 @@ package setup
 import (
 	"bytes"
 	stdjson "encoding/json"
+	"io"
 
 	"github.com/LFDT-Panurus/panurus/token/core"
 	encoding "github.com/LFDT-Panurus/panurus/token/core/common/encoding/pp"
@@ -168,7 +169,7 @@ func (p *PublicParams) FromBytes(data []byte) error {
 	if err := dec.Decode(s); err != nil {
 		return errors.Wrap(err, "failed to unmarshal public parameters")
 	}
-	if dec.More() {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("trailing data after the public parameters")
 	}
 	// the inner name and version must agree with the receiver, which Deserialize checked against the identifier
@@ -243,10 +244,13 @@ func (p *PublicParams) SetIssuers(ids []driver.Identity) {
 }
 
 // SetAuditors sets the auditor to ids[0]; only one auditor is supported.
-// It fails, leaving the auditor untouched, if ids is empty.
+// It fails, leaving the auditor untouched, if ids is empty or has more than one entry.
 func (p *PublicParams) SetAuditors(ids []driver.Identity) error {
 	if len(ids) == 0 {
 		return errors.New("no auditor identities provided")
+	}
+	if len(ids) > 1 {
+		return errors.Errorf("only one auditor is supported, got [%d]", len(ids))
 	}
 	p.Auditor = ids[0]
 
@@ -285,6 +289,11 @@ func (p *PublicParams) Validate() error {
 	}
 	if mt := maxToken(p.QuantityPrecision); p.MaxToken > mt {
 		return errors.Errorf("max token value is invalid [%d]>[%d]", p.MaxToken, mt)
+	}
+	for i, id := range p.IssuerIDs {
+		if id.IsNone() {
+			return errors.Errorf("empty issuer identity at index [%d]", i)
+		}
 	}
 
 	return nil

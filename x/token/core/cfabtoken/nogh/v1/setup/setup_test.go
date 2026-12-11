@@ -69,7 +69,8 @@ func TestIssuersAuditors(t *testing.T) {
 	pp.AddAuditor(driver.Identity("a"))
 	assert.Equal(t, []driver.Identity{driver.Identity("a")}, pp.Auditors())
 	assert.Equal(t, driver.Identity("a"), pp.AuditorIdentity())
-	require.NoError(t, pp.SetAuditors([]driver.Identity{driver.Identity("b"), driver.Identity("c")}))
+	require.Error(t, pp.SetAuditors([]driver.Identity{driver.Identity("b"), driver.Identity("c")}))
+	require.NoError(t, pp.SetAuditors([]driver.Identity{driver.Identity("b")}))
 	assert.Equal(t, []driver.Identity{driver.Identity("b")}, pp.Auditors())
 	pp.AddIssuer(driver.Identity("i1"))
 	pp.AddIssuer(driver.Identity("i2"))
@@ -198,6 +199,8 @@ func TestDeserializeRejectsUnknownFields(t *testing.T) {
 	}
 	t.Run("trailing", func(t *testing.T) {
 		require.Error(t, (&PublicParams{}).FromBytes(append(append([]byte{}, good...), []byte(` {}`)...)))
+		require.Error(t, (&PublicParams{}).FromBytes(append(append([]byte{}, good...), '}')))
+		require.Error(t, (&PublicParams{}).FromBytes(append(append([]byte{}, good...), ']')))
 	})
 	require.NoError(t, (&PublicParams{}).FromBytes(good))
 }
@@ -217,6 +220,26 @@ func FuzzPublicParams(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, data []byte) {
 		p := &PublicParams{DriverName: DriverName, DriverVersion: ProtocolV1}
 		if err := p.Deserialize(data); err != nil {
+			return
+		}
+		_ = p.Validate()
+		_ = p.String()
+	})
+}
+
+func FuzzPublicParamsFromBytes(f *testing.F) {
+	pp, err := Setup(32)
+	require.NoError(f, err)
+	raw, err := pp.Bytes()
+	require.NoError(f, err)
+	f.Add(raw)
+	f.Add(append(append([]byte(nil), raw...), '}'))
+	f.Add([]byte("{}"))
+	f.Add([]byte{})
+
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		p := &PublicParams{}
+		if err := p.FromBytes(data); err != nil {
 			return
 		}
 		_ = p.Validate()

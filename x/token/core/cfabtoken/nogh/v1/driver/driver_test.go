@@ -203,6 +203,13 @@ func TestDeserializerRegistry(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, v.Verify(msg, sig))
 		}
+		// role separation: x509 is rejected as owner, and committed-EID is rejected as issuer/auditor
+		_, err = des.GetOwnerVerifier(ctx, x)
+		require.Error(t, err)
+		_, err = des.GetIssuerVerifier(ctx, alice)
+		require.Error(t, err)
+		_, err = des.GetAuditorVerifier(ctx, alice)
+		require.Error(t, err)
 	})
 
 	t.Run("unknown type", func(t *testing.T) {
@@ -293,4 +300,37 @@ func TestNewTokenDriver(t *testing.T) {
 
 	_, err := f.Driver.NewTokenService(driver.TMSID{}, nil)
 	require.Error(t, err)
+}
+
+func TestSetOwnerCAs_NoTrailingNewline(t *testing.T) {
+	pp, err := setup.Setup(32)
+	require.NoError(t, err)
+	ca1 := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("ca1"), nil)
+	ca2 := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("ca2"), nil)
+	p1 := make([]byte, len(ca1.PEM))
+	copy(p1, ca1.PEM)
+	for len(p1) > 0 && (p1[len(p1)-1] == '\n' || p1[len(p1)-1] == '\r') {
+		p1 = p1[:len(p1)-1]
+	}
+	require.NoError(t, cdriver.SetOwnerCAs(pp, [][]byte{p1, ca2.PEM}, nil))
+	cas, err := cdriver.OwnerCAsFromPP(pp)
+	require.NoError(t, err)
+	require.NotNil(t, cas)
+}
+
+func FuzzOwnerCAsFromPP(f *testing.F) {
+	f.Add([]byte(nil), []byte(nil))
+	f.Add([]byte("not a pem"), []byte(nil))
+	f.Add([]byte("-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"), []byte("trailing"))
+	f.Fuzz(func(_ *testing.T, roots, intermediates []byte) {
+		pp, err := setup.Setup(32)
+		if err != nil {
+			return
+		}
+		pp.ExtraData = driver.Extras{
+			cdriver.OwnerRootsKey:         roots,
+			cdriver.OwnerIntermediatesKey: intermediates,
+		}
+		_, _ = cdriver.OwnerCAsFromPP(pp)
+	})
 }

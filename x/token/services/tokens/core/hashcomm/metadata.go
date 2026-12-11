@@ -112,7 +112,7 @@ func (m *Metadata) Deserialize(raw []byte) error {
 	if err != nil {
 		return errors.Wrap(err, "failed reading value")
 	}
-	bf, err := r.bytes(MaxFieldLength)
+	bf, err := r.bytes(RandomnessSize)
 	if err != nil {
 		return errors.Wrap(err, "failed reading blinding factor")
 	}

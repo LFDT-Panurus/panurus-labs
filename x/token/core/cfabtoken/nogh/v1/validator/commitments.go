@@ -39,18 +39,21 @@ func verifyCommitment(pp *setup.PublicParams, out *actions.Output) error {
 	return errors.Wrap(ctoken.Verify(out.Data, op), "commitment check failed")
 }
 
-// checkOwner checks that owner is an eid-commitment identity, or an HTLC script whose
-// sender and recipient are eid-commitment identities. A redeem has no owner.
+// checkOwner checks that owner is an eid-commitment identity, or (when allowHTLC is true) an HTLC script
+// whose sender and recipient are eid-commitment identities. A redeem has no owner.
 // now is the endorser clock. The endorsers must be in sync on HTLC deadlines.
-func checkOwner(pp *setup.PublicParams, owner []byte, now time.Time) error {
+func checkOwner(owner []byte, now time.Time, allowHTLC bool) error {
 	typed, err := identity.UnmarshalTypedIdentity(owner)
 	if err != nil {
 		return errors.Wrap(err, "invalid owner")
 	}
 	switch typed.Type {
 	case cid.CommittedEIDIdentityType:
-		return checkEIDIdentity(pp, typed)
+		return checkEIDIdentity(typed)
 	case htlc.ScriptType:
+		if !allowHTLC {
+			return errors.New("htlc owner is not allowed in this action")
+		}
 		script := &htlc.Script{}
 		if err := json.Unmarshal(typed.Identity, script); err != nil {
 			return errors.Wrap(err, "invalid htlc script")
@@ -58,16 +61,23 @@ func checkOwner(pp *setup.PublicParams, owner []byte, now time.Time) error {
 		if err := script.Validate(now); err != nil {
 			return errors.Wrap(err, "htlc script invalid")
 		}
-		for name, id := range map[string][]byte{"sender": script.Sender, "recipient": script.Recipient} {
-			t, err := identity.UnmarshalTypedIdentity(id)
+		parties := []struct {
+			name string
+			id   []byte
+		}{
+			{"sender", script.Sender},
+			{"recipient", script.Recipient},
+		}
+		for _, p := range parties {
+			t, err := identity.UnmarshalTypedIdentity(p.id)
 			if err != nil {
-				return errors.Wrapf(err, "invalid htlc %s", name)
+				return errors.Wrapf(err, "invalid htlc %s", p.name)
 			}
 			if t.Type != cid.CommittedEIDIdentityType {
-				return errors.Errorf("htlc %s must be an eid-commitment identity, got type [%d]", name, t.Type)
+				return errors.Errorf("htlc %s must be an eid-commitment identity, got type [%d]", p.name, t.Type)
 			}
-			if err := checkEIDIdentity(pp, t); err != nil {
-				return errors.Wrapf(err, "invalid htlc %s", name)
+			if err := checkEIDIdentity(t); err != nil {
+				return errors.Wrapf(err, "invalid htlc %s", p.name)
 			}
 		}
 
@@ -77,7 +87,7 @@ func checkOwner(pp *setup.PublicParams, owner []byte, now time.Time) error {
 	}
 }
 
-func checkEIDIdentity(pp *setup.PublicParams, typed *identity.TypedIdentity) error {
+func checkEIDIdentity(typed *identity.TypedIdentity) error {
 	_, err := cid.ParseCommitment(typed.Identity)
 
 	return errors.Wrap(err, "invalid eid commitment")
