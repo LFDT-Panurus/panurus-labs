@@ -233,6 +233,26 @@ func TestTokenRejects(t *testing.T) {
 	require.Error(t, nilTok.Deserialize(good))
 }
 
+// TestTokenRejectsNonCanonicalEncoding pins the seed from the nightly fuzz run for #28
+// (FuzzTokenDeserialize/2dd0f355f8bea51a). The typed wrapper tolerates a sequence whose
+// declared length is longer than its payload, so this input decodes to a token that
+// re-encodes to different bytes. One token must have exactly one encoding.
+func TestTokenRejectsNonCanonicalEncoding(t *testing.T) {
+	seed := []byte{0x30, 0x30, 0x02, 0x01, 0x03, 0x04, 0x2a, 0x01, 0x00, 0x00, 0x00, 0x01, 0x30, 0x00, 0x00, 0x00, 0x20}
+	seed = append(seed, bytes.Repeat([]byte{0x30}, 33)...)
+	require.Len(t, seed, 50)
+
+	require.Error(t, (&hashcomm.Token{}).Deserialize(seed))
+
+	// The canonical encoding of the same token is still accepted and round trips.
+	canonical := append([]byte{0x30, 0x2f, 0x02, 0x01, 0x03, 0x04, 0x2a, 0x01, 0x00, 0x00, 0x00, 0x01, 0x30, 0x00, 0x00, 0x00, 0x20}, bytes.Repeat([]byte{0x30}, 32)...)
+	tok := &hashcomm.Token{}
+	require.NoError(t, tok.Deserialize(canonical))
+	out, err := tok.Serialize()
+	require.NoError(t, err)
+	require.Equal(t, canonical, out)
+}
+
 func TestToClear(t *testing.T) {
 	md := newMetadata(t, "USD", 42)
 	c, err := hashcomm.Commit(md)

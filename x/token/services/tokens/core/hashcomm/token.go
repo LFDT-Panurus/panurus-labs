@@ -7,6 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 package hashcomm
 
 import (
+	"bytes"
+
 	"github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
@@ -82,6 +84,16 @@ func (t *Token) Deserialize(raw []byte) error {
 	res := &Token{Owner: owner, Data: data}
 	if err := res.Validate(); err != nil {
 		return err
+	}
+	// The typed wrapper tolerates trailing bytes inside its sequence, so a byte string that is
+	// not the canonical encoding of this token also decodes. Accepting it would give one token
+	// more than one ledger form, and re-serializing would silently change the bytes (#28).
+	canonical, err := res.Serialize()
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(canonical, raw) {
+		return errors.New("non-canonical token encoding")
 	}
 	*t = *res
 
