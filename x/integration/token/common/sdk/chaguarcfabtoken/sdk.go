@@ -12,6 +12,8 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
 	cfabtoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/driver"
+	fabtoken "github.com/LFDT-Panurus/panurus/token/core/fabtoken/v1/driver"
+	zkatdlog "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/driver"
 	"github.com/LFDT-Panurus/panurus/token/sdk"
 	tokensdk "github.com/LFDT-Panurus/panurus/token/sdk/dig"
 	"github.com/LFDT-Panurus/panurus/token/services/network/chaguar"
@@ -46,8 +48,11 @@ func (p *SDK) FabricEnabled() bool {
 	return p.ConfigService().GetBool("fabric.enabled")
 }
 
-// Install registers the cfabtoken token and validator drivers and the Chaguar network services,
-// then installs the wrapped SDK.
+// Install registers the cfabtoken, fabtoken, and zkatdlog token and validator drivers and the
+// Chaguar network services, then installs the wrapped SDK. The fabtoken and zkatdlog drivers
+// are needed by the legacy-token upgrade scenarios, whose network starts with fabtoken or
+// zkatdlog public parameters. The public parameters select the driver in use, so the extra
+// drivers are inert otherwise.
 func (p *SDK) Install() error {
 	if !p.FabricEnabled() {
 		return p.SDK.Install()
@@ -58,6 +63,10 @@ func (p *SDK) Install() error {
 		sdk.RegisterTokenDriverDependencies(p.Container()),
 		p.Container().Provide(cfabtoken.NewTokenDriver, dig.Group("token-drivers")),
 		p.Container().Provide(cfabtoken.NewValidatorDriver, dig.Group("validator-drivers")),
+		p.Container().Provide(fabtoken.NewTokenDriver, dig.Group("token-drivers")),
+		p.Container().Provide(fabtoken.NewValidatorDriver, dig.Group("validator-drivers")),
+		p.Container().Provide(zkatdlog.NewTokenDriver, dig.Group("token-drivers")),
+		p.Container().Provide(zkatdlog.NewValidatorDriver, dig.Group("validator-drivers")),
 
 		// Chaguar
 		p.Container().Provide(chaguar.NewDriver, dig.Group("network-drivers")),

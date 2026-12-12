@@ -12,8 +12,8 @@ integration-tests-chaguar-cfabtoken:
 	cd $(CFABTOKEN_ITEST_DIR); export FAB_BINS=$(FAB_BINS); ginkgo $(GINKGO_TEST_OPTS) --label-filter="$(TEST_FILTER)" .
 
 # One target per label, so that CI runs them as parallel jobs.
-# T2.1, T3, T4, T5, T8, T12, T14, T15, T17 and T18 of zkatsnark have no cfabtoken counterpart (see the suite).
-CFABTOKEN_ITEST_LABELS := T1 T2 T6 T7 T9 T10 T11 T13
+# T2.1, T3, T4, T5, T8, T12, T14 and T15 of zkatsnark have no cfabtoken counterpart (see the suite).
+CFABTOKEN_ITEST_LABELS := T1 T2 T6 T7 T9 T10 T11 T13 T17 T18 T19 T20
 
 define CFABTOKEN_ITEST_RULE
 .PHONY: integration-tests-chaguar-cfabtoken-$(shell echo $(1) | tr 'T' 't')

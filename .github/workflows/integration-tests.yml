@@ -57,6 +57,10 @@ jobs:
           cfabtoken-t10,
           cfabtoken-t11,
           cfabtoken-t13,
+          cfabtoken-t17,
+          cfabtoken-t18,
+          cfabtoken-t19,
+          cfabtoken-t20,
         ]
 
     steps:

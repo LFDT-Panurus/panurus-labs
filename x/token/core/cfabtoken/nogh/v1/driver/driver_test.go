@@ -18,6 +18,7 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/core"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
+	"github.com/LFDT-Panurus/panurus/token/services/identity/multisig"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
 	"github.com/LFDT-Panurus/panurus/token/services/interop/htlc"
@@ -180,7 +181,7 @@ func TestDeserializerRegistry(t *testing.T) {
 		assert.Equal(t, []driver.Identity{bob}, rec)
 	})
 
-	t.Run("htlc wrapping x509 is rejected", func(t *testing.T) {
+	t.Run("htlc wrapping x509 is deserialized for legacy inputs", func(t *testing.T) {
 		cert := crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate("carol"), e.root)
 		x, err := identity.WrapWithType(x509.IdentityType, cert.PEM)
 		require.NoError(t, err)
@@ -188,8 +189,9 @@ func TestDeserializerRegistry(t *testing.T) {
 		require.NoError(t, err)
 		script, err := identity.WrapWithType(htlc.ScriptType, raw)
 		require.NoError(t, err)
-		_, err = des.GetOwnerVerifier(ctx, script)
-		require.Error(t, err)
+		v, err := des.GetOwnerVerifier(ctx, script)
+		require.NoError(t, err)
+		assert.NotNil(t, v)
 	})
 
 	t.Run("x509 issuer and auditor", func(t *testing.T) {
@@ -251,6 +253,25 @@ func TestEIDRHDeserializer(t *testing.T) {
 	d := cdriver.NewEIDRHDeserializer()
 	_, err := d.GetEnrollmentID(context.Background(), []byte("junk"), []byte("junk"))
 	require.Error(t, err)
+
+	// Legacy multisig audit info must derive the common enrollment ID through the parent multiplex.
+	id1, err := identity.WrapWithType(x509.IdentityType, []byte("cert1"))
+	require.NoError(t, err)
+	id2, err := identity.WrapWithType(x509.IdentityType, []byte("cert2"))
+	require.NoError(t, err)
+	mi, err := multisig.WrapIdentities(id1, id2)
+	require.NoError(t, err)
+	ai1, err := (&x509.AuditInfo{EID: "alice", RH: []byte("rh1")}).Bytes()
+	require.NoError(t, err)
+	ai2, err := (&x509.AuditInfo{EID: "alice", RH: []byte("rh2")}).Bytes()
+	require.NoError(t, err)
+	mai, err := (&multisig.AuditInfo{
+		IdentityAuditInfos: []multisig.IdentityAuditInfo{{AuditInfo: ai1}, {AuditInfo: ai2}},
+	}).Bytes()
+	require.NoError(t, err)
+	eid, err := d.GetEnrollmentID(context.Background(), mi, mai)
+	require.NoError(t, err)
+	assert.Equal(t, "alice", eid)
 }
 
 type fakeReader struct {

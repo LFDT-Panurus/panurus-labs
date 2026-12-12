@@ -436,6 +436,14 @@ jobs:
             dir: ./x/token/core/cfabtoken
             pkg: ./nogh/v1/driver
             func: FuzzOwnerCAsFromPP
+          - name: cfabtoken-token-parse-fabtoken-output
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/token
+            func: FuzzParseFabtokenOutput
+          - name: cfabtoken-token-open-dlog-output
+            dir: ./x/token/core/cfabtoken
+            pkg: ./nogh/v1/token
+            func: FuzzOpenDLogOutput
 
     steps:
       - name: Checkout code

@@ -9,10 +9,12 @@ package driver
 import (
 	v1 "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/setup"
+	ctoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/core"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	cdriver "github.com/LFDT-Panurus/panurus/token/core/common/driver"
 	"github.com/LFDT-Panurus/panurus/token/core/common/metrics"
+	"github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/crypto/upgrade"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/LFDT-Panurus/panurus/token/services/observability"
@@ -123,6 +125,25 @@ func (d *Driver) NewTokenService(tmsID driver.TMSID, publicParams []byte) (drive
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to initialize tokens service for [%s:%s]", tmsID.Network, tmsID.Namespace)
 	}
+	var legacyResolver upgrade.PublicParamsResolver
+	if legacy, err := pp.LegacyDLog(); err == nil {
+		legacyResolver, err = ctoken.NewLegacyDLogResolver(legacy)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to initialize legacy ZKAT-DLOG resolver for [%s:%s]", tmsID.Network, tmsID.Namespace)
+		}
+	} else if !errors.Is(err, setup.ErrNoLegacyDLog) {
+		return nil, errors.Wrapf(err, "invalid legacy ZKAT-DLOG public parameters for [%s:%s]", tmsID.Network, tmsID.Namespace)
+	}
+	tokensUpgradeService, err := v1.NewTokensUpgradeService(
+		logger,
+		deserializer,
+		ip,
+		tokensService.SupportedTokenFormats(),
+		legacyResolver,
+	)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to initialize tokens upgrade service for [%s:%s]", tmsID.Network, tmsID.Namespace)
+	}
 	limits, err := d.resourceLimitsProvider.ResourceLimits()
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed resolving validator resource limits")
@@ -132,6 +153,10 @@ func (d *Driver) NewTokenService(tmsID driver.TMSID, publicParams []byte) (drive
 		return nil, errors.Wrap(err, "failed to instantiate validator")
 	}
 
+	issueService := v1.NewIssueService(ppm, decoratedWS, deserializer)
+	issueService.TokensUpgradeService = tokensUpgradeService
+	issueService.MaxOutputs = limits.MaxOutputs
+
 	service, err := v1.NewService(
 		logger,
 		decoratedWS,
@@ -139,11 +164,11 @@ func (d *Driver) NewTokenService(tmsID driver.TMSID, publicParams []byte) (drive
 		ip,
 		deserializer,
 		tmsConfig,
-		metrics.NewIssueService(v1.NewIssueService(ppm, decoratedWS, deserializer), metricsProvider),
+		metrics.NewIssueService(issueService, metricsProvider),
 		metrics.NewTransferService(v1.NewTransferService(logger, ppm, decoratedWS, NewVaultTokenLoader(qe), deserializer), metricsProvider),
 		metrics.NewAuditorService(v1.NewAuditorService(logger, ppm, deserializer, qe, d.tracerProvider, common.LoadAuditRetryConfig(tmsConfig), limits), metricsProvider),
 		metrics.NewTokensService(tokensService, metricsProvider),
-		metrics.NewTokensUpgradeService(&v1.TokensUpgradeService{}, metricsProvider),
+		metrics.NewTokensUpgradeService(tokensUpgradeService, metricsProvider),
 		authorization,
 		val,
 	)

@@ -145,6 +145,7 @@ func IssueAuditValidate() ValidateIssueAuditFunc {
 			return errors.Errorf("issuer [%s] is not a recognized issuer", action.Issuer)
 		}
 		var typ token.Type
+		var outputSum uint64
 		for j, out := range action.Outputs {
 			if out.IsRedeem() {
 				return errors.Errorf("output [%d] of an issue action cannot be a redeem", j)
@@ -156,6 +157,15 @@ func IssueAuditValidate() ValidateIssueAuditFunc {
 			}
 			if err := auditOutput(ctx, auditCtx.Deserializer, auditCtx.PP, j, out, metadata.Outputs[j], action.Issuer, false); err != nil {
 				return err
+			}
+			var err error
+			if outputSum, err = addUint64(outputSum, out.Op.Value); err != nil {
+				return errors.Wrap(err, "output sum")
+			}
+		}
+		if len(action.Inputs) > 0 {
+			if err := validateIssueUpgradeInputs(auditCtx.PP, action.Inputs, metadata.Inputs, auditCtx.AuditTokens, typ, outputSum); err != nil {
+				return errors.Wrapf(err, "issue upgrade inputs validation failed")
 			}
 		}
 
@@ -268,8 +278,55 @@ func toOutputMetadata(om any) (*outputMetadata, error) {
 	}
 }
 
+// validateIssueUpgradeInputs checks the redeemed legacy inputs of an upgrade issue against
+// the metadata, the auditor's token store, and the minted outputs' type and total value.
+func validateIssueUpgradeInputs(
+	pp *setup.PublicParams,
+	inputs []*actions.IssueActionInput,
+	inputsMetadata []*driver.IssueInputMetadata,
+	auditTokens map[string]*token.Token,
+	outputType token.Type,
+	outputSum uint64,
+) error {
+	if len(pp.Issuers()) == 0 {
+		return errors.New("issue with inputs is not supported under an open issuer policy")
+	}
+	if len(inputs) != len(inputsMetadata) {
+		return errors.Errorf("expected [%d] issue input metadata, got [%d]", len(inputs), len(inputsMetadata))
+	}
+	resolver := validator.NewInputResolver(pp)
+	var inputSum uint64
+	for i, in := range inputs {
+		if in == nil || in.ID == nil {
+			return errors.Errorf("issue input at index [%d] is nil", i)
+		}
+		md := inputsMetadata[i]
+		if md == nil || md.TokenID == nil || !md.TokenID.Equal(*in.ID) {
+			return errors.Errorf("token ID mismatch at issue input [%d]", i)
+		}
+		res, err := resolver.ResolveIssueUpgradeInput(in)
+		if err != nil {
+			return errors.WithMessagef(err, "issue input [%d]", i)
+		}
+		if res.Type != outputType {
+			return errors.Errorf("issue input [%d] type [%s] does not match output type [%s]", i, res.Type, outputType)
+		}
+		if err := checkResolvedAgainstStore(i, res, md.TokenID, auditTokens); err != nil {
+			return err
+		}
+		if inputSum, err = addUint64(inputSum, res.Value); err != nil {
+			return errors.Wrap(err, "issue input sum")
+		}
+	}
+	if inputSum != outputSum {
+		return errors.Errorf("issue input sum [%d] does not match output sum [%d]", inputSum, outputSum)
+	}
+
+	return nil
+}
+
 // validateTransferInputs checks that every input has exactly one sender, the owner of the spent token, whose audit
-// info matches the owner. The opening of the input must open its commitment and equal the stored token.
+// info matches the owner. The opening/content of the input must verify and equal the stored token.
 func validateTransferInputs(
 	ctx context.Context,
 	des driver.Deserializer,
@@ -281,8 +338,9 @@ func validateTransferInputs(
 	if len(inputs) != len(inputsMetadata) {
 		return errors.Errorf("expected [%d] input metadata, got [%d]", len(inputs), len(inputsMetadata))
 	}
+	resolver := validator.NewInputResolver(pp)
 	for i, in := range inputs {
-		if in == nil || in.ID == nil || in.Input == nil {
+		if in == nil || in.ID == nil {
 			return errors.Errorf("input at index [%d] is nil", i)
 		}
 		md := inputsMetadata[i]
@@ -296,14 +354,18 @@ func validateTransferInputs(
 		if md.TokenID == nil || !md.TokenID.Equal(*in.ID) {
 			return errors.Errorf("token ID mismatch at input [%d]", i)
 		}
-		owner := in.Input.Owner
+		res, err := resolver.ResolveTransferInput(in)
+		if err != nil {
+			return errors.WithMessagef(err, "input [%d]", i)
+		}
+		owner := res.Owner
 		if len(owner) == 0 {
 			return errors.Errorf("input at index [%d] has an empty owner", i)
 		}
 		if !bytes.Equal(sender.Identity, owner) {
 			return errors.Errorf("sender identity at index [%d] does not match token owner", i)
 		}
-		if err := checkInputAgainstStore(pp, i, in, md.TokenID, auditTokens); err != nil {
+		if err := checkResolvedAgainstStore(i, res, md.TokenID, auditTokens); err != nil {
 			return err
 		}
 		if len(sender.AuditInfo) == 0 {
@@ -317,26 +379,23 @@ func validateTransferInputs(
 	return nil
 }
 
-// checkInputAgainstStore checks the opening of the input against its commitment and the stored token.
-func checkInputAgainstStore(pp *setup.PublicParams, i int, in *actions.TransferActionInput, id *token.ID, auditTokens map[string]*token.Token) error {
-	if err := checkCommitment(pp, in.Input.Data, in.Input.Op); err != nil {
-		return errors.WithMessagef(err, "input [%d]", i)
-	}
+// checkResolvedAgainstStore checks that res matches the auditor's stored token for id.
+func checkResolvedAgainstStore(i int, res *validator.ResolvedInput, id *token.ID, auditTokens map[string]*token.Token) error {
 	auditToken, ok := auditTokens[id.String()]
 	if !ok || auditToken == nil {
 		return errors.Errorf("input token at index [%d] not found in audit tokens", i)
 	}
-	if !bytes.Equal(auditToken.Owner, in.Input.Owner) {
+	if !bytes.Equal(auditToken.Owner, res.Owner) {
 		return errors.Errorf("token owner at index [%d] does not match the stored token owner", i)
 	}
-	if in.Input.Op.Type != auditToken.Type {
+	if res.Type != auditToken.Type {
 		return errors.Errorf("token type at index [%d] does not match the stored token type", i)
 	}
-	v, err := quantityToUint64(auditToken.Quantity, pp.Precision())
+	v, err := quantityToUint64(auditToken.Quantity, 64)
 	if err != nil {
 		return errors.WithMessagef(err, "stored quantity of input [%d]", i)
 	}
-	if v != in.Input.Op.Value {
+	if v != res.Value {
 		return errors.Errorf("token value at index [%d] does not match the stored token value", i)
 	}
 

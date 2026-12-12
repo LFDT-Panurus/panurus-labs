@@ -123,6 +123,16 @@ func (r *reader) version() error {
 	return nil
 }
 
+func (r *reader) u8() (byte, error) {
+	if len(r.b) < 1 {
+		return 0, errors.New("truncated input")
+	}
+	v := r.b[0]
+	r.b = r.b[1:]
+
+	return v, nil
+}
+
 func (r *reader) u32() (uint32, error) {
 	if len(r.b) < 4 {
 		return 0, errors.New("truncated input")

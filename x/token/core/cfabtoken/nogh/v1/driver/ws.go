@@ -7,6 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 package driver
 
 import (
+	"context"
+
 	cfab "github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/identity"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/setup"
 	"github.com/LFDT-Panurus/panurus/token/core"
@@ -15,6 +17,8 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/config"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/deserializer"
+	msp2 "github.com/LFDT-Panurus/panurus/token/services/identity/idemix/crypto"
+	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/membership"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/role"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/wallet"
@@ -87,13 +91,34 @@ func (d BaseWalletServiceFactory) newWalletService(
 
 	keyStore := x509.NewKeyStore(baseKeyStore)
 	x509KMP := x509.NewKeyManagerProvider(identityConfig, keyStore, ignoreRemote)
-	ownerKMP, err := cfab.NewKeyManagerProvider(x509KMP, identityDB)
+	// Also register each loaded owner x509 KeyManager on deserializerManager so the node
+	// can sign legacy fabtoken (x509-owned) tokens when spending or upgrading them.
+	ownerKMP, err := cfab.NewKeyManagerProvider(&registeringKMP{inner: x509KMP, sdm: deserializerManager}, identityDB)
 	if err != nil {
 		return nil, errors.WithMessagef(err, "failed to create the owner key manager provider")
 	}
 
+	ownerKMPs := []membership.KeyManagerProvider{ownerKMP}
+	if legacy, err := ppp.LegacyDLog(); err == nil {
+		for _, key := range legacy.PP.IdemixIssuerPublicKeys {
+			idemixKeyStore, err := msp2.NewKeyStore(key.Curve, baseKeyStore)
+			if err != nil {
+				return nil, errors.Wrapf(err, "failed to instantiate idemix key store")
+			}
+			ownerKMPs = append(ownerKMPs, idemixnym.NewKeyManagerProvider(
+				key.PublicKey,
+				key.Curve,
+				idemixKeyStore,
+				ignoreRemote,
+				identityDB,
+			))
+		}
+	} else if !errors.Is(err, setup.ErrNoLegacyDLog) {
+		return nil, errors.Wrapf(err, "failed parsing legacy ZKAT-DLOG public parameters")
+	}
+
 	roles := role.NewRoles()
-	newRole, err := roleFactory.NewRole(identity.OwnerRole, true, nil, ownerKMP)
+	newRole, err := roleFactory.NewRole(identity.OwnerRole, true, nil, ownerKMPs...)
 	if err != nil {
 		return nil, errors.WithMessagef(err, "failed to create owner role")
 	}
@@ -168,4 +193,21 @@ func (d *WalletServiceFactory) NewWalletService(tmsConfig driver.Configuration, 
 	cbConfig := observability.LoadCircuitBreakerConfig(tmsConfig)
 
 	return observability.NewWalletServiceDecoratorWithConfig(ws, &disabled.Provider{}, cbConfig), nil
+}
+
+// registeringKMP wraps an x509 KeyManagerProvider and registers every loaded x509 KeyManager
+// on sdm so that legacy x509-owned tokens (e.g., fabtoken) can be signed by the owner wallet.
+type registeringKMP struct {
+	inner membership.KeyManagerProvider
+	sdm   membership.SignerDeserializerManager
+}
+
+func (r *registeringKMP) Get(ctx context.Context, cfg *driver.IdentityConfiguration) (membership.KeyManager, error) {
+	km, err := r.inner.Get(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	r.sdm.AddTypedSignerDeserializer(km.IdentityType(), &membership.TypedSignerDeserializer{KeyManager: km})
+
+	return km, nil
 }
