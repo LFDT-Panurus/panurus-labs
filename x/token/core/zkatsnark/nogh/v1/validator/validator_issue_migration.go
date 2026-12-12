@@ -144,11 +144,11 @@ func (v *Validator) verifyMigrationProofs(decoded []decodedMigration, tokenType 
 }
 
 // verifyDLogUpgradeCrypto runs the cryptographic checks specific to an upgrade
-// issuance of ZKAT-DLOG outputs, after the outputs have been decoded and their
-// proofs verified: one migration proof per input, TotalValue equal to zero
-// (the redeemed values stay hidden), and a binding signature, under
-// ActionTypeIssueMigration, that conserves value between the migration value
-// commitments and the outputs.
+// issuance of ZKAT-DLOG outputs, after the outputs have been decoded: cheap
+// structural/config checks first (non-empty TokenType, migration configured,
+// decoded migration inputs, TotalValue == 0), then output and migration SNARK
+// proofs, and finally a binding signature under ActionTypeIssueMigration that
+// conserves value between the migration value commitments and the outputs.
 func (v *Validator) verifyDLogUpgradeCrypto(a *snarktoken.IssueAction, decodedOutputs []decodedOutput) error {
 	if len(a.TokenType) == 0 {
 		return errors.Wrap(ErrMalformedAction, "ZKAT-DLOG upgrade without a token type")
@@ -157,8 +157,12 @@ func (v *Validator) verifyDLogUpgradeCrypto(a *snarktoken.IssueAction, decodedOu
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(a.TotalValue, make([]byte, fieldElementLen)) {
+	var zeroField [fieldElementLen]byte
+	if !bytes.Equal(a.TotalValue, zeroField[:]) {
 		return errors.Wrap(ErrMalformedAction, "ZKAT-DLOG upgrade must have a zero TotalValue")
+	}
+	if err := verifyAllProofs(v.prepared, nil, nil, a.Outputs, decodedOutputs); err != nil {
+		return err
 	}
 	if err := v.verifyMigrationProofs(decoded, a.TokenType); err != nil {
 		return err

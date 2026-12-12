@@ -107,13 +107,13 @@ func (d *Driver) NewTokenService(tmsID driver.TMSID, publicParams []byte) (drive
 	// get network
 	n, err := d.networkProvider.GetNetwork(tmsID.Network, tmsID.Channel)
 	if err != nil {
-		return nil, errors.Errorf("failed getting network [%s]", err)
+		return nil, errors.Wrapf(err, "failed getting network")
 	}
 
 	// get vault
 	vault, err := d.vaultProvider.Vault(tmsID.Network, tmsID.Channel, tmsID.Namespace)
 	if err != nil {
-		return nil, errors.Errorf("failed getting vault [%s]", err)
+		return nil, errors.Wrapf(err, "failed getting vault")
 	}
 
 	networkLocalMembership := n.LocalMembership()

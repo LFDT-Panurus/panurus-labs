@@ -15,7 +15,6 @@ import (
 const (
 	fieldElementLen = 32 // one Fr element, canonical encoding (BLS12-381 / BN254)
 	signatureLen    = 96 // R.X (32) || R.Y (32) || S (32)
-	fpElementLen    = 48 // one BLS12-381 base-field (Fp) element
 )
 
 // Validate performs a structural self-check on the OutputDescription.
@@ -42,9 +41,28 @@ func (o *OutputDescription) Validate() error {
 }
 
 // Validate performs a structural self-check on the SpendDescription.
-// It verifies that all cryptographic fields (CommitmentIn, ValueCommitInX,
-// ValueCommitInY, TypeCommitment) are exactly 32 bytes and SpendProof is non-empty.
+// For a regular spend, all cryptographic fields (CommitmentIn, ValueCommitInX,
+// ValueCommitInY, TypeCommitment) must be 32 bytes and SpendProof non-empty.
+// For an in-place ZKAT-DLOG migration spend (Migration != nil), the regular
+// spend fields must be empty and the MigrationDescription fields must be valid.
 func (s *SpendDescription) Validate() error {
+	if s.Migration != nil {
+		if len(s.CommitmentIn) != 0 || len(s.ValueCommitInX) != 0 || len(s.ValueCommitInY) != 0 ||
+			len(s.TypeCommitment) != 0 || len(s.SpendProof) != 0 || len(s.UpgradeRandomness) != 0 {
+			return errors.New("migration spend must not set regular spend fields")
+		}
+		if len(s.Migration.ValueCommitInX) != fieldElementLen {
+			return errors.Errorf("Migration.ValueCommitInX must be %d bytes, got %d", fieldElementLen, len(s.Migration.ValueCommitInX))
+		}
+		if len(s.Migration.ValueCommitInY) != fieldElementLen {
+			return errors.Errorf("Migration.ValueCommitInY must be %d bytes, got %d", fieldElementLen, len(s.Migration.ValueCommitInY))
+		}
+		if len(s.Migration.MigrationProof) == 0 {
+			return errors.New("Migration.MigrationProof must not be empty")
+		}
+
+		return nil
+	}
 	if len(s.CommitmentIn) != fieldElementLen {
 		return errors.Errorf("CommitmentIn must be %d bytes, got %d", fieldElementLen, len(s.CommitmentIn))
 	}

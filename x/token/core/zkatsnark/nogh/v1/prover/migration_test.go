@@ -8,6 +8,7 @@ package prover_test
 import (
 	"context"
 	"math/big"
+	"sync"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
@@ -108,6 +110,45 @@ func TestBuildMigrationWitness_Rejections(t *testing.T) {
 func TestNewMigrationProver_RequiresMigrationKey(t *testing.T) {
 	_, err := prover.NewMigrationProver(nil)
 	require.Error(t, err)
+}
+
+func TestNewLazyMigrationProver_RejectionsAndDeferredInit(t *testing.T) {
+	setupProvers(t)
+
+	_, err := prover.NewLazyMigrationProver(nil)
+	require.Error(t, err)
+
+	// Default testPP has neither LegacyDLogPublicParams nor PKMigration.
+	_, err = prover.NewLazyMigrationProver(testProverParams)
+	require.Error(t, err)
+
+	// With both fields present (even malformed), construction succeeds because
+	// deserialization and circuit compilation are deferred until first Prove.
+	withDummyMigration := *testPP
+	withDummyMigration.LegacyDLogPublicParams = []byte("legacy")
+	withDummyMigration.PKMigration = []byte("not-a-valid-proving-key")
+	pr, err := prepared.NewProver(&withDummyMigration)
+	require.NoError(t, err)
+
+	mp, err := prover.NewLazyMigrationProver(pr)
+	require.NoError(t, err)
+
+	// Concurrent first Prove calls must all observe the initialization error
+	// cleanly without data races.
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	for i := range errs {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = mp.Prove(nil)
+		}(i)
+	}
+	wg.Wait()
+	for _, proveErr := range errs {
+		require.Error(t, proveErr)
+		require.ErrorContains(t, proveErr, "failed to prepare migration proving key")
+	}
 }
 
 // ── Orchestrator error paths ──────────────────────────────────────────────────

@@ -35,7 +35,7 @@ func NewValidatorDriver() core.NamedFactory[driver.ValidatorDriver] {
 // proves.
 func (d ValidatorDriver) NewValidator(params driver.PublicParameters, limits putils.ResourceLimits) (driver.Validator, error) {
 	ppp, ok := params.(*pp.PublicParams)
-	if !ok {
+	if !ok || ppp == nil {
 		return nil, errors.Errorf("invalid public parameters type [%T]", params)
 	}
 	if err := ppp.Validate(); err != nil {
@@ -47,7 +47,7 @@ func (d ValidatorDriver) NewValidator(params driver.PublicParameters, limits put
 	}
 	deserializer, err := NewDeserializer(ppp)
 	if err != nil {
-		return nil, errors.Errorf("failed to create token service deserializer: %v", err)
+		return nil, errors.Wrapf(err, "failed to create token service deserializer")
 	}
 	// Returns the validator for zkatsnark
 	return validator.NewValidator(verifierParams, deserializer, limits)

@@ -173,20 +173,35 @@ func TestLegacyDLogResolver(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestTokensService_DLog checks that ZKAT-DLOG formats are never spendable
-// directly, but are eligible for the upgrade service, and that a not-yet
-// upgraded ZKAT-DLOG output can be opened.
+// TestTokensService_DLog checks the ZKAT-DLOG path split:
+//   - when legacy precision <= min(PrecisionValue, MaxBits), ZKAT-DLOG formats
+//     are spendable directly (in-place);
+//   - when legacy precision > min(PrecisionValue, MaxBits), ZKAT-DLOG formats
+//     are not spendable directly and go through the upgrade service;
+//   - and a not-yet-upgraded ZKAT-DLOG output can be opened by Deobfuscate/Recipients.
 func TestTokensService_DLog(t *testing.T) {
 	legacy, raw := legacyDLog(t)
-	p := pp.DefaultPublicParams()
-	p.LegacyDLogPublicParams = raw
-	deser := &stubDeserializer{recipientsResult: []driver.Identity{[]byte("alice")}}
-	svc, err := snarktoken.NewTokensService(logging.MustGetLogger("test"), &staticPPM{pp: p}, deser)
-	require.NoError(t, err)
 	formats, err := dlogtoken.CommTokenFormats(legacy)
 	require.NoError(t, err)
+
+	// In-place path: default MaxBits (64) >= legacy precision (64).
+	pInPlace := pp.DefaultPublicParams()
+	pInPlace.LegacyDLogPublicParams = raw
+	deser := &stubDeserializer{recipientsResult: []driver.Identity{[]byte("alice")}}
+	inPlaceSvc, err := snarktoken.NewTokensService(logging.MustGetLogger("test"), &staticPPM{pp: pInPlace}, deser)
+	require.NoError(t, err)
 	for _, format := range formats {
-		require.False(t, slices.Contains(svc.SupportedTokenFormats(), format), "ZKAT-DLOG formats are never spendable directly")
+		require.True(t, slices.Contains(inPlaceSvc.SupportedTokenFormats(), format), "64-bit ZKAT-DLOG is spendable in place when MaxBits=64")
+	}
+
+	// Burn-and-re-issue path: MaxBits (32) < legacy precision (64).
+	p := pp.DefaultPublicParams()
+	p.MaxBits = 32
+	p.LegacyDLogPublicParams = raw
+	svc, err := snarktoken.NewTokensService(logging.MustGetLogger("test"), &staticPPM{pp: p}, deser)
+	require.NoError(t, err)
+	for _, format := range formats {
+		require.False(t, slices.Contains(svc.SupportedTokenFormats(), format), "64-bit ZKAT-DLOG is not spendable directly when MaxBits=32")
 	}
 
 	ld, err := p.LegacyDLog()

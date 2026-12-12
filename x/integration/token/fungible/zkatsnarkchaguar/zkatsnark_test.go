@@ -7,7 +7,11 @@ SPDX-License-Identifier: Apache-2.0
 package zkatsnarkchaguar
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 
 	token "github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/generators/crypto/zkatsnarkv1"
@@ -16,12 +20,14 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible/topology"
 	integration2 "github.com/LFDT-Panurus/panurus/integration"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/crypto/fabtokenv1"
+	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/crypto/zkatdlognoghv1"
 	token2 "github.com/LFDT-Panurus/panurus/integration/token"
 	"github.com/LFDT-Panurus/panurus/integration/token/common"
 	"github.com/hyperledger-labs/fabric-smart-client/integration"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fabricx"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fsc"
 	"github.com/hyperledger-labs/fabric-smart-client/node"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 	. "github.com/onsi/ginkgo/v2"
 )
 
@@ -171,6 +177,17 @@ var _ = Describe("EndToEnd", func() {
 				fungible.TestLocalTokensUpgradeWithAlias(ts.II, "auditor", nil, selector, upgradeTMSAlias)
 			})
 		})
+
+		// ZKAT-DLOG 32 bits (BLS12-381) -> ZKAT-SNARK 32 bits (BLS12-381): the ZKAT-DLOG tokens
+		// are spendable in place inside ordinary transfers.
+		Describe("Tokens Local Upgrade from ZKAT-DLOG with Auditor ne Issuer", t.Label, func() {
+			ts, selector := newDLogUpgradeTestSuite(t.CommType, 32, t.ReplicationFactor, "alice", "bob", "charlie")
+			BeforeEach(ts.Setup)
+			AfterEach(ts.TearDown)
+			It("succeeded", Label("T19"), func() {
+				fungible.TestLocalTokensUpgradeWithAlias(ts.II, "auditor", nil, selector, upgradeTMSAlias)
+			})
+		})
 	}
 
 	for _, tokenSelector := range integration2.TokenSelectors {
@@ -276,8 +293,47 @@ func newUpgradeTestSuite(commType fsc.P2PCommunicationType, fabtokenPrecision in
 	return newSuite(tmsOpts), selector
 }
 
+// newDLogUpgradeTestSuite returns a suite running on fabricx a network that starts with
+// BLS12-381 ZKAT-DLOG (aries) public parameters of the passed precision, plus a transient
+// 32-bit BLS12-381 ZKAT-SNARK TMS (alias upgradeTMSAlias) embedding those ZKAT-DLOG public
+// parameters and migration keys for in-place ZKAT-DLOG -> ZKAT-SNARK upgrades.
+func newDLogUpgradeTestSuite(commType fsc.P2PCommunicationType, dlogPrecision int, factor int, names ...string) (*testSuite, *token2.ReplicaSelector) {
+	opts, selector := token2.NewReplicationOptions(factor, names...)
+	tmsOpts := common.Opts{
+		Backend:  fabricx.PlatformName,
+		CommType: commType,
+		DefaultTMSOpts: common.TMSOpts{
+			TokenSDKDriver:      zkatdlognoghv1.DriverIdentifier,
+			PublicParamsGenArgs: []string{strconv.Itoa(dlogPrecision)},
+			Aries:               true,
+		},
+		ExtraTMSs: []common.TMSOpts{
+			{
+				Alias:               upgradeTMSAlias,
+				TokenSDKDriver:      zkatsnarkv1.DriverIdentifier,
+				PublicParamsGenArgs: []string{"32"},
+				Aries:               true,
+			},
+		},
+		SDKs:                []node.SDK{&chaguarzkatsnark.SDK{}},
+		ReplicationOpts:     opts,
+		FSCBasedEndorsement: true,
+		FSCLogSpec:          "info",
+	}
+
+	return newSuiteWithP2PLimit(tmsOpts, 64<<20, topology.WithLegacyDLog()), selector
+}
+
 // newSuite returns a suite whose infrastructure runs the topology described by tmsOpts on fabricx.
 func newSuite(tmsOpts common.Opts, topologyOpts ...topology.Option) *testSuite {
+	return newSuiteWithP2PLimit(tmsOpts, 0, topologyOpts...)
+}
+
+// newSuiteWithP2PLimit returns a suite like newSuite and, when maxP2PMsgBytes > 0,
+// raises fsc.p2p.maxRecvMsgSize and fsc.p2p.maxSendMsgSize in every generated node's
+// core.yaml (needed when public parameters carry a Groth16 migration proving key,
+// which exceeds FSC's 10 MiB default P2P message limit).
+func newSuiteWithP2PLimit(tmsOpts common.Opts, maxP2PMsgBytes int, topologyOpts ...topology.Option) *testSuite {
 	ts := &testSuite{}
 	ts.TestSuite = integration.NewTestSuite(func() (*integration.Infrastructure, error) {
 		i, err := integration.New(StartPortZkatsnark(), "./testdata", topology.Topology(tmsOpts, topologyOpts...)...)
@@ -293,10 +349,39 @@ func newSuite(tmsOpts common.Opts, topologyOpts ...topology.Option) *testSuite {
 		tokenPlatformFactory := token.NewPlatformFactory(i)
 		i.RegisterPlatformFactory(tokenPlatformFactory)
 		i.Generate()
+		if maxP2PMsgBytes > 0 {
+			if err := raiseP2PMaxMessageSize(i.NWOCtx.RootDir(), maxP2PMsgBytes); err != nil {
+				return nil, err
+			}
+		}
 		ts.installer = tokenPlatformFactory
 
 		return i, nil
 	})
 
 	return ts
+}
+
+func raiseP2PMaxMessageSize(rootDir string, maxBytes int) error {
+	configs, err := filepath.Glob(filepath.Join(rootDir, "fsc", "nodes", "*", "core.yaml"))
+	if err != nil {
+		return err
+	}
+	const anchor = "    opts: {}"
+	replacement := fmt.Sprintf("    maxRecvMsgSize: %d\n    maxSendMsgSize: %d\n%s", maxBytes, maxBytes, anchor)
+	for _, path := range configs {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		updated := strings.Replace(string(raw), anchor, replacement, 1)
+		if updated == string(raw) {
+			return errors.Errorf("p2p anchor not found in %s", path)
+		}
+		if err := os.WriteFile(path, []byte(updated), 0o600); err != nil { //nolint:gosec // path comes from filepath.Glob under NWO rootDir
+			return err
+		}
+	}
+
+	return nil
 }

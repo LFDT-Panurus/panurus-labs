@@ -75,7 +75,7 @@ integration-tests-chaguar-zkatsnark:
 
 # One target per label, so that CI runs them as parallel jobs. T14 is disabled in CI until the
 # boolpolicy audit-info deserializer fix (Panurus #2591) is available.
-ZKATSNARK_ITEST_LABELS := T1 T2 T2.1 T3 T4 T5 T6 T7 T8 T9 T11 T12 T13 T14 T17 T18
+ZKATSNARK_ITEST_LABELS := T1 T2 T2.1 T3 T4 T5 T6 T7 T8 T9 T11 T12 T13 T14 T17 T18 T19
 
 define ZKATSNARK_ITEST_RULE
 .PHONY: integration-tests-chaguar-zkatsnark-$(shell echo $(1) | tr 'T' 't')

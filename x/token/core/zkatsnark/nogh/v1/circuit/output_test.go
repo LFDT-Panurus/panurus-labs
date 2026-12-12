@@ -7,7 +7,6 @@ package circuit_test
 
 import (
 	"fmt"
-	"math/big"
 	"sync"
 	"testing"
 
@@ -230,58 +229,53 @@ func TestOutputCircuitInvalid_ZeroValue(t *testing.T) {
 
 // TestOutputCircuitInvalid_OverflowValue verifies values >= 2^MaxBits are rejected.
 // An overflow value could be used to wrap around and represent a much smaller amount,
-// breaking conservation accounting.
+// breaking conservation accounting. Compiles with a small MaxBits so the value
+// commitment is valid and only the range check fires.
 func TestOutputCircuitInvalid_OverflowValue(t *testing.T) {
-	setupOutput(t)
+	const smallMaxBits = 8
+	cs, err := frontend.Compile(
+		ecc.BLS12_381.ScalarField(),
+		r1cs.NewBuilder,
+		&circuit.OutputCircuit{MaxBits: smallMaxBits},
+	)
+	require.NoError(t, err)
 
-	// Construct a field element equal to 2^MaxBits.
-	// This is a valid BLS12-381 field element but exceeds the MaxBits limit.
-	var overflowValue fr.Element
-	var b big.Int
-	b.SetBit(&b, params.DefaultMaxBits, 1) // 2^64
-	overflowValue.SetBigInt(&b)
-
-	var tokenType, randomness, rcv, typeRandomness fr.Element
+	overflowVal := uint64(1) << smallMaxBits // 256, exceeds 8-bit max (255)
+	var valueFr, tokenType, randomness, rcv, typeRandomness fr.Element
+	valueFr.SetUint64(overflowVal)
 	tokenType.SetBytes(mimc.TokenTypeBytes("USD"))
-	_, err := randomness.SetRandom()
+	_, err = randomness.SetRandom()
 	require.NoError(t, err)
 	_, err = rcv.SetRandom()
 	require.NoError(t, err)
 	_, err = typeRandomness.SetRandom()
 	require.NoError(t, err)
 
-	// Compute a consistent commitment so only the range check fires.
-	cm, err := mimc.Hash(overflowValue, tokenType, randomness)
+	// Compute consistent note, value, and type commitments so only the range check fails.
+	cm, err := mimc.Hash(valueFr, tokenType, randomness)
 	require.NoError(t, err)
-
+	cv, err := edwards.Jubjub().ValueCommit(overflowVal, rcv)
+	require.NoError(t, err)
 	tc, err := mimc.Hash(tokenType, typeRandomness)
-	require.NoError(t, err)
-
-	// We cannot call jubjub.ValueCommit with a field element value > uint64 max.
-	// Use a placeholder for the value commitment — the range check should fire first.
-	var fakeCVX, fakeCVY fr.Element
-	_, err = fakeCVX.SetRandom()
-	require.NoError(t, err)
-	_, err = fakeCVY.SetRandom()
 	require.NoError(t, err)
 
 	assignment := &circuit.OutputCircuit{
 		CommitmentOut:   cm,
-		ValueCommitOutX: fakeCVX,
-		ValueCommitOutY: fakeCVY,
+		ValueCommitOutX: cv.X,
+		ValueCommitOutY: cv.Y,
 		TypeCommitment:  tc,
-		Value:           overflowValue,
+		Value:           valueFr,
 		TokenType:       tokenType,
 		Randomness:      randomness,
 		RCV:             rcv,
 		TypeRandomness:  typeRandomness,
-		MaxBits:         params.DefaultMaxBits,
+		MaxBits:         smallMaxBits,
 	}
 
 	witness, err := frontend.NewWitness(assignment, ecc.BLS12_381.ScalarField())
 	require.NoError(t, err)
 
-	err = outputCS.IsSolved(witness)
+	err = cs.IsSolved(witness)
 	require.Error(t, err,
 		"OutputCircuit must reject values >= 2^MaxBits — overflow attack possible if not")
 }

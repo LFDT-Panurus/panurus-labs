@@ -188,8 +188,11 @@ jobs:
               })
             }
 
-  # Fuzz targets of the experimental zkatsnark driver module (pure Go, no native build). The targets run
-  # from the module root (`dir`). Keep this matrix in sync with the FuzzXxx functions of the module.
+  # Fuzz targets of the experimental zkatsnark driver module. The module links
+  # the lazer identity module (cgo + liblazer.a), so every entry needs lazer
+  # built first (`make lazer-install`, not cached, as in tests.yml); the targets
+  # run from the module root (`dir`). Keep this matrix in sync with the FuzzXxx
+  # functions of the module.
   fuzz-zkatsnark:
     runs-on: ubuntu-latest
     timeout-minutes: 300
@@ -270,6 +273,17 @@ jobs:
         with:
           go-version-file: "x/token/core/zkatsnark/go.mod"
           cache-dependency-path: "x/token/core/zkatsnark/go.sum"
+
+      # zkatsnark links the lazer identity module, which uses cgo and liblazer.a.
+      # Not cached: lazer is built with -march=native.
+      - name: Install lazer build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake unzip patch git libgmp-dev libmpfr-dev
+
+      - name: Build and install lazer
+        run: make lazer-install
 
       - name: Restore fuzz corpus cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -285,14 +285,10 @@ func newOrchestrator(base *prepared.Params) (*prover.Orchestrator, error) {
 	spendProver := prover.NewSpendProver(proverParams)
 	outputProver := prover.NewOutputProver(proverParams)
 	orchestrator := prover.NewOrchestrator(spendProver, outputProver)
-	if proverParams.PKMigration() != nil {
-		withMigration, err := proverParams.WithMigration()
+	if len(base.PP().LegacyDLogPublicParams) != 0 && len(base.PP().PKMigration) != 0 {
+		migrationProver, err := prover.NewLazyMigrationProver(proverParams)
 		if err != nil {
-			return nil, errors.Wrap(err, "failed preparing the migration proving key")
-		}
-		migrationProver, err := prover.NewMigrationProver(withMigration)
-		if err != nil {
-			return nil, err
+			return nil, errors.Wrap(err, "failed initializing lazy migration prover")
 		}
 		orchestrator.SetMigrationProver(migrationProver)
 	}

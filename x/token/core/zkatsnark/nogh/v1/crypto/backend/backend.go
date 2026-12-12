@@ -150,6 +150,9 @@ func (b *groth16Backend) Prove(cs constraint.ConstraintSystem, pk *ProvingKey, w
 
 // Verify implements ProofSystemBackend.Verify for Groth16.
 func (b *groth16Backend) Verify(vk *VerifyingKey, proofBytes []byte, publicWitness witness.Witness) error {
+	if publicWitness == nil {
+		return errors.New("groth16 backend: public witness is nil")
+	}
 	key, err := b.verifyingKey(vk)
 	if err != nil {
 		return err
@@ -311,6 +314,9 @@ func (b *plonkBackend) Prove(cs constraint.ConstraintSystem, pk *ProvingKey, w w
 
 // Verify implements ProofSystemBackend.Verify for Plonk.
 func (b *plonkBackend) Verify(vk *VerifyingKey, proofBytes []byte, publicWitness witness.Witness) error {
+	if publicWitness == nil {
+		return errors.New("plonk backend: public witness is nil")
+	}
 	key, err := b.verifyingKey(vk)
 	if err != nil {
 		return err
@@ -411,8 +417,16 @@ func (b *plonkBackend) verifyingKey(vk *VerifyingKey) (plonk.VerifyingKey, error
 func NewProofSystemBackend(proofSystem string, curve ecc.ID) (ProofSystemBackend, error) {
 	switch proofSystem {
 	case systemGroth16:
+		if curve != ecc.BLS12_381 && curve != ecc.BN254 {
+			return nil, errors.Errorf("backend: groth16 does not support curve %s", curve)
+		}
+
 		return &groth16Backend{curve: curve}, nil
 	case systemPlonk:
+		if curve != ecc.BLS12_381 && curve != ecc.BN254 {
+			return nil, errors.Errorf("backend: plonk does not support curve %s", curve)
+		}
+
 		return &plonkBackend{curve: curve}, nil
 	case systemPlonkFRI:
 		return newPlonkFRIBackend(curve)

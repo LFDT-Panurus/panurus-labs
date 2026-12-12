@@ -22,7 +22,7 @@ const PedersenCoordinateSize = fp.Bytes
 var ErrNotOnCurve = errors.New("legacy: Pedersen commitment point not on BLS12-381 G1")
 
 // CheckPedersenPoint fails unless x and y are canonical Fp elements and
-// (x, y) satisfies the BLS12-381 G1 curve equation.
+// (x, y) is a non-infinity point in the BLS12-381 G1 prime-order subgroup.
 func CheckPedersenPoint(x, y []byte) error {
 	var px, py fp.Element
 	if err := px.SetBytesCanonical(x); err != nil {
@@ -31,7 +31,7 @@ func CheckPedersenPoint(x, y []byte) error {
 	if err := py.SetBytesCanonical(y); err != nil {
 		return errors.Wrapf(err, "legacy: Pedersen Y not canonical")
 	}
-	if p := (bls12381.G1Affine{X: px, Y: py}); !p.IsOnCurve() {
+	if p := (bls12381.G1Affine{X: px, Y: py}); p.IsInfinity() || !p.IsOnCurve() || !p.IsInSubGroup() {
 		return ErrNotOnCurve
 	}
 

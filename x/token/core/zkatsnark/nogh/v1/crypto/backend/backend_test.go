@@ -63,6 +63,23 @@ func TestNewProofSystemBackend_Unsupported(t *testing.T) {
 	_, err := backend.NewProofSystemBackend("spartan", ecc.BLS12_381)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported proof system")
+
+	for _, sys := range []string{"groth16", "plonk"} {
+		_, err := backend.NewProofSystemBackend(sys, ecc.UNKNOWN)
+		require.Error(t, err, "%s must reject ecc.UNKNOWN", sys)
+		_, err = backend.NewProofSystemBackend(sys, ecc.BW6_761)
+		require.Error(t, err, "%s must reject ecc.BW6_761", sys)
+	}
+}
+
+func TestBackend_Verify_RejectsNilWitness(t *testing.T) {
+	for _, sys := range []string{"groth16", "plonk"} {
+		b, err := backend.NewProofSystemBackend(sys, ecc.BN254)
+		require.NoError(t, err)
+		err = b.Verify(nil, []byte{1, 2, 3}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "public witness is nil")
+	}
 }
 
 func TestNewProofSystemBackend_BN254(t *testing.T) {

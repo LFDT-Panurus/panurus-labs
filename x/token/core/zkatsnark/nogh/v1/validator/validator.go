@@ -94,8 +94,14 @@ func NewValidator(p *prepared.Verifier, deserializer driver.Deserializer, limits
 // Order: structural shape → decode → type commitment homogeneity → parallel
 // proof verification → binding signature.
 func (v *Validator) ValidateTransfer(a *snarktoken.TransferAction) error {
+	if a == nil {
+		return errors.Wrap(ErrMalformedAction, "nil transfer action")
+	}
 	if err := validateTransferActionShape(a); err != nil {
 		return err
+	}
+	if a.HasDLogSpends() {
+		return v.validateDLogTransfer(a)
 	}
 
 	decodedInputs, err := decodeAllSpends(a.Inputs, v.pp.Curve)

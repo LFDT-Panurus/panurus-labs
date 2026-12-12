@@ -52,11 +52,11 @@ func checkDLogUpgradeIssue(p *pp.PublicParams, action *snarktoken.IssueAction, m
 		if string(audited.Type) != action.TokenType {
 			return errors.Errorf("input [%d]: audited type [%s] differs from the issued type [%s]", i, audited.Type, action.TokenType)
 		}
-		q, err := token.NewUBigQuantity(audited.Quantity, p.PrecisionValue)
+		q, err := token.NewUBigQuantity(audited.Quantity, legacy.PP.Precision())
 		if err != nil {
 			return errors.Wrapf(err, "input [%d]: invalid audited quantity [%s]", i, audited.Quantity)
 		}
-		if q.Sign() <= 0 || !q.IsUint64() || q.Uint64() > math.MaxUint64-redeemed {
+		if q.Sign() <= 0 || !q.IsUint64() || q.Uint64() > p.MaxTokenValue() || q.Uint64() > math.MaxUint64-redeemed {
 			return errors.Errorf("input [%d]: audited quantity [%s] out of range", i, audited.Quantity)
 		}
 		redeemed += q.Uint64()

@@ -84,14 +84,19 @@ func ComputeActionHash(actionType string, typeCommitment []byte, inputs, outputs
 	// length prefix is needed — there is no concatenation ambiguity.
 	_, _ = h.Write(typeCommitment)
 
+	var countBuf [8]byte
+	binary.BigEndian.PutUint64(countBuf[:], uint64(len(inputs)))
+	_, _ = h.Write(countBuf[:])
 	for _, r := range sortedByCommitment(inputs) {
-		_, _ = h.Write(r.Commitment)
+		writeLengthPrefixed(h, r.Commitment)
 		_, _ = h.Write(r.ValueCommitmentX)
 		_, _ = h.Write(r.ValueCommitmentY)
 	}
 
+	binary.BigEndian.PutUint64(countBuf[:], uint64(len(outputs)))
+	_, _ = h.Write(countBuf[:])
 	for _, r := range sortedByCommitment(outputs) {
-		_, _ = h.Write(r.Commitment)
+		writeLengthPrefixed(h, r.Commitment)
 		_, _ = h.Write(r.ValueCommitmentX)
 		_, _ = h.Write(r.ValueCommitmentY)
 	}

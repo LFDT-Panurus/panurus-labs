@@ -18,6 +18,7 @@ package pp
 import (
 	"crypto/sha256"
 	"fmt"
+	"math"
 
 	mathlib "github.com/IBM/mathlib"
 	"github.com/consensys/gnark-crypto/ecc"
@@ -337,12 +338,19 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 		}
 	}
 
+	if pb.Curve > math.MaxUint16 {
+		return nil, errors.Errorf("pp: curve id %d out of range", pb.Curve)
+	}
+
 	idemixKeys := make([]*IdemixIssuerPublicKey, len(pb.IdemixIssuerPublicKeys))
 	for i, key := range pb.IdemixIssuerPublicKeys {
 		if key != nil {
+			if key.CurveId >= uint64(len(mathlib.Curves)) {
+				return nil, errors.Errorf("pp: idemix issuer public key at index %d has unsupported curve id %d", i, key.CurveId)
+			}
 			idemixKeys[i] = &IdemixIssuerPublicKey{
 				PublicKey: key.PublicKey,
-				Curve:     mathlib.CurveID(key.CurveId), // #nosec G115
+				Curve:     mathlib.CurveID(key.CurveId), // #nosec G115 -- bounds-checked above against len(mathlib.Curves)
 			}
 		}
 	}
@@ -383,6 +391,11 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 
 	if err := p.Validate(); err != nil {
 		return nil, errors.Wrap(err, "pp: deserialized params failed validation")
+	}
+
+	expectedID := string(core.DriverIdentifier(p.TokenDriverName(), p.TokenDriverVersion()))
+	if container.Identifier != expectedID {
+		return nil, errors.Errorf("pp: unexpected driver identifier %q, want %q", container.Identifier, expectedID)
 	}
 
 	return p, nil
@@ -430,6 +443,9 @@ func (pp *PublicParams) Validate() error {
 		}
 		if len(key.PublicKey) == 0 {
 			return errors.Errorf("pp: idemix issuer public key at index %d has empty public key", i)
+		}
+		if key.Curve < 0 || int(key.Curve) >= len(mathlib.Curves) {
+			return errors.Errorf("pp: idemix issuer public key at index %d has unsupported curve %d", i, key.Curve)
 		}
 	}
 

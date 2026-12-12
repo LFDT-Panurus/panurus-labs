@@ -41,7 +41,7 @@ func Register() {
 // ConfigurePlatform adds the ZKAT-SNARK public parameters generator to the platform and points it
 // to the labs tokengen.
 func ConfigurePlatform(p *token.Platform) {
-	p.PublicParamsGenerators[zkatsnarkv1.DriverIdentifier] = zkatsnarkgen.NewZkatsnarkPublicParamsGenerator(driver.TokenDriverVersion(1))
+	p.PublicParamsGenerators[zkatsnarkv1.DriverIdentifier] = zkatsnarkgen.NewZkatsnarkPublicParamsGenerator(driver.TokenDriverVersion(1), p)
 	p.TokenGenPath = TokenGenPath
 }
 

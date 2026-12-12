@@ -106,12 +106,28 @@ func testCurve[F any, PF edwards.Field[F], P any](t *testing.T, c *edwards.Curve
 		_, err = c.DeserializeSignature(offCurve)
 		require.ErrorContains(t, err, "R is not on the curve")
 
+		// R = (0, 1) is the identity point.
+		idBytes := append(append(append([]byte(nil), PF(&zero).Marshal()...), PF(&one).Marshal()...), make([]byte, n)...)
+		_, err = c.DeserializeSignature(idBytes)
+		require.ErrorContains(t, err, "R must not be the identity point")
+
 		// R = (0, -1) has order 2.
 		var minusOne F
 		PF(&minusOne).Neg(&one)
 		smallOrder := append(append(append([]byte(nil), PF(&zero).Marshal()...), PF(&minusOne).Marshal()...), raw[2*n:]...)
 		_, err = c.DeserializeSignature(smallOrder)
 		require.ErrorContains(t, err, "R is not in the prime-order subgroup")
+
+		// Verify must reject identity pk, identity R, off-curve pk, and torsion pk.
+		idSig := edwards.Signature[F, P]{R: c.Identity()}
+		require.ErrorIs(t, c.Verify(c.Identity(), []byte("msg"), idSig, c.R), edwards.ErrInvalidSignature)
+		require.ErrorIs(t, c.Verify(c.V, []byte("msg"), idSig, c.R), edwards.ErrInvalidSignature)
+		offCurvePt, err := c.PointFromBytes(PF(&zero).Marshal(), PF(&two).Marshal())
+		require.NoError(t, err)
+		require.ErrorIs(t, c.Verify(offCurvePt, []byte("msg"), sig, c.G), edwards.ErrInvalidSignature)
+		torsionPt, err := c.PointFromBytes(PF(&zero).Marshal(), PF(&minusOne).Marshal())
+		require.NoError(t, err)
+		require.ErrorIs(t, c.Verify(torsionPt, []byte("msg"), sig, c.G), edwards.ErrInvalidSignature)
 	})
 	t.Run("schnorr nonces are unique", func(t *testing.T) {
 		sk, err := c.RandomScalar()

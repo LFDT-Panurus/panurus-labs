@@ -83,7 +83,10 @@ func (d *BaseWalletServiceFactory) NewWalletService(
 	roleFactory.SetSignerRouter(signerRouter)
 
 	kmps := make([]membership.KeyManagerProvider, 0, len(ppp.IdemixIssuerPublicKeys)+len(ppp.LazerIssuerPublicKeys)+1)
-	for _, key := range ppp.IdemixIssuerPublicKeys {
+	for i, key := range ppp.IdemixIssuerPublicKeys {
+		if key == nil {
+			return nil, errors.Errorf("nil idemix issuer public key at index [%d]", i)
+		}
 		idemixKeyStore, err := msp2.NewKeyStore(key.Curve, baseKeyStore)
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed to instantiate idemix key store")
@@ -97,7 +100,10 @@ func (d *BaseWalletServiceFactory) NewWalletService(
 		)
 		kmps = append(kmps, kmp)
 	}
-	for _, key := range ppp.LazerIssuerPublicKeys {
+	for i, key := range ppp.LazerIssuerPublicKeys {
+		if key == nil {
+			return nil, errors.Errorf("nil lazer issuer public key at index [%d]", i)
+		}
 		kmps = append(kmps, lazer.NewKeyManagerProvider(key.PublicKey, baseKeyStore, identityDB, identityConfig, ignoreRemote))
 	}
 	keyStore := x509.NewKeyStore(baseKeyStore)

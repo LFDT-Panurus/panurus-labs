@@ -11,7 +11,6 @@ import (
 
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
-	"github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/validator"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/consensys/gnark-crypto/ecc"
@@ -81,16 +80,16 @@ func (v *Validator) verifyIssueCrypto(action *snarktoken.IssueAction) error {
 		return err
 	}
 
-	if err := verifyAllProofs(v.prepared, nil, nil, action.Outputs, decodedOutputs); err != nil {
-		return err
-	}
-
 	if action.IsDLogUpgrade() {
 		return v.verifyDLogUpgradeCrypto(action, decodedOutputs)
 	}
 
 	totalValue, err := parseTotalValue(v.pp.Curve, action.TotalValue)
 	if err != nil {
+		return err
+	}
+
+	if err := verifyAllProofs(v.prepared, nil, nil, action.Outputs, decodedOutputs); err != nil {
 		return err
 	}
 
@@ -115,7 +114,7 @@ func IssueSignatureValidate(c context.Context, ctx *Context) error {
 
 	// Check the issuer is among those known (open-policy if list is empty)
 	if issuers := ctx.PP.Issuers(); len(issuers) != 0 && !slices.ContainsFunc(issuers, issuer.Equal) {
-		return validator.ErrIssuerNotAuthorized
+		return ErrUnauthorizedIssuer
 	}
 
 	if utils.IsNil(ctx.Deserializer) {

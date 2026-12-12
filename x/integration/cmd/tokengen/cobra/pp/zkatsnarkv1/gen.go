@@ -65,6 +65,9 @@ type GeneratorArgs struct {
 	Version uint32
 	// Extras lists extra data entries in key=path format
 	Extras []string
+	// LegacyDLogPP is an optional path to serialized ZKAT-DLOG (BLS12-381) public
+	// parameters to embed for ZKAT-DLOG -> ZKAT-SNARK upgrades (generates migration keys).
+	LegacyDLogPP string
 }
 
 var genArgs GeneratorArgs
@@ -104,6 +107,7 @@ func Cmd() *cobra.Command {
 	flags.BoolVarP(&genArgs.Aries, "aries", "r", false, "flag to indicate that aries should be used as backend for idemix")
 	flags.Uint32VarP(&genArgs.Version, "version", "v", 0, "allows the caller of tokengen to override the version number put in the public params")
 	flags.StringArrayVarP(&genArgs.Extras, "extra", "x", []string{}, "extra data in key=value format, where value is the path to a file containing the data to load and store in the key")
+	flags.StringVar(&genArgs.LegacyDLogPP, "legacy-dlog", "", "path to serialized ZKAT-DLOG (BLS12-381) public parameters to embed for ZKAT-DLOG upgrades")
 
 	return c
 }
@@ -188,6 +192,18 @@ func Gen(args *GeneratorArgs) ([]byte, error) {
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "failed setting up public parameters")
+	}
+
+	if args.LegacyDLogPP != "" {
+		legacyRaw, err := os.ReadFile(args.LegacyDLogPP)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed reading legacy ZKAT-DLOG public parameters [%s]", args.LegacyDLogPP)
+		}
+		p.LegacyDLogPublicParams = legacyRaw
+		p, err = setup.SetupMigration(p)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed setting up ZKAT-DLOG migration keys")
+		}
 	}
 
 	return writePublicParams(p, args.OutputDir, false)

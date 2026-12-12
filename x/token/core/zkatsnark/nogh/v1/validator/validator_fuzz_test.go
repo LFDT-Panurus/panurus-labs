@@ -10,6 +10,8 @@ import (
 
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
+	"github.com/LFDT-Panurus/panurus/token/driver"
+	"github.com/LFDT-Panurus/panurus/token/driver/protos-go/v1/request"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/stretchr/testify/require"
 )
@@ -152,18 +154,21 @@ func FuzzActionDeserializerNoPanic(f *testing.F) {
 
 		require.NotPanics(t, func() {
 			ad := &validator.ActionDeserializer{}
+			action := &driver.TypedAction{Type: request.ActionType_ACTION_TYPE_TRANSFER, Raw: raw}
 			if actionKind%2 == 0 {
-				ia := &snarktoken.IssueAction{}
-				_ = ia.Deserialize(raw)
-			} else {
-				ta := &snarktoken.TransferAction{}
-				if err := ta.Deserialize(raw); err != nil {
-					return
-				}
+				action.Type = request.ActionType_ACTION_TYPE_ISSUE
+			}
+			issues, transfers, err := ad.DeserializeActions(&driver.TokenRequest{Actions: []*driver.TypedAction{action}})
+			if err != nil {
+				return
+			}
+			for _, ia := range issues {
+				_ = ia.Validate()
+			}
+			for _, ta := range transfers {
 				_ = ta.Validate()
 				_, _ = ta.GetSerializedInputs()
 				_ = ta.GetInputs()
-				_ = ad // keep reference alive
 			}
 		})
 	})

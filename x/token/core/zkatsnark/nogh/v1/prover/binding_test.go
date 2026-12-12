@@ -196,3 +196,17 @@ func TestComputeBindingSignatureRejectsWrongTypeCommitmentAtVerification(t *test
 		"verifying against a hash computed with a different type commitment must fail, "+
 			"this confirms type commitment really is bound into the signed message")
 }
+
+func TestComputeActionHashFramesInputAndOutputCounts(t *testing.T) {
+	tc := mustTypeCommitment(t, "USD")
+	a := mustProofResult(t, 10)
+	b := mustProofResult(t, 20)
+	c := mustProofResult(t, 30)
+	a.Commitment = append(make([]byte, 31), 0x01)
+	b.Commitment = append(make([]byte, 31), 0x02)
+	c.Commitment = append(make([]byte, 31), 0x03)
+
+	h1 := prover.ComputeActionHash("transfer", tc, []prover.ProofResult{a, b}, []prover.ProofResult{c})
+	h2 := prover.ComputeActionHash("transfer", tc, []prover.ProofResult{a}, []prover.ProofResult{b, c})
+	require.NotEqual(t, h1, h2, "moving a proof result between inputs and outputs must change the action hash")
+}

@@ -293,11 +293,24 @@ func validateRedeemIssuer(issuers []driver.Identity, issuer driver.Identity) err
 	return errors.Errorf("redeem issuer [%s] is not a recognized issuer", issuer)
 }
 
-// inputOwner returns the owner of a spent ledger token, serialized as either a
-// zkatsnark output description or a legacy fabtoken output (upgraded in place).
-func inputOwner(raw []byte, precision uint64) (driver.Identity, error) {
+// inputOwner returns the owner of a spent ledger token, serialized as a
+// zkatsnark output description, a legacy fabtoken output, or a legacy
+// ZKAT-DLOG output (upgraded in place).
+func inputOwner(raw []byte, p *pp.PublicParams) (driver.Identity, error) {
+	if snarktoken.IsDLogOutput(raw) {
+		legacy, err := p.LegacyDLog()
+		if err != nil {
+			return nil, errors.WithMessagef(err, "ZKAT-DLOG upgrades are not configured")
+		}
+		parsed, err := snarktoken.ParseDLogOutput(raw, legacy.PP)
+		if err != nil {
+			return nil, err
+		}
+
+		return parsed.Owner, nil
+	}
 	if snarktoken.IsFabtokenOutput(raw) {
-		fab, err := snarktoken.ParseFabtokenOutput(raw, precision)
+		fab, err := snarktoken.ParseFabtokenOutput(raw, p.Precision())
 		if err != nil {
 			return nil, err
 		}
@@ -358,7 +371,7 @@ func validateTransferInputs(
 		if !sender.Identity.Equal(audited.Owner) {
 			return errors.Errorf("input [%d]: sender differs from the owner of the audited token [%s]", i, md.TokenID)
 		}
-		owner, err := inputOwner(action.InputTokens[i], p.Precision())
+		owner, err := inputOwner(action.InputTokens[i], p)
 		if err != nil {
 			return errors.Wrapf(err, "input [%d]: invalid input token", i)
 		}

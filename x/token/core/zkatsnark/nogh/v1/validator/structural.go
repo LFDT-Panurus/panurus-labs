@@ -24,6 +24,23 @@ const (
 // something to rely on for a clear error message, so length is confirmed
 // first, deliberately, as its own pass.
 func validateSpendDescriptionShape(i int, d snarktoken.SpendDescription) error {
+	if d.Migration != nil {
+		if len(d.CommitmentIn) != 0 || len(d.ValueCommitInX) != 0 || len(d.ValueCommitInY) != 0 ||
+			len(d.TypeCommitment) != 0 || len(d.SpendProof) != 0 || len(d.UpgradeRandomness) != 0 {
+			return errors.Wrapf(ErrMalformedAction, "input %d: migration spend must not set regular spend fields", i)
+		}
+		if len(d.Migration.ValueCommitInX) != fieldElementLen {
+			return errors.Wrapf(ErrMalformedAction, "input %d: Migration.ValueCommitInX must be %d bytes, got %d", i, fieldElementLen, len(d.Migration.ValueCommitInX))
+		}
+		if len(d.Migration.ValueCommitInY) != fieldElementLen {
+			return errors.Wrapf(ErrMalformedAction, "input %d: Migration.ValueCommitInY must be %d bytes, got %d", i, fieldElementLen, len(d.Migration.ValueCommitInY))
+		}
+		if len(d.Migration.MigrationProof) == 0 {
+			return errors.Wrapf(ErrMalformedAction, "input %d: Migration.MigrationProof must not be empty", i)
+		}
+
+		return nil
+	}
 	if len(d.CommitmentIn) != fieldElementLen {
 		return errors.Wrapf(ErrMalformedAction, "input %d: CommitmentIn must be %d bytes, got %d", i, fieldElementLen, len(d.CommitmentIn))
 	}
@@ -84,6 +101,21 @@ func validateTransferActionShape(a *snarktoken.TransferAction) error {
 	for i, d := range a.Inputs {
 		if err := validateSpendDescriptionShape(i, d); err != nil {
 			return err
+		}
+	}
+	if a.HasDLogSpends() {
+		if len(a.TokenType) == 0 {
+			return errors.Wrapf(ErrMalformedAction, "ZKAT-DLOG in-place transfer must reveal TokenType")
+		}
+		if len(a.TypeRandomness) != fieldElementLen {
+			return errors.Wrapf(ErrMalformedAction, "TypeRandomness must be %d bytes, got %d", fieldElementLen, len(a.TypeRandomness))
+		}
+	} else {
+		if len(a.TokenType) != 0 {
+			return errors.Wrapf(ErrMalformedAction, "TokenType must be empty without ZKAT-DLOG migration inputs")
+		}
+		if len(a.TypeRandomness) != 0 {
+			return errors.Wrapf(ErrMalformedAction, "TypeRandomness must be empty without ZKAT-DLOG migration inputs")
 		}
 	}
 	for j, d := range a.Outputs {

@@ -187,23 +187,33 @@ func (s suite[F, PF, P]) ValueCommit(value uint64, rcv []byte) (Coords, error) {
 func (s suite[F, PF, P]) SignBinding(msg []byte, rcvsIn, rcvsOut [][]byte) ([]byte, error) {
 	// bsk is accumulated modulo the subgroup order, NOT the field modulus.
 	bsk := new(big.Int)
+	defer wipeBigInt(bsk)
+
+	tmp := new(big.Int)
+	defer wipeBigInt(tmp)
+
 	for _, b := range rcvsIn {
 		k, err := s.c.ScalarFromBytes(b)
 		if err != nil {
 			return nil, errors.Wrapf(err, "invalid input RCV bytes")
 		}
-		bsk.Add(bsk, PF(&k).BigInt(new(big.Int)))
+		bsk.Add(bsk, PF(&k).BigInt(tmp))
+		PF(&k).SetZero()
 	}
 	for _, b := range rcvsOut {
 		k, err := s.c.ScalarFromBytes(b)
 		if err != nil {
 			return nil, errors.Wrapf(err, "invalid output RCV bytes")
 		}
-		bsk.Sub(bsk, PF(&k).BigInt(new(big.Int)))
+		bsk.Sub(bsk, PF(&k).BigInt(tmp))
+		PF(&k).SetZero()
 	}
 	bsk.Mod(bsk, s.c.Order())
 
 	var sk F
+	defer func() {
+		PF(&sk).SetZero()
+	}()
 	PF(&sk).SetBigInt(bsk)
 	sig, err := s.c.Sign(sk, msg, s.c.R)
 	if err != nil {

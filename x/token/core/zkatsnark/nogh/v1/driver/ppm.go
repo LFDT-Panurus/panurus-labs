@@ -28,7 +28,7 @@ func NewPPMFactory() core.NamedFactory[driver.PPMFactory] {
 // NewPublicParametersManager returns a new zkatsnark public parameters manager for the passed public parameters.
 func (d *PPMFactory) NewPublicParametersManager(params driver.PublicParameters) (driver.PublicParamsManager, error) {
 	ppp, ok := params.(*pp.PublicParams)
-	if !ok {
+	if !ok || ppp == nil {
 		return nil, errors.Errorf("invalid public parameters type [%T]", params)
 	}
 

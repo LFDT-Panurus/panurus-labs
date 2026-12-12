@@ -95,6 +95,13 @@ parameters generated with the fork remain valid.
   circuits are 2^14), which bounds the allocation to about 0.4 GB.
 - **`TotalValue`** of an issue action must fit in 64 bits; a field element above that is rejected rather than
   truncated.
+- **Binding signature and action hash hardening.** `ComputeActionHash` length-prefixes the input count,
+  output count, and each commitment so distinct input/output splits cannot collide (breaking change for
+  existing binding signatures; golden regression vectors regenerated). `edwards.Curve.Verify` and
+  `DeserializeSignature` reject identity `R`, identity `pk`, off-curve `pk`, and small-subgroup `pk`, and
+  `Sign`/`SignBinding` wipe secret scalars and nonces after use.
+- **Public parameter envelope hardening.** `pp.DeserializePublicParams` rejects out-of-range curve IDs
+  before casting and verifies `container.Identifier` matches the driver identifier.
 
 #### Serialization
 
@@ -253,7 +260,8 @@ in [Upgradability](https://github.com/LFDT-Panurus/panurus/blob/main/docs/upgrad
 |---|---|---|
 | Fabtoken, precision `<= min(PrecisionValue, MaxBits)` | Yes | No (already spendable) |
 | Fabtoken, precision `> min(PrecisionValue, MaxBits)` | No | Yes |
-| ZKAT-DLOG on BLS12-381 | No (follow-up) | Yes |
+| ZKAT-DLOG on BLS12-381, precision `<= min(PrecisionValue, MaxBits)` | Yes | No (already spendable) |
+| ZKAT-DLOG on BLS12-381, precision `> min(PrecisionValue, MaxBits)` | No | Yes |
 | ZKAT-DLOG on BN254 | No | No |
 
 Every legacy token takes exactly one path, as in ZKAT-DLOG. A token that can be spent in place
@@ -514,9 +522,30 @@ exactly. It runs before the [generic issue checks](#issue), which also apply:
 
 ### Upgrading ZKAT-DLOG tokens
 
-ZKAT-DLOG outputs are upgraded **through the issuer** (burn-and-re-issue). The design mirrors the
-fabtoken path and reuses the owner-consent protocol ZKAT-DLOG itself uses for commitment tokens of
-an older generation of public parameters. The in-place path is a follow-up (see below).
+ZKAT-DLOG outputs on BLS12-381 can be upgraded either **in place** inside an ordinary transfer
+(when `legacy.PP.Precision() <= min(PrecisionValue, MaxBits)`, checked by `token.InPlaceDLog`) or
+**through the issuer** (burn-and-re-issue, when `legacy.PP.Precision() > min(PrecisionValue, MaxBits)`).
+As for fabtoken, every legacy ZKAT-DLOG format takes exactly one path: formats spendable in place are
+included in `TokensService.SupportedTokenFormats()` and excluded from `TokensUpgradeService`.
+
+For an **in-place ZKAT-DLOG transfer**:
+
+- Each ZKAT-DLOG input carries a `MigrationDescription` on `SpendDescription.Migration` (field 7)
+  proven with `circuit.MigrationCircuit`, while regular spend fields remain empty.
+- `TransferAction` reveals `TokenType` (field 9) and `TypeRandomness` (field 10) if and only if at
+  least one input carries a `MigrationDescription`. The validator checks
+  `TypeCommitment == MiMC(enc(TokenType), TypeRandomness)`, verifies every migration proof against
+  the Pedersen commitment parsed from `InputTokens[i]` and `TokenTypePed(TokenType)`, binds
+  `InputTokens[i]` byte-for-byte to the authoritative ledger token in `TransferSignatureValidate`,
+  and verifies the owner's signature and the binding signature across all inputs (mixing ZKAT-DLOG,
+  fabtoken, and ZKAT-SNARK inputs of the same type is supported).
+- `tokengen gen zkatsnark.v1 --legacy-dlog <path>` embeds serialized BLS12-381 ZKAT-DLOG public
+  parameters and runs `setup.SetupMigration`. Because the Groth16 migration proving key (~72k
+  constraints on BLS12-381) makes the serialized public parameters ~33 MiB, nodes distributing them
+  over FSC's P2P layer must raise `fsc.p2p.maxRecvMsgSize` and `fsc.p2p.maxSendMsgSize` above the
+  10 MiB default (e.g. 64 MiB). Integration test `T19` switches a Chaguar network from 32-bit
+  BLS12-381 `zkatdlog` to 32-bit BLS12-381 `zkatsnark` and spends the legacy ZKAT-DLOG tokens in
+  place.
 
 #### Trust model and requirements
 
@@ -639,14 +668,11 @@ upgraded. Without ZKAT-DLOG parameters they return an error.
 
 #### Follow-ups
 
-- **In-place upgrade.** Spending a ZKAT-DLOG output inside a transfer keeps the type hidden, so the
-  circuit would have to prove `SHA256(t) mod r` and `enc(t)` in-circuit (about 276k R1CS constraints
-  for two SHA-256 hashes of a 64-byte type, against about 72k for the whole migration circuit), or
-  reveal the type in such transfers.
+- **Type-hiding in-place ZKAT-DLOG upgrade.** The current in-place path reveals `TokenType` and
+  `TypeRandomness` on transfers that spend ZKAT-DLOG inputs, reusing the ~72k-constraint migration
+  circuit. Keeping the type hidden would require proving both `SHA256(t) mod r` and `enc(t)`
+  in-circuit (~276k additional R1CS constraints for a 64-byte type).
 - **ZKAT-DLOG on BN254.** It needs a circuit that emulates BN254 G1.
-- **Key generation and integration tests.** tokengen and NWO do not yet emit `VKMigration` and the
-  embedded ZKAT-DLOG parameters, and no integration test switches a network from ZKAT-DLOG to
-  ZKAT-SNARK.
 - **Several ZKAT-DLOG generations.** Each needs its own migration keys.
 
 ### Test coverage
@@ -865,7 +891,7 @@ generator logs it as a warning; neither fails.
 - The driver is experimental. It has not been audited. Wire formats and APIs can change without notice.
 - It is a separate Go module, `github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark`.
   It depends on a Panurus pseudo-version of `main`, without a `replace` directive.
-- It is pure Go. It needs no native build.
+- It links the `lazer` identity module, so it requires cgo and `liblazer.a` (`make lazer-install` before building).
 - `tokengen` runs a single-party setup. Its parameters are for development and tests only
   (see [Generation](#generation)).
 - The Fabric token chaincode does not register the driver. Only the in-process SDK does.

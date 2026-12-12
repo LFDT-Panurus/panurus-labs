@@ -49,6 +49,9 @@ var (
 // This function populates ctx.InputTokens with *snarktoken.Input entries
 // carrying the owner identity for downstream validators.
 func TransferSignatureValidate(c context.Context, ctx *Context) error {
+	if ctx == nil || ctx.TransferAction == nil {
+		return errors.Wrap(ErrMalformedAction, "nil transfer action")
+	}
 	action := ctx.TransferAction
 
 	if len(action.Inputs) == 0 {
@@ -66,6 +69,9 @@ func TransferSignatureValidate(c context.Context, ctx *Context) error {
 	for i, inputID := range inputIDs {
 		if inputID == nil {
 			return errors.Wrapf(ErrNilInputID, "input [%d]", i)
+		}
+		if utils.IsNil(ctx.Ledger) {
+			return errors.New("validator: nil ledger")
 		}
 
 		// Load the on-chain output (OutputDescription) to get the owner
@@ -138,7 +144,7 @@ func TransferSignatureValidate(c context.Context, ctx *Context) error {
 			}
 
 			if !slices.ContainsFunc(ctx.PP.Issuers(), issuer.Equal) {
-				return errors.New("issuer not authorized")
+				return ErrUnauthorizedIssuer
 			}
 
 			issuerVerifier, err := ctx.Deserializer.GetIssuerVerifier(c, issuer)
@@ -171,6 +177,27 @@ func TransferSignatureValidate(c context.Context, ctx *Context) error {
 // fabtoken outputs whose quantity fits the zkatsnark precision are accepted;
 // larger ones must go through burn-and-re-issue.
 func ledgerInputOwner(ctx *Context, i int, id token2.ID, raw []byte, spend snarktoken.SpendDescription) (driver.Identity, error) {
+	if snarktoken.IsDLogOutput(raw) {
+		if spend.Migration == nil {
+			return nil, errors.Wrapf(ErrMalformedAction, "input [%d]: ZKAT-DLOG ledger token [%s] requires a migration spend", i, id)
+		}
+		if i >= len(ctx.TransferAction.InputTokens) || !bytes.Equal(raw, ctx.TransferAction.InputTokens[i]) {
+			return nil, errors.Wrapf(ErrCommitmentMismatch, "input [%d]: action InputTokens does not match ZKAT-DLOG ledger token [%s]", i, id)
+		}
+		legacy, err := ctx.PP.LegacyDLog()
+		if err != nil {
+			return nil, errors.WithMessagef(errors.Join(ErrMigrationNotConfigured, err), "input [%d]: %s", i, err.Error())
+		}
+		parsed, err := snarktoken.ParseDLogOutput(raw, legacy.PP)
+		if err != nil {
+			return nil, errors.WithMessagef(errors.Join(ErrMalformedAction, err), "input [%d]: ledger token [%s]: %s", i, id, err.Error())
+		}
+
+		return parsed.Owner, nil
+	}
+	if spend.Migration != nil {
+		return nil, errors.Wrapf(ErrMalformedAction, "input [%d]: migration spend on a non-ZKAT-DLOG ledger token [%s]", i, id)
+	}
 	if !snarktoken.IsFabtokenOutput(raw) {
 		if len(spend.UpgradeRandomness) != 0 {
 			return nil, errors.Wrapf(ErrMalformedAction, "input [%d]: upgrade randomness on a non-fabtoken input", i)
@@ -188,7 +215,7 @@ func ledgerInputOwner(ctx *Context, i int, id token2.ID, raw []byte, spend snark
 
 	fab, err := snarktoken.ParseFabtokenOutput(raw, ctx.PP.PrecisionValue)
 	if err != nil {
-		return nil, errors.Join(ErrMalformedAction, errors.Wrapf(err, "input [%d]: ledger token [%s]", i, id))
+		return nil, errors.WithMessagef(errors.Join(ErrMalformedAction, err), "input [%d]: ledger token [%s]: %s", i, id, err.Error())
 	}
 	if fab.Value > ctx.PP.MaxTokenValue() {
 		return nil, errors.Wrapf(ErrMalformedAction, "input [%d]: fabtoken value exceeds the maximum token value", i)

@@ -38,6 +38,7 @@ func TestDLogUpgrade_Lifecycle(t *testing.T) {
 		IdemixTestdataPath: idemixTestdataPath,
 		CurveIDs:           []ecc.ID{ecc.BLS12_381},
 		OwnerIdentityType:  idemixnym.IdentityType,
+		MaxBits:            32,
 		LegacyDLog:         true,
 	})
 	require.NoError(t, err)

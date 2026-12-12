@@ -7,6 +7,7 @@ package prover
 
 import (
 	"math/big"
+	"sync"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/frontend"
@@ -100,9 +101,15 @@ func BuildMigrationWitness(opening *snarktoken.DLogOpening, publicParams *pp.Pub
 }
 
 // MigrationProver generates proofs for MigrationCircuit via ProofSystemBackend.
-// Same lifecycle and concurrency guarantees as SpendProver/OutputProver.
+// Safe for concurrent use by any number of goroutines. When constructed with
+// NewLazyMigrationProver, deserialization of PKMigration and compilation of
+// MigrationCircuit are deferred until the first Prove call so nodes that never
+// prove a ZKAT-DLOG migration pay no memory or CPU cost for them.
 type MigrationProver struct {
+	base     *prepared.Prover
+	once     sync.Once
 	prepared *prepared.Prover
+	initErr  error
 }
 
 // NewMigrationProver creates a new MigrationProver over already-prepared
@@ -117,14 +124,45 @@ func NewMigrationProver(p *prepared.Prover) (*MigrationProver, error) {
 	return &MigrationProver{prepared: p}, nil
 }
 
+// NewLazyMigrationProver creates a MigrationProver that defers deserializing
+// PKMigration and compiling MigrationCircuit until the first Prove call.
+// Returns an error if p is nil or its public parameters do not embed both
+// LegacyDLogPublicParams and PKMigration.
+func NewLazyMigrationProver(p *prepared.Prover) (*MigrationProver, error) {
+	if p == nil || p.PP() == nil || len(p.PP().LegacyDLogPublicParams) == 0 || len(p.PP().PKMigration) == 0 {
+		return nil, errors.New("migration prover: public parameters do not configure ZKAT-DLOG migration keys")
+	}
+
+	return &MigrationProver{base: p}, nil
+}
+
+func (p *MigrationProver) ensurePrepared() (*prepared.Prover, error) {
+	p.once.Do(func() {
+		if p.prepared != nil {
+			return
+		}
+		p.prepared, p.initErr = p.base.WithMigration()
+	})
+	if p.initErr != nil {
+		return nil, errors.WithMessagef(p.initErr, "migration prover: failed to prepare migration proving key")
+	}
+
+	return p.prepared, nil
+}
+
 // Prove generates a proof for the given MigrationCircuit assignment.
 func (p *MigrationProver) Prove(assignment *circuit.MigrationCircuit) ([]byte, error) {
-	witness, err := frontend.NewWitness(assignment, p.prepared.PP().Curve.ScalarField())
+	prep, err := p.ensurePrepared()
+	if err != nil {
+		return nil, err
+	}
+
+	witness, err := frontend.NewWitness(assignment, prep.PP().Curve.ScalarField())
 	if err != nil {
 		return nil, errors.Wrapf(err, "migration prover: witness construction failed")
 	}
 
-	proof, err := p.prepared.Backend().Prove(p.prepared.MigrationCS(), p.prepared.PKMigration(), witness)
+	proof, err := prep.Backend().Prove(prep.MigrationCS(), prep.PKMigration(), witness)
 	if err != nil {
 		return nil, errors.Wrapf(err, "migration prover: proof generation failed")
 	}

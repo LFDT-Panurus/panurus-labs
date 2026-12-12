@@ -50,6 +50,10 @@ message SpendDescription {
   // reinterpreted as, so that the validator can recompute commitment_in from
   // the cleartext ledger token, 32 bytes
   bytes upgrade_randomness = 6;
+  // migration is set only when the spent token is a legacy ZKAT-DLOG output
+  // upgraded in place: it proves that the ledger token's Pedersen commitment
+  // opens to the action's token_type and to the migration value commitment
+  MigrationDescription migration = 7;
 }
 
 // IssueActionInput is a ledger token consumed by an issue action. It is used
@@ -57,7 +61,7 @@ message SpendDescription {
 // outputs that the issue action redeems.
 message IssueActionInput {
   // id is the ledger identifier of the consumed token
-  fabric_token_sdk.token.driver.v1.TokenID id = 1;
+  panurus.token.driver.v1.TokenID id = 1;
   // token is the consumed token exactly as stored on the ledger
   bytes token = 2;
   // migration proves the opening of a consumed ZKAT-DLOG token; it is set if
@@ -110,7 +114,7 @@ message TransferAction {
   // type_commitment is MiMC(TokenType, TypeRandomness), shared across all inputs/outputs, 32 bytes
   bytes type_commitment = 1;
   // input_ids are the ledger token IDs of spent tokens
-  repeated fabric_token_sdk.token.driver.v1.TokenID input_ids = 2;
+  repeated panurus.token.driver.v1.TokenID input_ids = 2;
   // input_tokens are the serialized OutputDescriptions of spent tokens
   repeated bytes input_tokens = 3;
   // inputs are the spend descriptions for each input token
@@ -123,6 +127,12 @@ message TransferAction {
   bytes issuer = 7;
   // metadata contains application-specific data for this transfer
   map<string, bytes> metadata = 8;
+  // token_type is the cleartext token type; set if and only if at least one
+  // input carries a ZKAT-DLOG migration proof
+  string token_type = 9;
+  // type_randomness opens type_commitment to token_type; set if and only if
+  // at least one input carries a ZKAT-DLOG migration proof, 32 bytes
+  bytes type_randomness = 10;
 }
 
 // MigrationAction is the former, unbound wire-format record for a single
