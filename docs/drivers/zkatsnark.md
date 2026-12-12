@@ -928,6 +928,58 @@ cd x/token/core/zkatsnark
 go test ./nogh/v1/... -run='^$' -fuzz='^FuzzIssueActionWithInputsDeserializeNoPanic$' -fuzztime=20s
 ```
 
+### Benchmarks
+
+From the repository root, the targets in `zkatsnark.mk` run the layered benchmark suite:
+
+```bash
+make zkatsnark-bench            # primitives, setup, prepared, prover, services, auditor, validator
+make zkatsnark-bench-sizes      # constraint counts and key, proof, action, and TokenRequest sizes
+make zkatsnark-bench-parallel   # concurrent throughput across worker goroutines
+```
+
+Override the proof system (`groth16`, `plonk`, `plonkfri`, or `all`), curve list, iteration count,
+or extra `go test` / benchmark flags (`-max_bits`, `-workers`, `-duration`, `-cpu`):
+
+```bash
+make zkatsnark-bench ZKATSNARK_BENCH_PROOF_SYSTEM=plonk ZKATSNARK_BENCH_CURVES=BN254 ZKATSNARK_BENCH_TIME=3x
+make zkatsnark-bench-parallel ZKATSNARK_BENCH_ARGS="-workers=1,8 -duration=5s"
+```
+
+#### Suite layout
+
+- **Cryptographic primitives:** `crypto/mimc` (`Hash`, `TokenTypeBytes`, `Suite`), `crypto/mimc/bn254`,
+  `crypto/edwards` (`ValueCommit`, `ValueCommitSum`, `Schnorr`, `SignBinding`, `VerifyBinding`), and
+  `crypto/internal/plonkfri/nativefri` (`Commit`, `Open`, `Verify`).
+- **Setup & key preparation:** `setup` (`CompileSpendCircuit`, `CompileOutputCircuit`,
+  `CompileMigrationCircuit`, `SetupAll`, `SetupMigration`, `BenchmarkSetupSizes`) and `prepared`
+  (`NewParams`, `NewProverFrom`, `NewVerifierFrom`).
+- **Prover & orchestrator:** `prover` (`SpendProver.Prove`, `OutputProver.Prove`,
+  `MigrationProver.Prove`, `Verify` per circuit, `BuildIssueAction`, `BuildTransferAction`,
+  `BuildDLogUpgradeIssueAction`, `BenchmarkProverSizes`).
+- **Services, auditing & validation:** `nogh/v1` (`IssueService.Issue` plain / fabtoken
+  burn-and-re-issue / ZKAT-DLOG migration, `TransferService.Transfer` native and fabtoken in-place,
+  `AuditorService.AuditorCheck`, `TestParallelBenchmarkIssueServiceIssue`,
+  `TestParallelBenchmarkTransferServiceTransfer`) and `nogh/v1/validator` (`VerifyTokenRequestFromRaw`
+  across issue, transfer, redeem, swap, fabtoken upgrade, ZKAT-DLOG migration, parallel throughput, and
+  `BenchmarkValidatorSizes`).
+
+#### Measured sizes (`MaxBits=64`)
+
+Measured with `make zkatsnark-bench-sizes` (`bits=64`):
+
+| Proof system / Curve | Spend / Output constraints | `PublicParams` | `PKSpend` / `VKSpend` | Spend / Output proof | `TransferAction` (2-in/2-out) | `TokenRequest` (issue / transfer / redeem) |
+|---|---|---|---|---|---|---|
+| `groth16` / `BN254` | 6,026 / 6,027 | 2,446,526 B | 916,907 B / 460 B | 164 B | 1,368 B | 1,715 B / 3,188 B / 6,156 B |
+| `groth16` / `BLS12-381` | 6,058 / 6,059 | 3,686,418 B | 1,381,627 B / 684 B | 244 B | 1,688 B | 1,828 B / 3,925 B / 7,596 B |
+| `plonk` / `BN254` | 10,757 / 10,758 | 2,979,774 B | 1,083,024 B / 34,344 B | 520 B | 2,792 B | 2,071 B / 4,257 B / 8,294 B |
+| `plonk` / `BLS12-381` | 10,745 / 10,746 | 4,456,938 B | 1,622,160 B / 49,144 B | 664 B | 3,368 B | 2,246 B / 5,185 B / 10,118 B |
+| `plonkfri` / `BN254` | 10,757 / 10,758 | 8,040,130 B | 3,014,828 B / 172 B | 861,544 B | 3,446,896 B | 863,100 B / 2,587,342 B / 5,174,456 B |
+
+Note that `plonkfri` `TokenRequest` sizes exceed the default `token.validation.limits` (`maxRequestBytes`
+and `maxActionBytes`), so `plonkfri` deployments must raise those limits as described in
+[Constraints and trade-offs](#constraints-and-trade-offs).
+
 Integration tests live in the `x/integration` module. They start Fabric-X (chaguar) components, so they need
 Docker, the Fabric binaries (`FAB_BINS`) and `ginkgo`. The `make` targets set up the environment:
 

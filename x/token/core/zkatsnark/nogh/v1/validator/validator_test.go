@@ -1243,15 +1243,24 @@ func BenchmarkValidatorTransfer(b *testing.B) {
 // TestParallelBenchmarkValidatorTransfer runs the validator transfer
 // benchmark in parallel.
 func TestParallelBenchmarkValidatorTransfer(t *testing.T) {
-	_, _, cases, err := benchmark2.GenerateCasesWithDefaults()
+	proofSystem, err := benchmarkProofSystem()
 	require.NoError(t, err)
-	configurations, err := testutilsConfigurations(cases)
+	maxBits, err := benchmarkMaxBits()
+	require.NoError(t, err)
+
+	_, _, cases, err := benchmark2.GenerateCasesWithDefaults()
 	require.NoError(t, err)
 
 	test := benchmark2.NewTest[*testutils.Env](cases)
 	test.RunBenchmark(t,
 		func(c *benchmark2.Case) (*testutils.Env, error) {
-			return newTestutilsEnv(configurations, c)
+			curve, err := curveFromCaseID(c.CurveID)
+			if err != nil {
+				return nil, err
+			}
+			bundle := getValidatorBenchBundle(t, proofSystem, curve, maxBits, false)
+
+			return bundle.env, nil
 		},
 		func(ctx context.Context, env *testutils.Env) error {
 			_, _, err := env.Engine.VerifyTokenRequestFromRaw(ctx, env.Ledger.GetState, driver.TokenRequestAnchor(env.TRWithTransferTxID), env.TRWithTransferRaw)

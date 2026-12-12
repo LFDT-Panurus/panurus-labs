@@ -44,3 +44,19 @@ go test ./...                                   # in this directory
 
 The module has 15 `FuzzXxx` targets. Run one with
 `go test <pkg> -run='^$' -fuzz='^FuzzXxx$' -fuzztime=20s`.
+
+## Benchmarks
+
+From the repository root:
+
+```bash
+make zkatsnark-bench
+make zkatsnark-bench-sizes
+make zkatsnark-bench-parallel
+```
+
+Override `ZKATSNARK_BENCH_PROOF_SYSTEM` (`groth16` | `plonk` | `plonkfri` | `all`),
+`ZKATSNARK_BENCH_CURVES`, `ZKATSNARK_BENCH_TIME`, or `ZKATSNARK_BENCH_ARGS` (for
+example `-max_bits=32`, `-workers=1,4`, `-cpu=1,4,8`). See
+[docs/drivers/zkatsnark.md](../../../../docs/drivers/zkatsnark.md#benchmarks) for the full
+suite layout and measured sizes.

@@ -16,6 +16,32 @@ unit-tests-zkatsnark:
 unit-tests-zkatsnark-regression:
 	@cd $(ZKATSNARK_DIR); go test -race -timeout 0 -cover $$(go list ./... | grep 'regression')
 
+# ---- Benchmarks (x/token/core/zkatsnark) ----
+# ZKATSNARK_BENCH_PROOF_SYSTEM: groth16 | plonk | plonkfri | all
+# ZKATSNARK_BENCH_CURVES: comma-separated mathlib curve names (e.g. BN254,BLS12_381_BBS_GURVY)
+ZKATSNARK_BENCH_PROOF_SYSTEM ?= groth16
+ZKATSNARK_BENCH_CURVES       ?= BN254,BLS12_381_BBS_GURVY
+ZKATSNARK_BENCH_TIME         ?= 1x
+ZKATSNARK_BENCH_ARGS         ?=
+ZKATSNARK_PRIMITIVE_PKGS     := ./nogh/v1/crypto/mimc ./nogh/v1/crypto/mimc/bn254 ./nogh/v1/crypto/edwards ./nogh/v1/crypto/internal/plonkfri/nativefri
+ZKATSNARK_BENCH_PKGS         := ./nogh/v1/setup ./nogh/v1/prepared ./nogh/v1/prover ./nogh/v1 ./nogh/v1/validator
+
+.PHONY: zkatsnark-bench
+# run the zkatsnark primitive, circuit, prover, service, auditor, and validator benchmarks
+zkatsnark-bench:
+	@cd $(ZKATSNARK_DIR) && go test -run='^$$' -bench='.' -benchmem -benchtime=$(ZKATSNARK_BENCH_TIME) $(ZKATSNARK_PRIMITIVE_PKGS)
+	@cd $(ZKATSNARK_DIR) && go test -run='^$$' -bench='.' -benchmem -benchtime=$(ZKATSNARK_BENCH_TIME) $(ZKATSNARK_BENCH_PKGS) -proof_system=$(ZKATSNARK_BENCH_PROOF_SYSTEM) -curves=$(ZKATSNARK_BENCH_CURVES) $(ZKATSNARK_BENCH_ARGS)
+
+.PHONY: zkatsnark-bench-sizes
+# print constraint counts and serialized key, proof, action, and TokenRequest sizes
+zkatsnark-bench-sizes:
+	@cd $(ZKATSNARK_DIR) && go test -run='^$$' -bench='^Benchmark(Setup|Prover|Validator)Sizes$$' -benchtime=1x -v ./nogh/v1/setup ./nogh/v1/prover ./nogh/v1/validator -proof_system=all -curves=$(ZKATSNARK_BENCH_CURVES) $(ZKATSNARK_BENCH_ARGS)
+
+.PHONY: zkatsnark-bench-parallel
+# run the parallel throughput benchmarks across worker goroutines
+zkatsnark-bench-parallel:
+	@cd $(ZKATSNARK_DIR) && go test -run='^TestParallelBenchmark' -v ./nogh/v1 ./nogh/v1/validator -proof_system=$(ZKATSNARK_BENCH_PROOF_SYSTEM) -curves=$(ZKATSNARK_BENCH_CURVES) $(ZKATSNARK_BENCH_ARGS)
+
 # ---- Integration tests (x/integration) ----
 # x/integration is its own module. It is in GO_MODULES, so the checks, lint and tidy cover it, but
 # unit-tests.mk filters it out: its ginkgo suites need Docker and the Fabric binaries. The targets
