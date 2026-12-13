@@ -8,25 +8,29 @@ package zkatsnark_test
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"sync"
 	"testing"
 
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
-
+	mathlib "github.com/IBM/mathlib"
 	zkatsnark "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/driver/mock"
 	benchmark2 "github.com/LFDT-Panurus/panurus/token/services/benchmark"
+	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/LFDT-Panurus/panurus/token/token"
+	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace/noop"
 )
@@ -40,100 +44,151 @@ func (m *MockTokenLoader) LoadTokens(ctx context.Context, ids []*token.ID) ([]co
 	return m.LoadTokensStub(ctx, ids)
 }
 
-// testPP and testOrchestrator are built once via setupOrchestrator: a real
-// trusted setup (SetupAll) is relatively expensive (seconds), so it is run
-// a single time and shared across every benchmark case and iteration.
+type orchestratorBundle struct {
+	pp           *pp.PublicParams
+	orchestrator *prover.Orchestrator
+	validator    *validator.Validator
+}
+
+// orchestratorBundles caches setupOrchestratorFor results by (proofSystem, curve, maxBits)
+// because a real SetupAll takes seconds and can be shared across benchmark iterations.
 var (
-	testPP           *pp.PublicParams
-	testOrchestrator *prover.Orchestrator
-	testValidator    *validator.Validator
-	orchestratorOnce sync.Once
-	orchestratorErr  error
+	orchestratorBundlesMu sync.Mutex
+	orchestratorBundles   = map[string]*orchestratorBundle{}
 )
 
 func setupOrchestrator(tb testing.TB) (*pp.PublicParams, *prover.Orchestrator, *validator.Validator) {
 	tb.Helper()
-	orchestratorOnce.Do(func() {
-		p := pp.DefaultPublicParams()
 
-		p, err := setup.SetupAll(p)
-		if err != nil {
-			orchestratorErr = err
+	return setupOrchestratorFor(tb, params.DefaultProofSystem, params.DefaultCurve, params.DefaultMaxBits)
+}
 
-			return
-		}
+func setupOrchestratorFor(tb testing.TB, proofSystem string, curve ecc.ID, maxBits int) (*pp.PublicParams, *prover.Orchestrator, *validator.Validator) {
+	tb.Helper()
 
-		base, err := prepared.NewParams(p)
-		if err != nil {
-			orchestratorErr = err
+	orchestratorBundlesMu.Lock()
+	defer orchestratorBundlesMu.Unlock()
 
-			return
-		}
+	key := fmt.Sprintf("%s/%s/%d", proofSystem, curve, maxBits)
+	if bundle, ok := orchestratorBundles[key]; ok {
+		return bundle.pp, bundle.orchestrator, bundle.validator
+	}
 
-		proverParams, err := prepared.NewProverFrom(base)
-		if err != nil {
-			orchestratorErr = err
+	p := pp.DefaultPublicParams()
+	p.ProofSystem = proofSystem
+	p.Curve = curve
+	p.MaxBits = maxBits
 
-			return
-		}
+	p, err := setup.SetupAll(p)
+	require.NoError(tb, err)
 
-		verifierParams, err := prepared.NewVerifierFrom(base)
-		if err != nil {
-			orchestratorErr = err
+	base, err := prepared.NewParams(p)
+	require.NoError(tb, err)
 
-			return
-		}
+	proverParams, err := prepared.NewProverFrom(base)
+	require.NoError(tb, err)
 
-		val, err := validator.NewValidator(verifierParams, nil, putils.ResourceLimits{}.WithDefaults())
-		if err != nil {
-			orchestratorErr = err
+	verifierParams, err := prepared.NewVerifierFrom(base)
+	require.NoError(tb, err)
 
-			return
-		}
+	val, err := validator.NewValidator(verifierParams, nil, testutils.ResourceLimitsFor(proofSystem))
+	require.NoError(tb, err)
 
-		spendProver := prover.NewSpendProver(proverParams)
-		outputProver := prover.NewOutputProver(proverParams)
+	spendProver := prover.NewSpendProver(proverParams)
+	outputProver := prover.NewOutputProver(proverParams)
+	orch := prover.NewOrchestrator(spendProver, outputProver)
 
-		testPP = p
-		testOrchestrator = prover.NewOrchestrator(spendProver, outputProver)
-		testValidator = val
-	})
-	require.NoError(tb, orchestratorErr)
+	orchestratorBundles[key] = &orchestratorBundle{
+		pp:           p,
+		orchestrator: orch,
+		validator:    val,
+	}
 
-	return testPP, testOrchestrator, testValidator
+	return p, orch, val
 }
 
 // BenchmarkTransferServiceTransfer benchmarks the Transfer method of the zkatsnark TransferService.
 func BenchmarkTransferServiceTransfer(b *testing.B) {
-	publicParams, orchestrator, val := setupOrchestrator(b)
+	proofSystems, err := testutils.BenchmarkProofSystems()
+	require.NoError(b, err)
+	maxBits, err := testutils.BenchmarkMaxBits()
+	require.NoError(b, err)
 
 	_, _, cases, err := benchmark2.GenerateCasesWithDefaults()
 	require.NoError(b, err)
 
-	for _, tc := range cases {
-		b.Run(tc.Name, func(b *testing.B) {
-			n := int(benchmark2.SetupSamples()) // #nosec G115
-			if n == 0 {
-				n = min(b.N, 1000)
+	ran := 0
+	for _, ps := range proofSystems {
+		for _, tc := range cases {
+			curve, err := testutils.CurveFromCaseID(tc.BenchmarkCase.CurveID)
+			require.NoError(b, err)
+			if !testutils.IsSupportedTarget(ps, curve) {
+				continue
 			}
-			env, err := newBenchmarkTransferEnv(n, tc.BenchmarkCase, publicParams, orchestrator, val)
+			ran++
+			publicParams, orchestrator, val := setupOrchestratorFor(b, ps, curve, maxBits)
+
+			b.Run(fmt.Sprintf("%s/%s/bits%d", ps, tc.Name, maxBits), func(b *testing.B) {
+				n := int(benchmark2.SetupSamples()) // #nosec G115
+				if n == 0 {
+					n = min(b.N, 1000)
+				}
+				env, err := newBenchmarkTransferEnv(n, tc.BenchmarkCase, publicParams, orchestrator, val)
+				require.NoError(b, err)
+
+				b.ResetTimer()
+				i := 0
+				for b.Loop() {
+					e := env.Envs[i%len(env.Envs)]
+					action, _, err := e.ts.Transfer(
+						b.Context(),
+						"an_anchor",
+						nil,
+						e.ids,
+						e.outputs,
+						nil,
+					)
+					require.NoError(b, err)
+					require.NotNil(b, action)
+					i++
+				}
+			})
+		}
+	}
+	require.Positive(b, ran, "no supported (proof_system, curve) benchmark combinations")
+}
+
+// BenchmarkTransferServiceTransfer_FabtokenInPlace benchmarks spending legacy
+// fabtoken outputs in place through TransferService.Transfer.
+func BenchmarkTransferServiceTransfer_FabtokenInPlace(b *testing.B) {
+	targets, err := testutils.BenchmarkTargets(mathlib.BN254, mathlib.BLS12_381_BBS_GURVY)
+	require.NoError(b, err)
+
+	for _, target := range targets {
+		b.Run(target.Name(), func(b *testing.B) {
+			cfgs, err := testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
+				IdemixTestdataPath: idemixTestdataPath,
+				CurveIDs:           []ecc.ID{target.Curve},
+				OwnerIdentityType:  idemixnym.IdentityType,
+				ProofSystem:        target.ProofSystem,
+				MaxBits:            target.MaxBits,
+			})
+			require.NoError(b, err)
+			cfg, err := cfgs.GetSetupConfigurationFor(target.Curve, target.ProofSystem)
 			require.NoError(b, err)
 
-			b.ResetTimer()
-			i := 0
+			f, err := testutils.NewInPlaceFixture(cfg, []string{"0x10", "0x20"})
+			require.NoError(b, err)
+			outs := []*token.Token{{
+				Owner:    f.Owner.ID,
+				Type:     testutils.UpgradeTokenType,
+				Quantity: "0x30",
+			}}
+
 			for b.Loop() {
-				e := env.Envs[i%len(env.Envs)]
-				action, _, err := e.ts.Transfer(
-					b.Context(),
-					"an_anchor",
-					nil,
-					e.ids,
-					e.outputs,
-					nil,
-				)
+				action, _, err := f.TransferService.Transfer(b.Context(), "an_anchor", nil, f.IDs, outs, nil)
 				require.NoError(b, err)
 				require.NotNil(b, action)
-				i++
 			}
 		})
 	}
@@ -141,7 +196,10 @@ func BenchmarkTransferServiceTransfer(b *testing.B) {
 
 // TestParallelBenchmarkTransferServiceTransfer runs the transfer benchmark in parallel.
 func TestParallelBenchmarkTransferServiceTransfer(t *testing.T) {
-	publicParams, orchestrator, val := setupOrchestrator(t)
+	proofSystem, err := testutils.BenchmarkProofSystem()
+	require.NoError(t, err)
+	maxBits, err := testutils.BenchmarkMaxBits()
+	require.NoError(t, err)
 
 	_, _, cases, err := benchmark2.GenerateCasesWithDefaults()
 	require.NoError(t, err)
@@ -149,6 +207,12 @@ func TestParallelBenchmarkTransferServiceTransfer(t *testing.T) {
 	test := benchmark2.NewTest[*benchmarkTransferEnv](cases)
 	test.RunBenchmark(t,
 		func(c *benchmark2.Case) (*benchmarkTransferEnv, error) {
+			curve, err := testutils.CurveFromCaseID(c.CurveID)
+			if err != nil {
+				return nil, err
+			}
+			publicParams, orchestrator, val := setupOrchestratorFor(t, proofSystem, curve, maxBits)
+
 			return newBenchmarkTransferEnv(1, c, publicParams, orchestrator, val)
 		},
 		func(ctx context.Context, env *benchmarkTransferEnv) error {
