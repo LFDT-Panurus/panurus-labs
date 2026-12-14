@@ -7,8 +7,6 @@ SPDX-License-Identifier: Apache-2.0
 package hashcomm
 
 import (
-	"bytes"
-
 	"github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
@@ -57,7 +55,8 @@ func (t *Token) Serialize() ([]byte, error) {
 	return WrapTokenWithType(raw)
 }
 
-// Deserialize decodes a typed token. It rejects another type, a wrong commitment length and trailing bytes.
+// Deserialize decodes a typed token. It rejects another type, a wrong commitment length,
+// trailing bytes and a non-canonical encoding: one token has exactly one ledger form (#28).
 func (t *Token) Deserialize(raw []byte) error {
 	if t == nil {
 		return errors.New("nil token")
@@ -66,38 +65,38 @@ func (t *Token) Deserialize(raw []byte) error {
 	if err != nil {
 		return err
 	}
-	r := &reader{b: typed.Token}
-	if err := r.version(); err != nil {
-		return err
-	}
-	owner, err := r.bytes(MaxFieldLength)
-	if err != nil {
-		return errors.Wrap(err, "failed reading owner")
-	}
-	data, err := r.bytes(DigestSize)
-	if err != nil {
-		return errors.Wrap(err, "failed reading data")
-	}
-	if err := r.done(); err != nil {
-		return err
-	}
-	res := &Token{Owner: owner, Data: data}
-	if err := res.Validate(); err != nil {
-		return err
-	}
-	// The typed wrapper tolerates trailing bytes inside its sequence, so a byte string that is
-	// not the canonical encoding of this token also decodes. Accepting it would give one token
-	// more than one ledger form, and re-serializing would silently change the bytes (#28).
-	canonical, err := res.Serialize()
+	res, err := decodeToken(typed.Token)
 	if err != nil {
 		return err
-	}
-	if !bytes.Equal(canonical, raw) {
-		return errors.New("non-canonical token encoding")
 	}
 	*t = *res
 
 	return nil
+}
+
+// decodeToken reads the token body, without its type wrapper.
+func decodeToken(b []byte) (*Token, error) {
+	r := &reader{b: b}
+	if err := r.version(); err != nil {
+		return nil, err
+	}
+	owner, err := r.bytes(MaxFieldLength)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed reading owner")
+	}
+	data, err := r.bytes(DigestSize)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed reading data")
+	}
+	if err := r.done(); err != nil {
+		return nil, err
+	}
+	res := &Token{Owner: owner, Data: data}
+	if err := res.Validate(); err != nil {
+		return nil, err
+	}
+
+	return res, nil
 }
 
 // ToClear verifies the commitment of tok against md and returns the clear token.

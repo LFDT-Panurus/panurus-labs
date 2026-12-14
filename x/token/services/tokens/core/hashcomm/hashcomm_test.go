@@ -242,7 +242,12 @@ func TestTokenRejectsNonCanonicalEncoding(t *testing.T) {
 	seed = append(seed, bytes.Repeat([]byte{0x30}, 33)...)
 	require.Len(t, seed, 50)
 
-	require.Error(t, (&hashcomm.Token{}).Deserialize(seed))
+	err := (&hashcomm.Token{}).Deserialize(seed)
+	require.ErrorContains(t, err, "non-canonical")
+
+	// The check sits in the wrapper, so a direct caller of UnmarshalTypedToken is covered too.
+	_, err = hashcomm.UnmarshalTypedToken(seed)
+	require.ErrorContains(t, err, "non-canonical")
 
 	// The canonical encoding of the same token is still accepted and round trips.
 	canonical := append([]byte{0x30, 0x2f, 0x02, 0x01, 0x03, 0x04, 0x2a, 0x01, 0x00, 0x00, 0x00, 0x01, 0x30, 0x00, 0x00, 0x00, 0x20}, bytes.Repeat([]byte{0x30}, 32)...)
