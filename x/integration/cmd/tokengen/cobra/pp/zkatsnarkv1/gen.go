@@ -29,7 +29,7 @@ const (
 	// DriverName is the name of the ZKAT-SNARK token driver.
 	DriverName = "zkatsnark"
 	// DefaultProofSystem is the proof system used when none is specified.
-	DefaultProofSystem = setup.ProofSystemGroth16
+	DefaultProofSystem = setup.ProofSystemPlonk
 	// DefaultCurve is the SNARK curve used when none is specified.
 	DefaultCurve = "bls12_381"
 )
@@ -51,7 +51,7 @@ type GeneratorArgs struct {
 	Issuers []string
 	// Auditors is the list of auditor MSP directories containing the corresponding auditor certificate
 	Auditors []string
-	// ProofSystem is one of groth16, plonk, plonkfri. Empty means groth16.
+	// ProofSystem is one of plonk, plonkfri. Empty means plonk.
 	ProofSystem string
 	// Curve is the SNARK curve, bn254 or bls12_381. Empty means bls12_381.
 	Curve string
@@ -100,7 +100,7 @@ func Cmd() *cobra.Command {
 	flags.StringSliceVarP(&genArgs.Issuers, "issuers", "s", nil, "list of issuer MSP directories containing the corresponding issuer certificate")
 	flags.StringSliceVarP(&genArgs.IdemixMSPDirs, "idemix", "i", nil, "list of idemix msp dirs (at least one; earlier entries are preferred by wallets)")
 	flags.StringSliceVarP(&genArgs.LazerMSPDirs, "lazer", "l", nil, "list of lazer issuer dirs (optional; each holds msp/IssuerPublicKey; earlier entries are preferred by wallets)")
-	flags.StringVarP(&genArgs.ProofSystem, "proof-system", "p", DefaultProofSystem, "proof system: groth16, plonk or plonkfri (plonkfri supports only bn254)")
+	flags.StringVarP(&genArgs.ProofSystem, "proof-system", "p", DefaultProofSystem, "proof system: plonk or plonkfri (plonkfri supports only bn254)")
 	flags.StringVarP(&genArgs.Curve, "curve", "c", DefaultCurve, "SNARK curve: bn254 or bls12_381")
 	flags.Uint64VarP(&genArgs.MaxBits, "bits", "b", 64, "maximum bit length of a token value (1..64); changing it changes the circuits")
 	flags.Uint64VarP(&genArgs.Precision, "precision", "", 0, "token quantity precision; 0 means equal to --bits; must not exceed --bits")
@@ -237,8 +237,6 @@ func loadLazerIssuerPublicKeys(dirs []string) ([]*pp.LazerIssuerPublicKey, error
 // setupNotice returns the trust caveat that applies to the setup of the passed proof system.
 func setupNotice(proofSystem string) string {
 	switch proofSystem {
-	case setup.ProofSystemGroth16:
-		return "Running groth16 circuit setup: this is a single-party trusted setup (the process knows the toxic waste), not suitable for production."
 	case setup.ProofSystemPlonk:
 		return "Running plonk circuit setup: the KZG SRS is generated locally with gnark's unsafekzg, not suitable for production."
 	default:

@@ -48,7 +48,7 @@ func fuzzLimitsMetadata(entries int) map[string][]byte {
 func fuzzLimitsOutputs(n int) []snarktoken.OutputDescription {
 	outputs := make([]snarktoken.OutputDescription, n)
 	for i := range outputs {
-		outputs[i] = snarktoken.OutputDescription{CommitmentOut: make([]byte, 32), OutputProof: []byte{1}}
+		outputs[i] = snarktoken.OutputDescription{CommitmentOut: make([]byte, 32)}
 	}
 
 	return outputs
@@ -89,7 +89,7 @@ func marshalLimitsTransferAction(tb testing.TB, inputs, outputs, metadataEntries
 		Metadata:       fuzzLimitsMetadata(metadataEntries),
 	}
 	for i := range action.Inputs {
-		action.Inputs[i] = snarktoken.SpendDescription{CommitmentIn: make([]byte, 32), SpendProof: []byte{1}}
+		action.Inputs[i] = snarktoken.SpendDescription{CommitmentIn: make([]byte, 32)}
 	}
 	raw, err := action.Serialize()
 	require.NoError(tb, err)

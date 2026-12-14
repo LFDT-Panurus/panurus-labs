@@ -14,7 +14,7 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/proto"
 
 	snarknote "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/protos-go/v1/note"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/mimc"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/poseidon2"
 )
 
 // DefaultRandomnessLength is 64 bytes (512 bits), providing at least 256 bits
@@ -52,7 +52,7 @@ func FieldElementFromBytes(b []byte, curve ecc.ID) ([]byte, error) {
 	if len(b) == 0 {
 		return nil, errors.New("note: empty bytes for field element")
 	}
-	s, err := mimc.ForCurve(curve)
+	s, err := poseidon2.ForCurve(curve)
 	if err != nil {
 		return nil, errors.Wrapf(err, "note: field element conversion failed")
 	}
@@ -63,7 +63,7 @@ func FieldElementFromBytes(b []byte, curve ecc.ID) ([]byte, error) {
 // EncodeTokenTypeBytes maps a token type string to the canonical 32-byte
 // encoding of an element of curve's scalar field.
 func EncodeTokenTypeBytes(tokenType string, curve ecc.ID) ([]byte, error) {
-	s, err := mimc.ForCurve(curve)
+	s, err := poseidon2.ForCurve(curve)
 	if err != nil {
 		return nil, errors.Wrapf(err, "note: token type encoding failed")
 	}
@@ -89,7 +89,7 @@ func SampleRandomness(byteLen ...int) ([]byte, error) {
 // SampleFieldRandomness samples a uniform random element of curve's scalar
 // field and returns its canonical 32-byte encoding.
 func SampleFieldRandomness(curve ecc.ID) ([]byte, error) {
-	s, err := mimc.ForCurve(curve)
+	s, err := poseidon2.ForCurve(curve)
 	if err != nil {
 		return nil, errors.Wrapf(err, "note: randomness generation failed")
 	}
@@ -116,7 +116,7 @@ func NewRandomNote(value uint64, tokenType string, curve ecc.ID) (*Note, error) 
 // same TypeCommitment, letting the validator confirm type homogeneity
 // without learning the plaintext type.
 func ComputeTypeCommitment(tokenType string, typeRandomness []byte, curve ecc.ID) ([]byte, error) {
-	s, err := mimc.ForCurve(curve)
+	s, err := poseidon2.ForCurve(curve)
 	if err != nil {
 		return nil, errors.Wrapf(err, "note: type commitment computation failed")
 	}
@@ -139,7 +139,7 @@ func ComputeTypeCommitment(tokenType string, typeRandomness []byte, curve ecc.ID
 //
 // The curve parameter selects the MiMC variant (BLS12-381 or BN254).
 func (n *Note) Commitment(curve ecc.ID) ([]byte, error) {
-	s, err := mimc.ForCurve(curve)
+	s, err := poseidon2.ForCurve(curve)
 	if err != nil {
 		return nil, errors.Wrapf(err, "note: commitment computation failed")
 	}

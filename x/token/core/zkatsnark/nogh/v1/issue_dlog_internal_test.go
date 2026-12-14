@@ -79,7 +79,7 @@ func TestOpenDLogInputs(t *testing.T) {
 func TestUpgradeDLog_NotConfigured(t *testing.T) {
 	p := pp.DefaultPublicParams()
 	opts := &driver.IssueOptions{TokensUpgradeRequest: &driver.TokenUpgradeRequest{Tokens: []token2.LedgerToken{{}}}}
-	s := &IssueService{Logger: logging.MustGetLogger(), PublicParametersManager: staticPP{p}, Orchestrator: prover.NewOrchestrator(nil, nil)}
+	s := &IssueService{Logger: logging.MustGetLogger(), PublicParametersManager: staticPP{p}, Orchestrator: prover.NewOrchestrator(nil)}
 	_, _, err := s.upgradeDLog(t.Context(), []byte("bob"), opts)
 	require.ErrorContains(t, err, "no migration prover")
 	s.Orchestrator = nil

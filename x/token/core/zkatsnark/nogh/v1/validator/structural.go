@@ -11,29 +11,17 @@ import (
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 )
 
-// Byte lengths, named so a failing check identifies which constant it
-// compared against, not a bare magic number.
 const (
 	fieldElementLen = 32 // one Fr element, canonical encoding (both BLS12-381 and BN254 have 32-byte scalars)
-	signatureLen    = 96 // R.X (32) || R.Y (32) || S (32)
 )
 
-// validateSpendDescriptionShape checks byte lengths only — no field-element
-// decoding happens here. This must run BEFORE decode.go's canonical
-// decoding: SetBytesCanonical's behavior on a wrong-length slice is not
-// something to rely on for a clear error message, so length is confirmed
-// first, deliberately, as its own pass.
 func validateSpendDescriptionShape(i int, d snarktoken.SpendDescription) error {
 	if d.Migration != nil {
-		if len(d.CommitmentIn) != 0 || len(d.ValueCommitInX) != 0 || len(d.ValueCommitInY) != 0 ||
-			len(d.TypeCommitment) != 0 || len(d.SpendProof) != 0 || len(d.UpgradeRandomness) != 0 {
+		if len(d.CommitmentIn) != 0 || len(d.UpgradeRandomness) != 0 {
 			return errors.Wrapf(ErrMalformedAction, "input %d: migration spend must not set regular spend fields", i)
 		}
-		if len(d.Migration.ValueCommitInX) != fieldElementLen {
-			return errors.Wrapf(ErrMalformedAction, "input %d: Migration.ValueCommitInX must be %d bytes, got %d", i, fieldElementLen, len(d.Migration.ValueCommitInX))
-		}
-		if len(d.Migration.ValueCommitInY) != fieldElementLen {
-			return errors.Wrapf(ErrMalformedAction, "input %d: Migration.ValueCommitInY must be %d bytes, got %d", i, fieldElementLen, len(d.Migration.ValueCommitInY))
+		if len(d.Migration.ValueHashIn) != fieldElementLen {
+			return errors.Wrapf(ErrMalformedAction, "input %d: Migration.ValueHashIn must be %d bytes, got %d", i, fieldElementLen, len(d.Migration.ValueHashIn))
 		}
 		if len(d.Migration.MigrationProof) == 0 {
 			return errors.Wrapf(ErrMalformedAction, "input %d: Migration.MigrationProof must not be empty", i)
@@ -44,53 +32,29 @@ func validateSpendDescriptionShape(i int, d snarktoken.SpendDescription) error {
 	if len(d.CommitmentIn) != fieldElementLen {
 		return errors.Wrapf(ErrMalformedAction, "input %d: CommitmentIn must be %d bytes, got %d", i, fieldElementLen, len(d.CommitmentIn))
 	}
-	if len(d.ValueCommitInX) != fieldElementLen {
-		return errors.Wrapf(ErrMalformedAction, "input %d: ValueCommitInX must be %d bytes, got %d", i, fieldElementLen, len(d.ValueCommitInX))
-	}
-	if len(d.ValueCommitInY) != fieldElementLen {
-		return errors.Wrapf(ErrMalformedAction, "input %d: ValueCommitInY must be %d bytes, got %d", i, fieldElementLen, len(d.ValueCommitInY))
-	}
-	if len(d.TypeCommitment) != fieldElementLen {
-		return errors.Wrapf(ErrMalformedAction, "input %d: TypeCommitment must be %d bytes, got %d", i, fieldElementLen, len(d.TypeCommitment))
-	}
-	if len(d.SpendProof) == 0 {
-		return errors.Wrapf(ErrMalformedAction, "input %d: SpendProof must not be empty", i)
-	}
 
 	return nil
 }
 
-// validateOutputDescriptionShape is the OutputDescription equivalent.
 func validateOutputDescriptionShape(j int, d snarktoken.OutputDescription) error {
 	if len(d.CommitmentOut) != fieldElementLen {
 		return errors.Wrapf(ErrMalformedAction, "output %d: CommitmentOut must be %d bytes, got %d", j, fieldElementLen, len(d.CommitmentOut))
 	}
-	if len(d.ValueCommitOutX) != fieldElementLen {
-		return errors.Wrapf(ErrMalformedAction, "output %d: ValueCommitOutX must be %d bytes, got %d", j, fieldElementLen, len(d.ValueCommitOutX))
+
+	return nil
+}
+
+func validateBalanceProofShape(bp *snarktoken.BalanceProof) error {
+	if bp == nil {
+		return errors.Wrapf(ErrMalformedAction, "BalanceProof must not be nil")
 	}
-	if len(d.ValueCommitOutY) != fieldElementLen {
-		return errors.Wrapf(ErrMalformedAction, "output %d: ValueCommitOutY must be %d bytes, got %d", j, fieldElementLen, len(d.ValueCommitOutY))
-	}
-	if len(d.TypeCommitment) != fieldElementLen {
-		return errors.Wrapf(ErrMalformedAction, "output %d: TypeCommitment must be %d bytes, got %d", j, fieldElementLen, len(d.TypeCommitment))
-	}
-	if len(d.OutputProof) == 0 {
-		return errors.Wrapf(ErrMalformedAction, "output %d: OutputProof must not be empty", j)
+	if len(bp.Proof) == 0 {
+		return errors.Wrapf(ErrMalformedAction, "BalanceProof.Proof must not be empty")
 	}
 
 	return nil
 }
 
-func validateBindingSignatureShape(sig []byte) error {
-	if len(sig) != signatureLen {
-		return errors.Wrapf(ErrMalformedAction, "BindingSignature must be %d bytes, got %d", signatureLen, len(sig))
-	}
-
-	return nil
-}
-
-// validateTransferActionShape runs every structural check for a
-// TransferAction, cheapest first.
 func validateTransferActionShape(a *snarktoken.TransferAction) error {
 	if len(a.Inputs) == 0 && len(a.Outputs) == 0 {
 		return errors.Wrapf(ErrMalformedAction, "transfer action has no inputs and no outputs")
@@ -124,11 +88,9 @@ func validateTransferActionShape(a *snarktoken.TransferAction) error {
 		}
 	}
 
-	return validateBindingSignatureShape(a.BindingSignature)
+	return validateBalanceProofShape(a.BalanceProof)
 }
 
-// validateIssueActionShape is the IssueAction equivalent. TotalValue is
-// required — see token/issue.go's doc comment on that field for why.
 func validateIssueActionShape(a *snarktoken.IssueAction) error {
 	if len(a.Outputs) == 0 {
 		return errors.Wrapf(ErrMalformedAction, "issue action has no outputs")
@@ -145,5 +107,5 @@ func validateIssueActionShape(a *snarktoken.IssueAction) error {
 		}
 	}
 
-	return validateBindingSignatureShape(a.BindingSignature)
+	return validateBalanceProofShape(a.BalanceProof)
 }

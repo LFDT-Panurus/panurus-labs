@@ -119,19 +119,11 @@ func (v *Validator) ValidateTransfer(a *snarktoken.TransferAction) error {
 		return errors.Wrapf(err, "validator: TypeCommitment")
 	}
 
-	if err := checkTypeCommitmentHomogeneity(actionTC, decodedInputs, decodedOutputs); err != nil {
-		return err
-	}
-
-	if err := verifyAllProofs(v.prepared, a.Inputs, decodedInputs, a.Outputs, decodedOutputs); err != nil {
-		return err
-	}
-
-	return verifyBindingSignature(
-		v.pp.Curve,
-		snarktoken.ActionTypeTransfer, a.TypeCommitment,
-		decodedInputs, decodedOutputs,
-		a.BindingSignature, 0,
+	return verifyActionProof(
+		v.prepared,
+		snarktoken.ActionTypeTransfer, actionTC, a.TypeCommitment,
+		decodedInputs, nil, decodedOutputs,
+		a.BalanceProof, 0,
 	)
 }
 

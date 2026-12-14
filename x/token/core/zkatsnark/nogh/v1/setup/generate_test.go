@@ -25,7 +25,7 @@ func testIdemixKeys() []*pp.IdemixIssuerPublicKey {
 }
 
 func TestGeneratePublicParams(t *testing.T) {
-	for _, ps := range []string{setup.ProofSystemGroth16, setup.ProofSystemPlonk, setup.ProofSystemPlonkFRI} {
+	for _, ps := range []string{setup.ProofSystemPlonk, setup.ProofSystemPlonkFRI} {
 		t.Run("success_"+ps, func(t *testing.T) {
 			p, err := setup.GeneratePublicParams(setup.GenerateOptions{
 				Version:                2,
@@ -47,17 +47,17 @@ func TestGeneratePublicParams(t *testing.T) {
 			assert.Equal(t, []driver.Identity{driver.Identity("issuer")}, p.Issuers())
 			assert.Equal(t, []driver.Identity{driver.Identity("auditor")}, p.Auditors())
 			assert.Equal(t, []byte("v"), p.Extras()["k"])
-			assert.NotEmpty(t, p.PKSpend)
-			assert.NotEmpty(t, p.PKOutput)
-			assert.NotEmpty(t, p.VKSpend)
-			assert.NotEmpty(t, p.VKOutput)
+			if ps == setup.ProofSystemPlonk {
+				assert.NotEmpty(t, p.PlonkSRS)
+			} else {
+				assert.Empty(t, p.PlonkSRS)
+			}
 
 			raw, err := p.Serialize()
 			require.NoError(t, err)
 			p2, err := pp.DeserializePublicParams(raw)
 			require.NoError(t, err)
-			assert.Equal(t, p.VKSpend, p2.VKSpend)
-			assert.Equal(t, p.PKOutput, p2.PKOutput)
+			assert.Equal(t, p.PlonkSRS, p2.PlonkSRS)
 		})
 	}
 
@@ -85,6 +85,7 @@ func TestGeneratePublicParams(t *testing.T) {
 		{"nil_idemix_key", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: []*pp.IdemixIssuerPublicKey{nil}}, "is nil"},
 		{"empty_idemix_key", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: []*pp.IdemixIssuerPublicKey{{Curve: mathlib.BN254}}}, "empty public key"},
 		{"unknown_proof_system", setup.GenerateOptions{ProofSystem: "stark", Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "unsupported proof system"},
+		{"groth16_unsupported", setup.GenerateOptions{ProofSystem: "groth16", Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "unsupported proof system"},
 		{"plonkfri_bls12_381", setup.GenerateOptions{ProofSystem: setup.ProofSystemPlonkFRI, Curve: ecc.BLS12_381, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "supports only Curve"},
 		{"unsupported_curve", setup.GenerateOptions{Curve: ecc.BW6_761, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "unsupported Curve"},
 		{"maxbits_too_large", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: params.MaxAllowedBits + 1, IdemixIssuerPublicKeys: testIdemixKeys()}, "at most"},
@@ -102,12 +103,12 @@ func TestGeneratePublicParams(t *testing.T) {
 }
 
 func TestParseProofSystem(t *testing.T) {
-	for in, want := range map[string]string{"groth16": "groth16", "PLONK": "plonk", " PlonkFRI ": "plonkfri"} {
+	for in, want := range map[string]string{"PLONK": "plonk", " PlonkFRI ": "plonkfri"} {
 		got, err := setup.ParseProofSystem(in)
 		require.NoError(t, err, in)
 		assert.Equal(t, want, got)
 	}
-	for _, in := range []string{"", "stark", "groth"} {
+	for _, in := range []string{"", "stark", "groth", "groth16"} {
 		_, err := setup.ParseProofSystem(in)
 		require.Error(t, err, in)
 	}

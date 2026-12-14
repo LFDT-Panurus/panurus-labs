@@ -86,7 +86,7 @@ func (pp *PublicParams) validateMigration() error {
 	if pp.Curve != ecc.BLS12_381 {
 		return errors.Errorf("pp: ZKAT-DLOG upgrades require Curve %s, got %s", ecc.BLS12_381, pp.Curve)
 	}
-	if pp.ProofSystem != "groth16" && pp.ProofSystem != "plonk" {
+	if pp.ProofSystem != "plonk" {
 		return errors.Errorf("pp: ZKAT-DLOG upgrades are not supported with ProofSystem %q", pp.ProofSystem)
 	}
 	if len(pp.VKMigration) == 0 {

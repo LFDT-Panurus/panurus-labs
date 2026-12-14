@@ -70,7 +70,7 @@ func TestGen(t *testing.T) {
 	ipk, err := os.ReadFile(filepath.Join(idemixDir, "msp", "IssuerPublicKey"))
 	require.NoError(t, err)
 
-	for _, ps := range []string{"groth16", "plonk", "plonkfri"} {
+	for _, ps := range []string{"plonk", "plonkfri"} {
 		t.Run("success_"+ps, func(t *testing.T) {
 			out := t.TempDir()
 			args := fastArgs(out)
@@ -99,8 +99,11 @@ func TestGen(t *testing.T) {
 			require.Len(t, p.IdemixIssuerPublicKeys, 1)
 			assert.Equal(t, ipk, p.IdemixIssuerPublicKeys[0].PublicKey)
 			assert.Equal(t, math3.BN254, p.IdemixIssuerPublicKeys[0].Curve)
-			assert.NotEmpty(t, p.PKSpend)
-			assert.NotEmpty(t, p.VKOutput)
+			if ps == "plonk" {
+				assert.NotEmpty(t, p.PlonkSRS)
+			} else {
+				assert.Empty(t, p.PlonkSRS)
+			}
 		})
 	}
 

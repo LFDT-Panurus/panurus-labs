@@ -17,54 +17,49 @@ import (
 
 func makeOutputDescription(recipient []byte) snarktoken.OutputDescription {
 	return snarktoken.OutputDescription{
-		CommitmentOut:   make([]byte, 32),
-		ValueCommitOutX: make([]byte, 32),
-		ValueCommitOutY: make([]byte, 32),
-		TypeCommitment:  make([]byte, 32),
-		OutputProof:     make([]byte, 292),
-		Recipient:       recipient,
+		CommitmentOut: make([]byte, 32),
+		Recipient:     recipient,
 	}
 }
 
 func makeSpendDescription() snarktoken.SpendDescription {
 	return snarktoken.SpendDescription{
-		CommitmentIn:   make([]byte, 32),
-		ValueCommitInX: make([]byte, 32),
-		ValueCommitInY: make([]byte, 32),
-		TypeCommitment: make([]byte, 32),
-		SpendProof:     make([]byte, 292),
+		CommitmentIn: make([]byte, 32),
+	}
+}
+
+func makeValidBalanceProof() *snarktoken.BalanceProof {
+	return &snarktoken.BalanceProof{
+		Proof: make([]byte, 292),
 	}
 }
 
 func makeValidIssueAction() *snarktoken.IssueAction {
 	tc := make([]byte, 32)
 	out := makeOutputDescription([]byte("alice"))
-	out.TypeCommitment = tc
 
 	return &snarktoken.IssueAction{
-		Issuer:           []byte("issuer"),
-		TokenType:        "USD",
-		TypeCommitment:   tc,
-		Outputs:          []snarktoken.OutputDescription{out},
-		BindingSignature: make([]byte, 96),
-		TotalValue:       make([]byte, 32),
+		Issuer:         []byte("issuer"),
+		TokenType:      "USD",
+		TypeCommitment: tc,
+		Outputs:        []snarktoken.OutputDescription{out},
+		BalanceProof:   makeValidBalanceProof(),
+		TotalValue:     make([]byte, 32),
 	}
 }
 
 func makeValidTransferAction() *snarktoken.TransferAction {
 	tc := make([]byte, 32)
 	in := makeSpendDescription()
-	in.TypeCommitment = tc
 	out := makeOutputDescription([]byte("alice"))
-	out.TypeCommitment = tc
 
 	return &snarktoken.TransferAction{
-		TypeCommitment:   tc,
-		InputIDs:         []*token2.ID{{TxId: "tx", Index: 0}},
-		InputTokens:      [][]byte{[]byte("input")},
-		Inputs:           []snarktoken.SpendDescription{in},
-		Outputs:          []snarktoken.OutputDescription{out},
-		BindingSignature: make([]byte, 96),
+		TypeCommitment: tc,
+		InputIDs:       []*token2.ID{{TxId: "tx", Index: 0}},
+		InputTokens:    [][]byte{[]byte("input")},
+		Inputs:         []snarktoken.SpendDescription{in},
+		Outputs:        []snarktoken.OutputDescription{out},
+		BalanceProof:   makeValidBalanceProof(),
 	}
 }
 
@@ -81,22 +76,6 @@ func TestOutputDescription_Validate(t *testing.T) {
 	badCm := makeOutputDescription([]byte("alice"))
 	badCm.CommitmentOut = make([]byte, 31)
 	require.Error(t, badCm.Validate())
-
-	badVx := makeOutputDescription([]byte("alice"))
-	badVx.ValueCommitOutX = make([]byte, 33)
-	require.Error(t, badVx.Validate())
-
-	badVy := makeOutputDescription([]byte("alice"))
-	badVy.ValueCommitOutY = nil
-	require.Error(t, badVy.Validate())
-
-	badTc := makeOutputDescription([]byte("alice"))
-	badTc.TypeCommitment = make([]byte, 16)
-	require.Error(t, badTc.Validate())
-
-	badProof := makeOutputDescription([]byte("alice"))
-	badProof.OutputProof = nil
-	require.Error(t, badProof.Validate())
 }
 
 func TestSpendDescription_Validate(t *testing.T) {
@@ -106,22 +85,6 @@ func TestSpendDescription_Validate(t *testing.T) {
 	badCm := makeSpendDescription()
 	badCm.CommitmentIn = make([]byte, 31)
 	require.Error(t, badCm.Validate())
-
-	badVx := makeSpendDescription()
-	badVx.ValueCommitInX = nil
-	require.Error(t, badVx.Validate())
-
-	badVy := makeSpendDescription()
-	badVy.ValueCommitInY = make([]byte, 64)
-	require.Error(t, badVy.Validate())
-
-	badTc := makeSpendDescription()
-	badTc.TypeCommitment = make([]byte, 30)
-	require.Error(t, badTc.Validate())
-
-	badProof := makeSpendDescription()
-	badProof.SpendProof = nil
-	require.Error(t, badProof.Validate())
 }
 
 func TestOutputDescription_IsRedeem_EmptyRecipient(t *testing.T) {
@@ -187,22 +150,15 @@ func TestIssueAction_Validate_FieldErrors(t *testing.T) {
 		require.Error(t, a.Validate())
 	})
 
-	t.Run("invalid binding signature", func(t *testing.T) {
+	t.Run("invalid balance proof", func(t *testing.T) {
 		a := makeValidIssueAction()
-		a.BindingSignature = make([]byte, 95)
+		a.BalanceProof = nil
 		require.Error(t, a.Validate())
 	})
 
 	t.Run("invalid output", func(t *testing.T) {
 		a := makeValidIssueAction()
 		a.Outputs[0].CommitmentOut = make([]byte, 31)
-		require.Error(t, a.Validate())
-	})
-
-	t.Run("type commitment mismatch", func(t *testing.T) {
-		a := makeValidIssueAction()
-		a.Outputs[0].TypeCommitment = make([]byte, 32)
-		a.Outputs[0].TypeCommitment[0] = 0xFF
 		require.Error(t, a.Validate())
 	})
 }
@@ -287,12 +243,12 @@ func TestIssueAction_GetSerializedOutputs_RoundTrip(t *testing.T) {
 
 func TestIssueAction_Serialize_Deserialize_RoundTrip(t *testing.T) {
 	orig := &snarktoken.IssueAction{
-		Issuer:           []byte("issuer"),
-		TokenType:        "USD",
-		TypeCommitment:   make([]byte, 32),
-		Outputs:          []snarktoken.OutputDescription{makeOutputDescription([]byte("alice"))},
-		BindingSignature: make([]byte, 96),
-		TotalValue:       make([]byte, 32),
+		Issuer:         []byte("issuer"),
+		TokenType:      "USD",
+		TypeCommitment: make([]byte, 32),
+		Outputs:        []snarktoken.OutputDescription{makeOutputDescription([]byte("alice"))},
+		BalanceProof:   makeValidBalanceProof(),
+		TotalValue:     make([]byte, 32),
 	}
 	raw, err := orig.Serialize()
 	require.NoError(t, err)
@@ -335,9 +291,9 @@ func TestTransferAction_Validate_FieldErrors(t *testing.T) {
 		require.Error(t, a.Validate())
 	})
 
-	t.Run("invalid binding signature", func(t *testing.T) {
+	t.Run("invalid balance proof", func(t *testing.T) {
 		a := makeValidTransferAction()
-		a.BindingSignature = make([]byte, 95)
+		a.BalanceProof.Proof = nil
 		require.Error(t, a.Validate())
 	})
 
@@ -347,23 +303,9 @@ func TestTransferAction_Validate_FieldErrors(t *testing.T) {
 		require.Error(t, a.Validate())
 	})
 
-	t.Run("input type commitment mismatch", func(t *testing.T) {
-		a := makeValidTransferAction()
-		a.Inputs[0].TypeCommitment = make([]byte, 32)
-		a.Inputs[0].TypeCommitment[0] = 0xAA
-		require.Error(t, a.Validate())
-	})
-
 	t.Run("invalid output", func(t *testing.T) {
 		a := makeValidTransferAction()
 		a.Outputs[0].CommitmentOut = make([]byte, 31)
-		require.Error(t, a.Validate())
-	})
-
-	t.Run("output type commitment mismatch", func(t *testing.T) {
-		a := makeValidTransferAction()
-		a.Outputs[0].TypeCommitment = make([]byte, 32)
-		a.Outputs[0].TypeCommitment[0] = 0xBB
 		require.Error(t, a.Validate())
 	})
 
@@ -540,10 +482,10 @@ func TestTransferAction_SerializeOutputAt_OutOfBounds(t *testing.T) {
 
 func TestTransferAction_Serialize_Deserialize_RoundTrip(t *testing.T) {
 	orig := &snarktoken.TransferAction{
-		TypeCommitment:   make([]byte, 32),
-		Inputs:           []snarktoken.SpendDescription{makeSpendDescription()},
-		Outputs:          []snarktoken.OutputDescription{makeOutputDescription([]byte("alice"))},
-		BindingSignature: make([]byte, 96),
+		TypeCommitment: make([]byte, 32),
+		Inputs:         []snarktoken.SpendDescription{makeSpendDescription()},
+		Outputs:        []snarktoken.OutputDescription{makeOutputDescription([]byte("alice"))},
+		BalanceProof:   makeValidBalanceProof(),
 	}
 	raw, err := orig.Serialize()
 	require.NoError(t, err)

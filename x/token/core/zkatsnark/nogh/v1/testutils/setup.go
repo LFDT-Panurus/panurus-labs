@@ -107,9 +107,8 @@ type SetupParams struct {
 	CurveIDs []ecc.ID
 	// OwnerIdentityType selects idemix, idemixnym or lazer owner identities.
 	OwnerIdentityType identity.Type
-	// ProofSystem selects the ZK proof system ("groth16" or "plonk"). Empty
-	// defaults to pp.DefaultPublicParams's "groth16", preserving existing
-	// callers' behavior.
+	// ProofSystem selects the ZK proof system ("plonk" or "plonkfri"). Empty
+	// defaults to pp.DefaultPublicParams's "plonk".
 	ProofSystem string
 	// MaxBits overrides the range-check bit width the circuits are compiled
 	// with (pp.PublicParams.MaxBits). Zero keeps the default.
@@ -282,9 +281,7 @@ func newOrchestrator(base *prepared.Params) (*prover.Orchestrator, error) {
 		return nil, errors.Wrap(err, "failed preparing public parameters for proving")
 	}
 
-	spendProver := prover.NewSpendProver(proverParams)
-	outputProver := prover.NewOutputProver(proverParams)
-	orchestrator := prover.NewOrchestrator(spendProver, outputProver)
+	orchestrator := prover.NewOrchestrator(proverParams)
 	if len(base.PP().LegacyDLogPublicParams) != 0 && len(base.PP().PKMigration) != 0 {
 		migrationProver, err := prover.NewLazyMigrationProver(proverParams)
 		if err != nil {
@@ -297,7 +294,7 @@ func newOrchestrator(base *prepared.Params) (*prover.Orchestrator, error) {
 }
 
 // GetSetupConfiguration returns the full SetupConfiguration for the provided
-// curve, using the default proof system ("groth16"). It returns an error if
+// curve, using the default proof system ("plonk"). It returns an error if
 // the configuration is missing.
 func (c *SetupConfigurations) GetSetupConfiguration(curveID ecc.ID) (*SetupConfiguration, error) {
 	return c.GetSetupConfigurationFor(curveID, pp.DefaultPublicParams().ProofSystem)

@@ -17,32 +17,24 @@ import (
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
 	"github.com/consensys/gnark/constraint"
 	"github.com/consensys/gnark/frontend"
-	"github.com/consensys/gnark/frontend/cs/r1cs"
+	"github.com/consensys/gnark/frontend/cs/scs"
 	"github.com/consensys/gnark/std/math/emulated"
 	"github.com/stretchr/testify/require"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/legacy"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/poseidon2"
 )
 
-// migrationTestMaxBits keeps the range check small, so that the overflow case
-// is cheap to build; the circuit shape does not otherwise depend on it.
 const migrationTestMaxBits = 16
 
 var (
 	migrationCS   constraint.ConstraintSystem
 	migrationErr  error
 	migrationOnce sync.Once
-
-	// testPedGens are the Pedersen generators of a ZKAT-DLOG deployment on
-	// BLS12_381_BBS_GURVY, the curve ZKAT-DLOG uses on BLS12-381 in NWO: its
-	// HashToG1 differs from the plain BLS12_381 one, so these are not the
-	// generators the former hard-coded derivation produced.
-	testPedGens [3]*mathlib.G1
+	testPedGens   [3]*mathlib.G1
 )
 
-// bbsGenerators derives three independent generators with the BBS curve's
-// hash-to-curve, as ZKAT-DLOG's GeneratePedersenParameters does.
 func bbsGenerators() [3]*mathlib.G1 {
 	c := mathlib.Curves[mathlib.BLS12_381_BBS_GURVY]
 	var gens [3]*mathlib.G1
@@ -68,7 +60,7 @@ func setupMigration(t *testing.T) {
 		testPedGens = bbsGenerators()
 		migrationCS, migrationErr = frontend.Compile(
 			ecc.BLS12_381.ScalarField(),
-			r1cs.NewBuilder,
+			scs.NewBuilder,
 			newMigrationCircuitTemplate(t),
 		)
 	})
@@ -77,20 +69,15 @@ func setupMigration(t *testing.T) {
 
 func newMigrationCircuitTemplate(t *testing.T) *circuit.MigrationCircuit {
 	t.Helper()
-	g0, g1, g2 := affine(t, testPedGens[0]), affine(t, testPedGens[1]), affine(t, testPedGens[2])
-	j := edwards.Jubjub()
+	g1, g2 := affine(t, testPedGens[1]), affine(t, testPedGens[2])
 
 	return &circuit.MigrationCircuit{
 		MaxBits: migrationTestMaxBits,
-		PedG0X:  g0.X.BigInt(new(big.Int)), PedG0Y: g0.Y.BigInt(new(big.Int)),
-		PedG1X: g1.X.BigInt(new(big.Int)), PedG1Y: g1.Y.BigInt(new(big.Int)),
+		PedG1X:  g1.X.BigInt(new(big.Int)), PedG1Y: g1.Y.BigInt(new(big.Int)),
 		PedG2X: g2.X.BigInt(new(big.Int)), PedG2Y: g2.Y.BigInt(new(big.Int)),
-		GenVX: j.V.X.BigInt(new(big.Int)), GenVY: j.V.Y.BigInt(new(big.Int)),
-		GenRX: j.R.X.BigInt(new(big.Int)), GenRY: j.R.Y.BigInt(new(big.Int)),
 	}
 }
 
-// typePed is SHA-256(t) mod r, the ZKAT-DLOG type scalar.
 func typePed(tokenType string) fr.Element {
 	digest := sha256.Sum256([]byte(tokenType))
 	var e fr.Element
@@ -103,21 +90,20 @@ type migrationInputs struct {
 	value         *big.Int
 	tokenType     string
 	randomnessPed fr.Element
-	rcv           fr.Element
+	valueSalt     fr.Element
 }
 
 func newMigrationInputs(t *testing.T, tokenType string, value uint64) migrationInputs {
 	t.Helper()
-	var bf, rcv fr.Element
+	var bf, salt fr.Element
 	_, err := bf.SetRandom()
 	require.NoError(t, err)
-	_, err = rcv.SetRandom()
+	_, err = salt.SetRandom()
 	require.NoError(t, err)
 
-	return migrationInputs{value: new(big.Int).SetUint64(value), tokenType: tokenType, randomnessPed: bf, rcv: rcv}
+	return migrationInputs{value: new(big.Int).SetUint64(value), tokenType: tokenType, randomnessPed: bf, valueSalt: salt}
 }
 
-// pedersen computes the ZKAT-DLOG commitment t_ped·G0 + v·G1 + bf·G2.
 func pedersen(t *testing.T, tokenType string, value *big.Int, bf fr.Element) bls12381.G1Affine {
 	t.Helper()
 	c := mathlib.Curves[mathlib.BLS12_381_BBS_GURVY]
@@ -133,44 +119,40 @@ func pedersen(t *testing.T, tokenType string, value *big.Int, bf fr.Element) bls
 	return affine(t, com)
 }
 
-// assignment builds a full witness for inp, with the public TokenTypePed of
-// publicType.
+func valueHashBig(t *testing.T, value *big.Int, salt fr.Element) fr.Element {
+	t.Helper()
+	var dom, v, tagged fr.Element
+	dom.SetBigInt(poseidon2.DomainValueHashShift())
+	v.SetBigInt(value)
+	tagged.Add(&v, &dom)
+
+	return poseidon2.Compress(tagged, salt)
+}
+
 func assignment(t *testing.T, inp migrationInputs, publicType string) *circuit.MigrationCircuit {
 	t.Helper()
 	ped := pedersen(t, inp.tokenType, inp.value, inp.randomnessPed)
-	var rcvInt big.Int
-	inp.rcv.BigInt(&rcvInt)
-	cvX, cvY := valueCommit(t, inp.value, inp.rcv)
+	g0, g1 := affine(t, testPedGens[0]), affine(t, testPedGens[1])
+	tp := typePed(publicType)
+	adjX, adjY, err := legacy.AdjustPedersenCommitmentShifted(
+		ped.X.BigInt(new(big.Int)), ped.Y.BigInt(new(big.Int)),
+		g0.X.BigInt(new(big.Int)), g0.Y.BigInt(new(big.Int)),
+		tp.BigInt(new(big.Int)),
+		g1.X.BigInt(new(big.Int)), g1.Y.BigInt(new(big.Int)),
+		migrationTestMaxBits,
+	)
+	require.NoError(t, err)
+	vh := valueHashBig(t, inp.value, inp.valueSalt)
 
 	a := newMigrationCircuitTemplate(t)
-	a.CommitmentPedersenX = emulated.ValueOf[emulated.BLS12381Fp](ped.X.BigInt(new(big.Int)))
-	a.CommitmentPedersenY = emulated.ValueOf[emulated.BLS12381Fp](ped.Y.BigInt(new(big.Int)))
-	a.TokenTypePed = typePed(publicType)
-	a.ValueCommitInX = cvX
-	a.ValueCommitInY = cvY
+	a.AdjustedCommitmentX = emulated.ValueOf[emulated.BLS12381Fp](adjX)
+	a.AdjustedCommitmentY = emulated.ValueOf[emulated.BLS12381Fp](adjY)
+	a.ValueHashIn = vh
 	a.Value = inp.value
-	a.RandomnessPed = inp.randomnessPed
-	a.RCV = inp.rcv
+	a.RandomnessPed = inp.randomnessPed.BigInt(new(big.Int))
+	a.ValueSalt = inp.valueSalt
 
 	return a
-}
-
-// valueCommit computes v·V + rcv·R on Jubjub, also for values that do not
-// fit in a uint64.
-func valueCommit(t *testing.T, value *big.Int, rcv fr.Element) (*big.Int, *big.Int) {
-	t.Helper()
-	if value.IsUint64() {
-		cv, err := edwards.Jubjub().ValueCommit(value.Uint64(), rcv)
-		require.NoError(t, err)
-
-		return cv.X.BigInt(new(big.Int)), cv.Y.BigInt(new(big.Int))
-	}
-	// out-of-range values are rejected by the range check before the value
-	// commitment matters: any point will do
-	cv, err := edwards.Jubjub().ValueCommit(1, rcv)
-	require.NoError(t, err)
-
-	return cv.X.BigInt(new(big.Int)), cv.Y.BigInt(new(big.Int))
 }
 
 func isSolved(t *testing.T, a *circuit.MigrationCircuit) error {
@@ -183,13 +165,11 @@ func isSolved(t *testing.T, a *circuit.MigrationCircuit) error {
 
 func TestMigrationCircuit_ValidWitness(t *testing.T) {
 	setupMigration(t)
-	require.NoError(t, isSolved(t, assignment(t, newMigrationInputs(t, "USD", 100), "USD")))
-	require.NoError(t, isSolved(t, assignment(t, newMigrationInputs(t, "USD", 1<<migrationTestMaxBits-1), "USD")), "maximum value")
+	for _, v := range []uint64{1, 2, 3, 100, 1<<migrationTestMaxBits - 2, 1<<migrationTestMaxBits - 1} {
+		require.NoError(t, isSolved(t, assignment(t, newMigrationInputs(t, "USD", v), "USD")), "value=%d", v)
+	}
 }
 
-// TestMigrationCircuit_TypeSwap is the regression test for the type-swap
-// defect: the honest opening of a "USD" commitment must not prove a public
-// type scalar of "EUR", so a holder of USD cannot mint EUR.
 func TestMigrationCircuit_TypeSwap(t *testing.T) {
 	setupMigration(t)
 	require.Error(t, isSolved(t, assignment(t, newMigrationInputs(t, "USD", 100), "EUR")))
@@ -212,22 +192,32 @@ func TestMigrationCircuit_Rejections(t *testing.T) {
 		{"wrong value", func(_ *testing.T, a *circuit.MigrationCircuit) { a.Value = big.NewInt(101) }},
 		{"wrong Pedersen randomness", func(t *testing.T, a *circuit.MigrationCircuit) {
 			t.Helper()
-			a.RandomnessPed = random(t)
+			r := random(t)
+			a.RandomnessPed = r.BigInt(new(big.Int))
 		}},
-		{"wrong RCV", func(t *testing.T, a *circuit.MigrationCircuit) {
+		{"wrong ValueSalt", func(t *testing.T, a *circuit.MigrationCircuit) {
 			t.Helper()
-			a.RCV = random(t)
+			a.ValueSalt = random(t)
 		}},
-		{"value commitment of another value", func(t *testing.T, a *circuit.MigrationCircuit) {
+		{"value hash of another value", func(t *testing.T, a *circuit.MigrationCircuit) {
 			t.Helper()
-			x, y := valueCommit(t, big.NewInt(150), random(t))
-			a.ValueCommitInX, a.ValueCommitInY = x, y
+			a.ValueHashIn = valueHashBig(t, big.NewInt(150), random(t))
 		}},
 		{"Pedersen point of another token", func(t *testing.T, a *circuit.MigrationCircuit) {
 			t.Helper()
 			other := pedersen(t, "USD", big.NewInt(100), random(t))
-			a.CommitmentPedersenX = emulated.ValueOf[emulated.BLS12381Fp](other.X.BigInt(new(big.Int)))
-			a.CommitmentPedersenY = emulated.ValueOf[emulated.BLS12381Fp](other.Y.BigInt(new(big.Int)))
+			g0, g1 := affine(t, testPedGens[0]), affine(t, testPedGens[1])
+			tp := typePed("USD")
+			adjX, adjY, err := legacy.AdjustPedersenCommitmentShifted(
+				other.X.BigInt(new(big.Int)), other.Y.BigInt(new(big.Int)),
+				g0.X.BigInt(new(big.Int)), g0.Y.BigInt(new(big.Int)),
+				tp.BigInt(new(big.Int)),
+				g1.X.BigInt(new(big.Int)), g1.Y.BigInt(new(big.Int)),
+				migrationTestMaxBits,
+			)
+			require.NoError(t, err)
+			a.AdjustedCommitmentX = emulated.ValueOf[emulated.BLS12381Fp](adjX)
+			a.AdjustedCommitmentY = emulated.ValueOf[emulated.BLS12381Fp](adjY)
 		}},
 	}
 	for _, tc := range tests {
@@ -239,9 +229,6 @@ func TestMigrationCircuit_Rejections(t *testing.T) {
 	}
 }
 
-// TestMigrationCircuit_RangeCheck checks that a commitment to 0 or to a value
-// of MaxBits bits or more cannot be redeemed, even with an otherwise honest
-// opening.
 func TestMigrationCircuit_RangeCheck(t *testing.T) {
 	setupMigration(t)
 	t.Run("zero", func(t *testing.T) {
@@ -252,4 +239,45 @@ func TestMigrationCircuit_RangeCheck(t *testing.T) {
 		inp.value = new(big.Int).Lsh(big.NewInt(1), migrationTestMaxBits)
 		require.Error(t, isSolved(t, assignment(t, inp, "USD")))
 	})
+}
+
+func TestMigrationCircuit_EdgeBlindingFactors(t *testing.T) {
+	setupMigration(t)
+	var zero, one, minusOne fr.Element
+	one.SetOne()
+	minusOne.Neg(&one)
+	for _, tc := range []struct {
+		name string
+		bf   fr.Element
+	}{
+		{"zero", zero},
+		{"one", one},
+		{"r-1", minusOne},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inp := newMigrationInputs(t, "USD", 42)
+			inp.randomnessPed = tc.bf
+			require.NoError(t, isSolved(t, assignment(t, inp, "USD")))
+		})
+	}
+}
+
+func TestMigrationCircuit_MaxBits64_Domain2p17(t *testing.T) {
+	gens := bbsGenerators()
+	g1, g2 := affine(t, gens[1]), affine(t, gens[2])
+	cs, err := frontend.Compile(
+		ecc.BLS12_381.ScalarField(),
+		scs.NewBuilder,
+		&circuit.MigrationCircuit{
+			MaxBits: 64,
+			PedG1X:  g1.X.BigInt(new(big.Int)), PedG1Y: g1.Y.BigInt(new(big.Int)),
+			PedG2X: g2.X.BigInt(new(big.Int)), PedG2Y: g2.Y.BigInt(new(big.Int)),
+		},
+	)
+	require.NoError(t, err)
+	total := uint64(cs.GetNbConstraints() + cs.GetNbPublicVariables()) // #nosec G115 -- counts are non-negative
+	dom := ecc.NextPowerOfTwo(total)
+	t.Logf("MigrationCircuit(64): constraints=%d public=%d domain=%d",
+		cs.GetNbConstraints(), cs.GetNbPublicVariables(), dom)
+	require.LessOrEqual(t, dom, uint64(1<<17), "MigrationCircuit(64) must fit within PLONK FFT domain 2^17")
 }

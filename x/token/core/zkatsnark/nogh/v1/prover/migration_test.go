@@ -7,7 +7,6 @@ package prover_test
 
 import (
 	"context"
-	"math/big"
 	"sync"
 	"testing"
 
@@ -19,6 +18,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils/dlogpp"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
 )
@@ -59,15 +59,15 @@ func validOpening(t *testing.T) *snarktoken.DLogOpening {
 
 func TestBuildMigrationWitness_Basic(t *testing.T) {
 	p := pp.DefaultPublicParams()
+	_, err := dlogpp.Embed(p, dlogpp.DefaultCurve)
+	require.NoError(t, err)
 	opening := validOpening(t)
 	w, err := prover.BuildMigrationWitness(opening, p)
 	require.NoError(t, err)
-	require.Len(t, w.RCV, 32)
-	require.Len(t, w.ValueCommitmentX, 32)
-	require.Len(t, w.ValueCommitmentY, 32)
+	require.Len(t, w.ValueSalt, 32)
+	require.Len(t, w.ValueHash, 32)
 	require.Equal(t, opening.PedersenXY, w.PedersenXY)
-	require.Equal(t, 0, snarktoken.TokenTypePed("USD").Cmp(w.Assignment.TokenTypePed.(*big.Int)),
-		"the public type scalar is the ZKAT-DLOG encoding of the opened type")
+	require.NotNil(t, w.Assignment)
 }
 
 func TestBuildMigrationWitness_Rejections(t *testing.T) {
@@ -155,7 +155,7 @@ func TestNewLazyMigrationProver_RejectionsAndDeferredInit(t *testing.T) {
 
 func TestOrchestrator_BuildTransferAction_NoInputsNoOutputs(t *testing.T) {
 	setupProvers(t)
-	o := prover.NewOrchestrator(spendProver, outputProver)
+	o := prover.NewOrchestrator(testProverParams)
 
 	_, _, err := o.BuildTransferAction(
 		context.Background(),
@@ -170,7 +170,7 @@ func TestOrchestrator_BuildTransferAction_NoInputsNoOutputs(t *testing.T) {
 
 func TestOrchestrator_BuildIssueAction_NoOutputs(t *testing.T) {
 	setupProvers(t)
-	o := prover.NewOrchestrator(spendProver, outputProver)
+	o := prover.NewOrchestrator(testProverParams)
 
 	_, _, err := o.BuildIssueAction(
 		context.Background(),
@@ -189,7 +189,7 @@ func TestOrchestrator_BuildDLogUpgradeIssueAction_Rejections(t *testing.T) {
 	p := pp.DefaultPublicParams()
 	in := prover.DLogUpgradeInput{ID: token2.ID{TxId: "tx", Index: 0}, Token: []byte("tok"), Opening: validOpening(t)}
 	out := prover.OutputRequest{Value: 100, TokenType: "USD", Recipient: []byte("bob")}
-	o := prover.NewOrchestrator(nil, nil)
+	o := prover.NewOrchestrator(nil)
 
 	_, _, err := o.BuildDLogUpgradeIssueAction(context.Background(), []byte("issuer"), []prover.DLogUpgradeInput{in}, []prover.OutputRequest{out}, "USD", p, nil)
 	require.ErrorContains(t, err, "migration prover not configured")

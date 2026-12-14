@@ -20,7 +20,6 @@ import (
 
 // Supported proof system identifiers, as stored in pp.PublicParams.ProofSystem.
 const (
-	ProofSystemGroth16  = "groth16"
 	ProofSystemPlonk    = "plonk"
 	ProofSystemPlonkFRI = "plonkfri"
 )
@@ -30,7 +29,7 @@ const (
 type GenerateOptions struct {
 	// Version is the scheme version of the public parameters. Zero means 1.
 	Version driver.TokenDriverVersion
-	// ProofSystem is one of groth16, plonk, plonkfri. Empty means params.DefaultProofSystem.
+	// ProofSystem is one of plonk, plonkfri. Empty means params.DefaultProofSystem.
 	ProofSystem string
 	// Curve is the outer SNARK curve (BN254 or BLS12-381). ecc.UNKNOWN means params.DefaultCurve.
 	Curve ecc.ID
@@ -57,9 +56,9 @@ type GenerateOptions struct {
 // verification keys are populated. The result is ready to be serialized
 // and deployed.
 //
-// SetupAll is a single-party setup: for groth16 the per-circuit toxic waste
-// is known to the process running it, and plonk uses an unsafe (test) KZG
-// SRS. plonkfri is transparent and needs no trusted setup.
+// SetupAll is a single-party setup: plonk uses an unsafe (test) KZG SRS unless
+// PublicParams.PlonkSRS is pre-populated; plonkfri is transparent and needs no
+// trusted setup.
 func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 	p := pp.DefaultPublicParams()
 	if opts.Version != 0 {
@@ -113,14 +112,14 @@ func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 }
 
 // ParseProofSystem normalizes and validates a proof system name
-// (groth16, plonk or plonkfri, case-insensitive).
+// (plonk or plonkfri, case-insensitive).
 func ParseProofSystem(s string) (string, error) {
 	ps := strings.ToLower(strings.TrimSpace(s))
 	switch ps {
-	case ProofSystemGroth16, ProofSystemPlonk, ProofSystemPlonkFRI:
+	case ProofSystemPlonk, ProofSystemPlonkFRI:
 		return ps, nil
 	default:
-		return "", errors.Errorf("setup: unsupported proof system [%s], expected one of groth16, plonk, plonkfri", s)
+		return "", errors.Errorf("setup: unsupported proof system [%s], expected one of plonk, plonkfri", s)
 	}
 }
 

@@ -6,134 +6,128 @@ SPDX-License-Identifier: Apache-2.0
 package validator
 
 import (
+	"math/big"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc"
-	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
 	"github.com/stretchr/testify/require"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/poseidon2"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 )
 
-func mustTypeCommitmentV(t *testing.T, tokenType string) [32]byte {
+func mustTypeCommitmentPair(t *testing.T, curve ecc.ID, tokenType string) (tr, tc []byte) {
 	t.Helper()
-	var typeRandomness fr.Element
-	_, err := typeRandomness.SetRandom()
+	s, err := poseidon2.ForCurve(curve)
+	require.NoError(t, err)
+	tr, err = s.RandomFieldElement()
+	require.NoError(t, err)
+	tc, err = snarktoken.ComputeTypeCommitment(tokenType, tr, curve)
 	require.NoError(t, err)
 
-	tr := typeRandomness.Bytes()
-	tcBytes, err := snarktoken.ComputeTypeCommitment(tokenType, tr[:], ecc.BLS12_381)
-	require.NoError(t, err)
-
-	var tc [32]byte
-	require.Equal(t, 32, copy(tc[:], tcBytes))
-
-	return tc
+	return tr, tc
 }
 
-// TestVerifyBindingSignature_AgreesWithProverSideConstruction is the most
-// important test in this file: it independently proves that a signature
-// produced by prover.ComputeBindingSignature, given ONLY the decoded
-// public bytes a real wire-format action would carry (not the original
-// prover.ProofResult values with their private RCV fields), still verifies
-// through this package's reconstruction path.
-func TestVerifyBindingSignature_AgreesWithProverSideConstruction(t *testing.T) {
-	rcv1, err := edwards.Jubjub().RandomScalar()
+func setupBalanceTestPair(t *testing.T, curve ecc.ID) (*prepared.Prover, *prepared.Verifier) {
+	t.Helper()
+	p := pp.DefaultPublicParams()
+	p.Curve = curve
+	p.MaxBits = 16
+	_, err := setup.SetupAll(p)
 	require.NoError(t, err)
-	rcv2, err := edwards.Jubjub().RandomScalar()
+	base, err := prepared.NewParams(p)
 	require.NoError(t, err)
-
-	cv1, err := edwards.Jubjub().ValueCommit(100, rcv1)
+	pr, err := prepared.NewProverFrom(base)
 	require.NoError(t, err)
-	cv2, err := edwards.Jubjub().ValueCommit(100, rcv2)
+	vr, err := prepared.NewVerifierFrom(base)
 	require.NoError(t, err)
 
-	var cm1, cm2 fr.Element
-	_, _ = cm1.SetRandom()
-	_, _ = cm2.SetRandom()
-
-	tc := mustTypeCommitmentV(t, "USD")
-	tcBytes := tc
-
-	cm1Bytes := cm1.Bytes()
-	cv1XBytes := cv1.X.Bytes()
-	cv1YBytes := cv1.Y.Bytes()
-	rcv1Bytes := rcv1.Bytes()
-
-	cm2Bytes := cm2.Bytes()
-	cv2XBytes := cv2.X.Bytes()
-	cv2YBytes := cv2.Y.Bytes()
-	rcv2Bytes := rcv2.Bytes()
-
-	inputs := []prover.ProofResult{{
-		Commitment:       cm1Bytes[:],
-		ValueCommitmentX: cv1XBytes[:],
-		ValueCommitmentY: cv1YBytes[:],
-		RCV:              rcv1Bytes[:],
-	}}
-	outputs := []prover.ProofResult{{
-		Commitment:       cm2Bytes[:],
-		ValueCommitmentX: cv2XBytes[:],
-		ValueCommitmentY: cv2YBytes[:],
-		RCV:              rcv2Bytes[:],
-	}}
-
-	sig, err := prover.ComputeBindingSignature(ecc.BLS12_381, "transfer", tcBytes[:], inputs, outputs)
-	require.NoError(t, err)
-	sigBytes := sig
-
-	// Simulate what the validator actually has: decoded public data only,
-	// with RCV never populated (as decode.go never produces it).
-	decodedIn := []decodedSpend{{CommitmentBytes: cm1Bytes[:], ValueCommitXBytes: cv1XBytes[:], ValueCommitYBytes: cv1YBytes[:]}}
-	decodedOut := []decodedOutput{{CommitmentBytes: cm2Bytes[:], ValueCommitXBytes: cv2XBytes[:], ValueCommitYBytes: cv2YBytes[:]}}
-
-	err = verifyBindingSignature(ecc.BLS12_381, "transfer", tcBytes[:], decodedIn, decodedOut, sigBytes, 0)
-	require.NoError(t, err)
+	return pr, vr
 }
 
-func TestVerifyBindingSignature_RejectsCorruptedSignatureBytes(t *testing.T) {
-	corrupted := make([]byte, 96) // all-zero, not a valid signature
-	tc := mustTypeCommitmentV(t, "USD")
+func TestVerifyActionProof_AgreesWithProverSideConstruction(t *testing.T) {
+	pr, vr := setupBalanceTestPair(t, ecc.BLS12_381)
 
-	err := verifyBindingSignature(ecc.BLS12_381, "transfer", tc[:], nil, nil, corrupted, 0)
-	require.Error(t, err)
+	inNote, err := snarktoken.NewRandomNote(100, "USD", ecc.BLS12_381)
+	require.NoError(t, err)
+	cm1, err := inNote.Commitment(ecc.BLS12_381)
+	require.NoError(t, err)
+
+	outNote, err := snarktoken.NewRandomNote(100, "USD", ecc.BLS12_381)
+	require.NoError(t, err)
+	cm2, err := outNote.Commitment(ecc.BLS12_381)
+	require.NoError(t, err)
+
+	tr, tc := mustTypeCommitmentPair(t, ecc.BLS12_381, "USD")
+	tcInt := new(big.Int).SetBytes(tc)
+
+	inRes := []prover.ProofResult{{Commitment: cm1}}
+	outRes := []prover.ProofResult{{Commitment: cm2, Recipient: []byte("bob")}}
+	actionHash := prover.ComputeActionHash("transfer", tc, 0, inRes, outRes)
+
+	assign, err := prover.BuildActionWitness(
+		ecc.BLS12_381, 16, "USD", tr, tc,
+		[]prover.NoteWitness{{Value: 100, RandomnessBytes: inNote.Randomness, CommitmentBytes: cm1}},
+		nil,
+		[]prover.NoteWitness{{Value: 100, RandomnessBytes: outNote.Randomness, CommitmentBytes: cm2}},
+		0, actionHash,
+	)
+	require.NoError(t, err)
+
+	proofBytes, err := prover.NewActionProver(pr).Prove(assign)
+	require.NoError(t, err)
+
+	bp := &snarktoken.BalanceProof{Proof: proofBytes}
+	decodedIn := []decodedSpend{{CommitmentBytes: cm1, Commitment: new(big.Int).SetBytes(cm1)}}
+	decodedOut := []decodedOutput{{CommitmentBytes: cm2, Commitment: new(big.Int).SetBytes(cm2), RecipientBytes: []byte("bob")}}
+
+	require.NoError(t, verifyActionProof(vr, "transfer", tcInt, tc, decodedIn, nil, decodedOut, bp, 0))
+
+	// Wrong ActionType must fail
+	require.ErrorIs(t, verifyActionProof(vr, "issue-migration", tcInt, tc, decodedIn, nil, decodedOut, bp, 0), ErrInvalidBalanceProof)
+
+	// Tampered Recipient must fail
+	badOut := []decodedOutput{{CommitmentBytes: cm2, Commitment: new(big.Int).SetBytes(cm2), RecipientBytes: []byte("mallory")}}
+	require.ErrorIs(t, verifyActionProof(vr, "transfer", tcInt, tc, decodedIn, nil, badOut, bp, 0), ErrInvalidBalanceProof)
+
+	// Wrong publicValueDelta must fail
+	require.ErrorIs(t, verifyActionProof(vr, "transfer", tcInt, tc, decodedIn, nil, decodedOut, bp, 1), ErrInvalidBalanceProof)
+
+	// Corrupted proof bytes must fail
+	corrupted := &snarktoken.BalanceProof{Proof: make([]byte, len(proofBytes))}
+	require.ErrorIs(t, verifyActionProof(vr, "transfer", tcInt, tc, decodedIn, nil, decodedOut, corrupted, 0), ErrInvalidBalanceProof)
 }
 
-func TestVerifyBindingSignature_WrongPublicValueDeltaFailsIssuance(t *testing.T) {
-	rcv, err := edwards.Jubjub().RandomScalar()
+func TestVerifyActionProof_WrongPublicValueDeltaFailsIssuance(t *testing.T) {
+	pr, vr := setupBalanceTestPair(t, ecc.BLS12_381)
+
+	outNote, err := snarktoken.NewRandomNote(500, "USD", ecc.BLS12_381)
+	require.NoError(t, err)
+	cm, err := outNote.Commitment(ecc.BLS12_381)
+	require.NoError(t, err)
+	tr, tc := mustTypeCommitmentPair(t, ecc.BLS12_381, "USD")
+	tcInt := new(big.Int).SetBytes(tc)
+
+	outRes := []prover.ProofResult{{Commitment: cm, Recipient: []byte("alice")}}
+	actionHash := prover.ComputeActionHash("issue", tc, 500, nil, outRes)
+
+	assign, err := prover.BuildActionWitness(
+		ecc.BLS12_381, 16, "USD", tr, tc,
+		nil, nil,
+		[]prover.NoteWitness{{Value: 500, RandomnessBytes: outNote.Randomness, CommitmentBytes: cm}},
+		500, actionHash,
+	)
+	require.NoError(t, err)
+	proofBytes, err := prover.NewActionProver(pr).Prove(assign)
 	require.NoError(t, err)
 
-	cv, err := edwards.Jubjub().ValueCommit(500, rcv)
-	require.NoError(t, err)
-	var cm fr.Element
-	_, _ = cm.SetRandom()
+	bp := &snarktoken.BalanceProof{Proof: proofBytes}
+	decodedOut := []decodedOutput{{CommitmentBytes: cm, Commitment: new(big.Int).SetBytes(cm), RecipientBytes: []byte("alice")}}
 
-	tc := mustTypeCommitmentV(t, "USD")
-	tcBytes := tc
-
-	cmBytes := cm.Bytes()
-	cvXBytes := cv.X.Bytes()
-	cvYBytes := cv.Y.Bytes()
-	rcvBytes := rcv.Bytes()
-
-	outputs := []prover.ProofResult{{
-		Commitment:       cmBytes[:],
-		ValueCommitmentX: cvXBytes[:],
-		ValueCommitmentY: cvYBytes[:],
-		RCV:              rcvBytes[:],
-	}}
-
-	sig, err := prover.ComputeBindingSignature(ecc.BLS12_381, "issue", tcBytes[:], nil, outputs)
-	require.NoError(t, err)
-	sigBytes := sig
-
-	decodedOut := []decodedOutput{{CommitmentBytes: cmBytes[:], ValueCommitXBytes: cvXBytes[:], ValueCommitYBytes: cvYBytes[:]}}
-
-	// Deliberately verify with 0 instead of the real
-	// totalIssued, this is exactly the "forgot to pass TotalValue" bug
-	// this test exists to catch permanently.
-	err = verifyBindingSignature(ecc.BLS12_381, "issue", tcBytes[:], nil, decodedOut, sigBytes, 0)
-	require.Error(t, err, "wrong publicValueDelta must fail, this is the exact bug class already found once in prover/binding_test.go")
+	require.NoError(t, verifyActionProof(vr, "issue", tcInt, tc, nil, nil, decodedOut, bp, 500))
+	require.ErrorIs(t, verifyActionProof(vr, "issue", tcInt, tc, nil, nil, decodedOut, bp, 0), ErrInvalidBalanceProof)
 }

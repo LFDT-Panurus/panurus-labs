@@ -1123,8 +1123,8 @@ func auditorEndorse(signer *Signer, tokenRequest *driver.TokenRequest, txID stri
 }
 
 // resourceLimitsFor returns the validator resource limits for the fixtures of
-// configuration. The defaults are sized for compact proofs (groth16/plonk are
-// well under 1 KiB); a plonkfri proof is roughly 840 KiB and a transfer carries
+// configuration. The defaults are sized for compact proofs (plonk is well
+// under 1 KiB); a plonkfri proof is roughly 840 KiB and a transfer carries
 // one per input and output, so its fixtures need larger request, action and
 // proof limits.
 func resourceLimitsFor(configuration *SetupConfiguration) putils.ResourceLimits {

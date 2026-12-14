@@ -28,7 +28,7 @@ func fastArgs(outputDir string) *GeneratorArgs {
 	return &GeneratorArgs{
 		IdemixMSPDirs: []string{idemixDir},
 		OutputDir:     outputDir,
-		ProofSystem:   "groth16",
+		ProofSystem:   "plonk",
 		Curve:         "bn254",
 		MaxBits:       8,
 	}

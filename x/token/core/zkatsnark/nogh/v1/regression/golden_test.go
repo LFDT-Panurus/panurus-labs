@@ -60,9 +60,8 @@ var (
 	reducedCases = []string{"issues_0", "transfers_0"}
 
 	goldenConfigs = []goldenConfig{
-		{ProofSystem: "groth16", Curve: ecc.BN254, MaxBits: 16, Cases: fullCases},
-		{ProofSystem: "groth16", Curve: ecc.BLS12_381, MaxBits: 64, Cases: fullCases},
-		{ProofSystem: "plonk", Curve: ecc.BLS12_381, MaxBits: 16, Cases: fullCases},
+		{ProofSystem: "plonk", Curve: ecc.BN254, MaxBits: 16, Cases: fullCases},
+		{ProofSystem: "plonk", Curve: ecc.BLS12_381, MaxBits: 64, Cases: fullCases},
 		{ProofSystem: "plonkfri", Curve: ecc.BN254, MaxBits: 16, Cases: reducedCases},
 	}
 )
@@ -101,10 +100,11 @@ func testGoldenConfig(t *testing.T, c goldenConfig) {
 	require.Equal(t, c.ProofSystem, p.ProofSystem)
 	require.Equal(t, c.Curve, p.Curve)
 	require.Equal(t, c.MaxBits, p.MaxBits)
-	require.Empty(t, p.PKSpend, "frozen public parameters must not carry proving keys")
-	require.Empty(t, p.PKOutput, "frozen public parameters must not carry proving keys")
-	require.NotEmpty(t, p.VKSpend)
-	require.NotEmpty(t, p.VKOutput)
+	if p.ProofSystem == "plonk" {
+		require.NotEmpty(t, p.PlonkSRS, "PLONK public parameters must carry universal SRS")
+	} else {
+		require.Empty(t, p.PlonkSRS)
+	}
 	reencoded, err := p.Serialize()
 	require.NoError(t, err)
 	require.Equal(t, ppRaw, reencoded, "public parameters do not re-serialize to the frozen bytes")
@@ -300,14 +300,9 @@ func checkTamperedIssue(t *testing.T, v *validator.Validator, tc *testutils.Test
 	require.NoError(t, v.ValidateIssue(load()), "frozen issue must verify against the frozen keys")
 
 	ia := load()
-	ia.Outputs[0].OutputProof = flipLastByte(ia.Outputs[0].OutputProof)
-	require.ErrorIs(t, v.ValidateIssue(ia), validator.ErrInvalidProof, "tampered output proof")
+	ia.BalanceProof.Proof = flipLastByte(ia.BalanceProof.Proof)
+	require.ErrorIs(t, v.ValidateIssue(ia), validator.ErrInvalidBalanceProof, "tampered action proof")
 
-	// OutputCircuit tags its public inputs `gnark:"public"` rather than
-	// `gnark:",public"`, so gnark compiles them as secret and the output proof
-	// does not bind CommitmentOut; the change is caught by the binding
-	// signature instead. Tighten this to validator.ErrInvalidProof once the
-	// circuit is fixed (and the vectors regenerated).
 	ia = load()
 	ia.Outputs[0].CommitmentOut = flipLastByte(ia.Outputs[0].CommitmentOut)
 	require.Error(t, v.ValidateIssue(ia), "tampered output commitment")
@@ -326,10 +321,10 @@ func checkTamperedTransfer(t *testing.T, v *validator.Validator, tc *testutils.T
 	require.NoError(t, v.ValidateTransfer(load()), "frozen transfer must verify against the frozen keys")
 
 	ta := load()
-	ta.Inputs[0].SpendProof = flipLastByte(ta.Inputs[0].SpendProof)
-	require.ErrorIs(t, v.ValidateTransfer(ta), validator.ErrInvalidProof, "tampered spend proof")
+	ta.BalanceProof.Proof = flipLastByte(ta.BalanceProof.Proof)
+	require.ErrorIs(t, v.ValidateTransfer(ta), validator.ErrInvalidBalanceProof, "tampered action proof")
 
 	ta = load()
 	ta.Inputs[0].CommitmentIn = flipLastByte(ta.Inputs[0].CommitmentIn)
-	require.ErrorIs(t, v.ValidateTransfer(ta), validator.ErrInvalidProof, "tampered spend commitment")
+	require.Error(t, v.ValidateTransfer(ta), "tampered spend commitment")
 }

@@ -44,7 +44,6 @@ func TestTransferInPlaceDLogUpgrade_EndToEnd(t *testing.T) {
 	for _, in := range f.Action.Inputs {
 		require.NotNil(t, in.Migration)
 		require.Empty(t, in.CommitmentIn)
-		require.Empty(t, in.SpendProof)
 	}
 	require.NoError(t, f.Action.Validate())
 

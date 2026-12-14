@@ -76,12 +76,8 @@ func (v *Validator) verifyIssueCrypto(action *snarktoken.IssueAction) error {
 		return errors.Wrapf(err, "validator: TypeCommitment")
 	}
 
-	if err := checkTypeCommitmentHomogeneity(actionTC, nil, decodedOutputs); err != nil {
-		return err
-	}
-
 	if action.IsDLogUpgrade() {
-		return v.verifyDLogUpgradeCrypto(action, decodedOutputs)
+		return v.verifyDLogUpgradeCrypto(action, actionTC, decodedOutputs)
 	}
 
 	totalValue, err := parseTotalValue(v.pp.Curve, action.TotalValue)
@@ -89,15 +85,11 @@ func (v *Validator) verifyIssueCrypto(action *snarktoken.IssueAction) error {
 		return err
 	}
 
-	if err := verifyAllProofs(v.prepared, nil, nil, action.Outputs, decodedOutputs); err != nil {
-		return err
-	}
-
-	return verifyBindingSignature(
-		v.pp.Curve,
-		snarktoken.ActionTypeIssue, action.TypeCommitment,
-		nil, decodedOutputs,
-		action.BindingSignature, totalValue,
+	return verifyActionProof(
+		v.prepared,
+		snarktoken.ActionTypeIssue, actionTC, action.TypeCommitment,
+		nil, nil, decodedOutputs,
+		action.BalanceProof, totalValue,
 	)
 }
 

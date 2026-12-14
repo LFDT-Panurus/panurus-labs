@@ -10,7 +10,6 @@ import (
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/frontend"
-	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/consensys/gnark/frontend/cs/scs"
 	"github.com/stretchr/testify/require"
 
@@ -28,13 +27,6 @@ import (
 // it was deserialized for; this is stronger than "no panic" and would catch
 // a NewProvingKey/NewVerifyingKey that mislabels its own output.
 func FuzzNewKeysNoPanic(f *testing.F) {
-	groth16B, err := backend.NewProofSystemBackend("groth16", ecc.BLS12_381)
-	require.NoError(f, err)
-	groth16CS, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, &trivialCircuit{})
-	require.NoError(f, err)
-	groth16PK, groth16VK, err := groth16B.Setup(groth16CS)
-	require.NoError(f, err)
-
 	plonkB, err := backend.NewProofSystemBackend("plonk", ecc.BLS12_381)
 	require.NoError(f, err)
 	plonkCS, err := frontend.Compile(ecc.BLS12_381.ScalarField(), scs.NewBuilder, &trivialCircuit{})
@@ -50,11 +42,10 @@ func FuzzNewKeysNoPanic(f *testing.F) {
 	require.NoError(f, err)
 
 	seeds := [][]byte{
-		groth16PK, groth16VK,
 		plonkPK, plonkVK,
 		plonkFRIPK, plonkFRIVK,
 		{},
-		groth16PK[:len(groth16PK)/2],
+		plonkPK[:len(plonkPK)/2],
 		plonkVK[:len(plonkVK)/2],
 		plonkFRIVK[:len(plonkFRIVK)/2],
 		plonkFRIPK[:len(plonkFRIPK)/2],
@@ -62,7 +53,6 @@ func FuzzNewKeysNoPanic(f *testing.F) {
 		make([]byte, 64),
 	}
 	for _, s := range seeds {
-		f.Add(s, "groth16")
 		f.Add(s, "plonk")
 		f.Add(s, "plonkfri")
 	}
@@ -70,8 +60,6 @@ func FuzzNewKeysNoPanic(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw []byte, system string) {
 		var b backend.ProofSystemBackend
 		switch system {
-		case "groth16":
-			b = groth16B
 		case "plonk":
 			b = plonkB
 		case "plonkfri":

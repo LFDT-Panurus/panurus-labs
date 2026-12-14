@@ -46,12 +46,8 @@ func FuzzNoteDeserializeNoPanic(f *testing.F) {
 // FuzzOutputDescriptionDeserializeNoPanic fuzzes DeserializeOutputDescription with arbitrary bytes.
 func FuzzOutputDescriptionDeserializeNoPanic(f *testing.F) {
 	out := &snarktoken.OutputDescription{
-		CommitmentOut:   make([]byte, 32),
-		ValueCommitOutX: make([]byte, 32),
-		ValueCommitOutY: make([]byte, 32),
-		TypeCommitment:  make([]byte, 32),
-		OutputProof:     make([]byte, 292),
-		Recipient:       []byte("bob"),
+		CommitmentOut: make([]byte, 32),
+		Recipient:     []byte("bob"),
 	}
 	raw, err := out.Serialize()
 	require.NoError(f, err)
@@ -105,7 +101,7 @@ func FuzzIssueActionWithInputsDeserializeNoPanic(f *testing.F) {
 		Inputs: []*snarktoken.IssueActionInput{{
 			ID:        token2.ID{TxId: "tx", Index: 1},
 			Token:     dlog.Raw,
-			Migration: &snarktoken.MigrationDescription{ValueCommitInX: make([]byte, 32), ValueCommitInY: make([]byte, 32), MigrationProof: make([]byte, 64)},
+			Migration: &snarktoken.MigrationDescription{ValueHashIn: make([]byte, 32), MigrationProof: make([]byte, 64)},
 		}},
 		TypeRandomness: make([]byte, 32),
 	}

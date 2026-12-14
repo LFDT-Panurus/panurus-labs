@@ -8,79 +8,23 @@ package prover_test
 import (
 	"context"
 	"math"
+	"math/big"
 	"testing"
 
-	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
-	"github.com/consensys/gnark/backend/witness"
 	"github.com/consensys/gnark/frontend"
+	"github.com/stretchr/testify/require"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
-	"github.com/stretchr/testify/require"
-
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 )
 
-// publicWitnessFromSpendDescription reconstructs a public-only witness for
-// SpendCircuit directly from wire-format bytes — exactly what the eventual
-// Validator does when it receives a SpendDescription over the network and
-// has no access to the private Value/Randomness/RCV that produced it.
-func publicWitnessFromSpendDescription(t *testing.T, desc snarktoken.SpendDescription) witness.Witness {
-	t.Helper()
-
-	var cm, cx, cy, tt fr.Element
-	require.NoError(t, cm.SetBytesCanonical(desc.CommitmentIn), "CommitmentIn")
-	require.NoError(t, cx.SetBytesCanonical(desc.ValueCommitInX), "ValueCommitInX")
-	require.NoError(t, cy.SetBytesCanonical(desc.ValueCommitInY), "ValueCommitInY")
-	require.NoError(t, tt.SetBytesCanonical(desc.TypeCommitment), "TypeCommitment")
-
-	assignment := &circuit.SpendCircuit{
-		CommitmentIn:   cm,
-		ValueCommitInX: cx,
-		ValueCommitInY: cy,
-		TypeCommitment: tt,
-		// Private fields left as zero values, PublicOnly() below only
-		// extracts the gnark:",public" fields, so these are never read.
-	}
-
-	w, err := frontend.NewWitness(assignment, testPP.Curve.ScalarField(), frontend.PublicOnly())
-	require.NoError(t, err, "building public witness from SpendDescription")
-
-	return w
-}
-
-// publicWitnessFromOutputDescription is the OutputCircuit equivalent.
-func publicWitnessFromOutputDescription(t *testing.T, desc snarktoken.OutputDescription) witness.Witness {
-	t.Helper()
-
-	var cm, cx, cy, tt fr.Element
-	require.NoError(t, cm.SetBytesCanonical(desc.CommitmentOut), "CommitmentOut")
-	require.NoError(t, cx.SetBytesCanonical(desc.ValueCommitOutX), "ValueCommitOutX")
-	require.NoError(t, cy.SetBytesCanonical(desc.ValueCommitOutY), "ValueCommitOutY")
-	require.NoError(t, tt.SetBytesCanonical(desc.TypeCommitment), "TypeCommitment")
-
-	assignment := &circuit.OutputCircuit{
-		CommitmentOut:   cm,
-		ValueCommitOutX: cx,
-		ValueCommitOutY: cy,
-		TypeCommitment:  tt,
-		MaxBits:         testPP.MaxBits, // MaxBits is a plain
-		// int, not a frontend.Variable, so frontend.NewWitness never reads
-		// it; it only matters at compile time, already baked into outputVK.
-	}
-
-	w, err := frontend.NewWitness(assignment, testPP.Curve.ScalarField(), frontend.PublicOnly())
-	require.NoError(t, err, "building public witness from OutputDescription")
-
-	return w
-}
-
 func TestBuildTransferAction_Valid(t *testing.T) {
 	setupProvers(t)
 
-	o := prover.NewOrchestrator(spendProver, outputProver)
+	o := prover.NewOrchestrator(testProverParams)
 
 	note1, err := snarktoken.NewRandomNote(100, "USD", testPP.Curve)
 	require.NoError(t, err)
@@ -103,64 +47,69 @@ func TestBuildTransferAction_Valid(t *testing.T) {
 	require.Len(t, action.Inputs, 2)
 	require.Len(t, action.Outputs, 2)
 	require.Len(t, outputs, 2)
+	require.NotNil(t, action.BalanceProof)
 
-	vkSpend, err := testProverParams.Backend().NewVerifyingKey(testPP.VKSpend)
+	verifierParams, err := prepared.NewVerifierFrom(testProverParams.Params)
 	require.NoError(t, err)
-	vkOutput, err := testProverParams.Backend().NewVerifyingKey(testPP.VKOutput)
+	vkAction, err := verifierParams.ActionVerifyingKey(len(action.Inputs), 0, len(action.Outputs))
 	require.NoError(t, err)
 
-	// Every proof must independently verify.
-	for i, input := range action.Inputs {
-		pw := publicWitnessFromSpendDescription(t, input)
-
-		err = testProverParams.Backend().Verify(vkSpend, input.SpendProof, pw)
-		require.NoError(t, err, "input %d: proof does not verify", i)
-	}
-
-	for j, output := range action.Outputs {
-		pw := publicWitnessFromOutputDescription(t, output)
-
-		err = testProverParams.Backend().Verify(vkOutput, output.OutputProof, pw)
-		require.NoError(t, err, "output %d: proof does not verify", j)
-	}
-
-	// Binding signature must verify against a bvk independently recomputed
-	// from the assembled action's own public descriptions, simulating what
-	// a validator will eventually do.
 	var inResults, outResults []prover.ProofResult
-
 	for _, input := range action.Inputs {
-		inResults = append(inResults, prover.ProofResult{
-			Commitment:       input.CommitmentIn,
-			ValueCommitmentX: input.ValueCommitInX,
-			ValueCommitmentY: input.ValueCommitInY,
-		})
+		inResults = append(inResults, prover.ProofResult{Commitment: input.CommitmentIn})
 	}
-
 	for _, output := range action.Outputs {
-		outResults = append(outResults, prover.ProofResult{
-			Commitment:       output.CommitmentOut,
-			ValueCommitmentX: output.ValueCommitOutX,
-			ValueCommitmentY: output.ValueCommitOutY,
-		})
+		outResults = append(outResults, prover.ProofResult{Commitment: output.CommitmentOut, Recipient: output.Recipient})
 	}
 
-	bvk, err := prover.ComputeBVK(testPP.Curve, inResults, outResults, 0)
+	actionHash := prover.ComputeActionHash(snarktoken.ActionTypeTransfer, action.TypeCommitment, 0, inResults, outResults)
+	hi, lo := prover.SplitActionHash(actionHash)
+
+	pub := circuit.NewActionCircuit(len(action.Inputs), 0, len(action.Outputs), testPP.MaxBits)
+	pub.TypeCommitment = new(big.Int).SetBytes(action.TypeCommitment)
+	pub.PublicValueDelta = big.NewInt(0)
+	pub.ActionHashHi = hi
+	pub.ActionHashLo = lo
+	for i, input := range action.Inputs {
+		pub.CommitmentsIn[i] = new(big.Int).SetBytes(input.CommitmentIn)
+	}
+	for j, output := range action.Outputs {
+		pub.CommitmentsOut[j] = new(big.Int).SetBytes(output.CommitmentOut)
+	}
+	pw, err := frontend.NewWitness(pub, testPP.Curve.ScalarField(), frontend.PublicOnly())
 	require.NoError(t, err)
+	require.NoError(t, testProverParams.Backend().Verify(vkAction, action.BalanceProof.Proof, pw))
+}
 
-	actionHash := prover.ComputeActionHash(snarktoken.ActionTypeTransfer, action.TypeCommitment, inResults, outResults)
+func TestBuildTransferAction_MultiInputOutputVariableArity(t *testing.T) {
+	setupProvers(t)
+	o := prover.NewOrchestrator(testProverParams)
 
-	suite, err := edwards.ForCurve(testPP.Curve)
+	ins := make([]prover.SpendRequest, 3)
+	for i := range ins {
+		n, err := snarktoken.NewRandomNote(uint64((i+1)*10), "USD", testPP.Curve)
+		require.NoError(t, err)
+		ins[i] = prover.SpendRequest{Note: n}
+	}
+	outs := []prover.OutputRequest{
+		{Value: 5, TokenType: "USD", Recipient: []byte("r1")},
+		{Value: 10, TokenType: "USD", Recipient: []byte("r2")},
+		{Value: 15, TokenType: "USD", Recipient: []byte("r3")},
+		{Value: 12, TokenType: "USD", Recipient: []byte("r4")},
+		{Value: 18, TokenType: "USD", Recipient: []byte("r5")},
+	}
+
+	action, notes, err := o.BuildTransferAction(context.Background(), ins, outs, "USD", testPP, nil)
 	require.NoError(t, err)
-
-	err = suite.VerifyBinding(bvk, actionHash, action.BindingSignature)
-	require.NoError(t, err, "binding signature reconstructed from wire-format bytes must verify")
+	require.Len(t, notes, 5)
+	require.NotNil(t, action.BalanceProof)
+	require.NotEmpty(t, action.BalanceProof.Proof)
 }
 
 func TestBuildIssueAction_Valid(t *testing.T) {
 	setupProvers(t)
 
-	o := prover.NewOrchestrator(spendProver, outputProver)
+	o := prover.NewOrchestrator(testProverParams)
 
 	action, outputs, err := o.BuildIssueAction(
 		context.Background(),
@@ -177,20 +126,29 @@ func TestBuildIssueAction_Valid(t *testing.T) {
 	require.Len(t, action.Outputs, 1)
 	require.Len(t, outputs, 1)
 
-	vkOutput, err := testProverParams.Backend().NewVerifyingKey(testPP.VKOutput)
+	verifierParams, err := prepared.NewVerifierFrom(testProverParams.Params)
 	require.NoError(t, err)
-
-	// Outputs must verify
-	for j, output := range action.Outputs {
-		pw := publicWitnessFromOutputDescription(t, output)
-
-		err = testProverParams.Backend().Verify(vkOutput, output.OutputProof, pw)
-		require.NoError(t, err, "output %d: proof does not verify", j)
-	}
+	outResults := []prover.ProofResult{{
+		Commitment: action.Outputs[0].CommitmentOut,
+		Recipient:  action.Outputs[0].Recipient,
+	}}
+	actionHash := prover.ComputeActionHash(snarktoken.ActionTypeIssue, action.TypeCommitment, 150, nil, outResults)
+	hi, lo := prover.SplitActionHash(actionHash)
+	pub := circuit.NewActionCircuit(0, 0, 1, testPP.MaxBits)
+	pub.CommitmentsOut[0] = new(big.Int).SetBytes(action.Outputs[0].CommitmentOut)
+	pub.TypeCommitment = new(big.Int).SetBytes(action.TypeCommitment)
+	pub.PublicValueDelta = big.NewInt(150)
+	pub.ActionHashHi = hi
+	pub.ActionHashLo = lo
+	pw, err := frontend.NewWitness(pub, testPP.Curve.ScalarField(), frontend.PublicOnly())
+	require.NoError(t, err)
+	vkAction, err := verifierParams.ActionVerifyingKey(0, 0, 1)
+	require.NoError(t, err)
+	require.NoError(t, testProverParams.Backend().Verify(vkAction, action.BalanceProof.Proof, pw))
 }
 
 func TestBuildIssueAction_Overflow(t *testing.T) {
-	o := prover.NewOrchestrator(nil, nil)
+	o := prover.NewOrchestrator(nil)
 	p := pp.DefaultPublicParams()
 	_, _, err := o.BuildIssueAction(
 		context.Background(),

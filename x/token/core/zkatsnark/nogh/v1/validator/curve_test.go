@@ -6,77 +6,70 @@ SPDX-License-Identifier: Apache-2.0
 package validator
 
 import (
+	"math/big"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
 	"github.com/stretchr/testify/require"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/poseidon2"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 )
 
-func babySpendBytes(t *testing.T) snarktoken.SpendDescription {
+func bn254SpendBytes(t *testing.T) snarktoken.SpendDescription {
 	t.Helper()
-	c := edwards.BabyJubjub()
-	rcv, err := c.RandomScalar()
+	s, err := poseidon2.ForCurve(ecc.BN254)
 	require.NoError(t, err)
-	cv, err := c.ValueCommit(100, rcv)
+	cm, err := s.RandomFieldElement()
 	require.NoError(t, err)
-
-	cm, cx, cy := cv.X.Bytes(), cv.X.Bytes(), cv.Y.Bytes()
-	tt := make([]byte, 32)
-	tt[31] = 7
 
 	return snarktoken.SpendDescription{
-		CommitmentIn: cm[:], ValueCommitInX: cx[:], ValueCommitInY: cy[:],
-		TypeCommitment: tt, SpendProof: make([]byte, 192),
+		CommitmentIn: cm,
 	}
 }
 
 func TestDecodeSpendDescription_BN254(t *testing.T) {
-	d := babySpendBytes(t)
+	d := bn254SpendBytes(t)
 	_, err := decodeSpendDescription(0, d, ecc.BN254)
 	require.NoError(t, err)
 
-	// A Baby Jubjub point is not (in general) on Jubjub, and vice versa.
-	_, err = decodeSpendDescription(0, validSpendBytes(t), ecc.BN254)
-	require.ErrorIs(t, err, ErrInvalidEncoding)
-
 	// Canonical for BLS12-381 but >= BN254 modulus must be rejected under BN254.
-	big := validSpendBytes(t)
-	_, err = decodeSpendDescription(0, big, ecc.BLS12_381)
+	bigSpend := validSpendBytes(t)
+	_, err = decodeSpendDescription(0, bigSpend, ecc.BLS12_381)
 	require.NoError(t, err)
-	big.TypeCommitment = fr.Modulus().Bytes()
-	big.TypeCommitment[len(big.TypeCommitment)-1]-- // r-1: canonical BLS12-381
-	_, err = decodeSpendDescription(0, big, ecc.BN254)
-	require.ErrorIs(t, err, ErrInvalidEncoding)
-
-	_, err = decodeSpendDescription(0, d, ecc.BW6_761)
+	bigSpend.CommitmentIn = fr.Modulus().Bytes()
+	bigSpend.CommitmentIn[len(bigSpend.CommitmentIn)-1]-- // r-1: canonical BLS12-381
+	_, err = decodeSpendDescription(0, bigSpend, ecc.BN254)
 	require.ErrorIs(t, err, ErrInvalidEncoding)
 }
 
-func TestVerifyBindingSignature_BN254(t *testing.T) {
-	c := edwards.BabyJubjub()
-	rcv, err := c.RandomScalar()
+func TestVerifyActionProof_BN254(t *testing.T) {
+	pr, vr := setupBalanceTestPair(t, ecc.BN254)
+
+	outNote, err := snarktoken.NewRandomNote(500, "USD", ecc.BN254)
 	require.NoError(t, err)
-	cv, err := c.ValueCommit(500, rcv)
+	cm, err := outNote.Commitment(ecc.BN254)
+	require.NoError(t, err)
+	tr, tc := mustTypeCommitmentPair(t, ecc.BN254, "USD")
+	tcInt := new(big.Int).SetBytes(tc)
+
+	outRes := []prover.ProofResult{{Commitment: cm, Recipient: []byte("bob")}}
+	actionHash := prover.ComputeActionHash("issue", tc, 500, nil, outRes)
+	assign, err := prover.BuildActionWitness(
+		ecc.BN254, 16, "USD", tr, tc,
+		nil, nil,
+		[]prover.NoteWitness{{Value: 500, RandomnessBytes: outNote.Randomness, CommitmentBytes: cm}},
+		500, actionHash,
+	)
+	require.NoError(t, err)
+	proofBytes, err := prover.NewActionProver(pr).Prove(assign)
 	require.NoError(t, err)
 
-	var cm, tc fr.Element
-	cm.SetUint64(11)
-	tc.SetUint64(22)
-	cmB, tcB, cx, cy, rb := cm.Bytes(), tc.Bytes(), cv.X.Bytes(), cv.Y.Bytes(), rcv.Bytes()
+	bp := &snarktoken.BalanceProof{Proof: proofBytes}
+	decodedOut := []decodedOutput{{CommitmentBytes: cm, Commitment: new(big.Int).SetBytes(cm), RecipientBytes: []byte("bob")}}
 
-	out := []prover.ProofResult{{Commitment: cmB[:], ValueCommitmentX: cx[:], ValueCommitmentY: cy[:], RCV: rb[:]}}
-	raw, err := prover.ComputeBindingSignature(ecc.BN254, "issue", tcB[:], nil, out)
-	require.NoError(t, err)
-
-	decodedOut := []decodedOutput{{CommitmentBytes: cmB[:], ValueCommitXBytes: cx[:], ValueCommitYBytes: cy[:]}}
-	require.NoError(t, verifyBindingSignature(ecc.BN254, "issue", tcB[:], nil, decodedOut, raw, 500))
-	require.ErrorIs(t, verifyBindingSignature(ecc.BN254, "issue", tcB[:], nil, decodedOut, raw, 499), ErrInvalidBindingSignature)
-	// Same bytes under the wrong curve must not verify.
-	require.Error(t, verifyBindingSignature(ecc.BLS12_381, "issue", tcB[:], nil, decodedOut, raw, 500))
-	require.Error(t, verifyBindingSignature(ecc.BW6_761, "issue", tcB[:], nil, decodedOut, raw, 500))
+	require.NoError(t, verifyActionProof(vr, "issue", tcInt, tc, nil, nil, decodedOut, bp, 500))
+	require.ErrorIs(t, verifyActionProof(vr, "issue", tcInt, tc, nil, nil, decodedOut, bp, 499), ErrInvalidBalanceProof)
 }

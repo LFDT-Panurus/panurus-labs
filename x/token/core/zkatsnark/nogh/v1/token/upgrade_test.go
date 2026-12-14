@@ -184,18 +184,14 @@ func TestIssueAction_UpgradeInputs(t *testing.T) {
 	validProof := make([]byte, 292)
 	base := func() *snarktoken.IssueAction {
 		return &snarktoken.IssueAction{
-			Issuer:           []byte("issuer"),
-			TokenType:        "USD",
-			TypeCommitment:   validTC,
-			TotalValue:       make([]byte, 32),
-			BindingSignature: make([]byte, 96),
+			Issuer:         []byte("issuer"),
+			TokenType:      "USD",
+			TypeCommitment: validTC,
+			TotalValue:     make([]byte, 32),
+			BalanceProof:   &snarktoken.BalanceProof{Proof: validProof},
 			Outputs: []snarktoken.OutputDescription{{
-				CommitmentOut:   make([]byte, 32),
-				ValueCommitOutX: make([]byte, 32),
-				ValueCommitOutY: make([]byte, 32),
-				TypeCommitment:  validTC,
-				OutputProof:     validProof,
-				Recipient:       alice.ID,
+				CommitmentOut: make([]byte, 32),
+				Recipient:     alice.ID,
 			}},
 			Inputs: []*snarktoken.IssueActionInput{
 				{ID: token2.ID{TxId: "tx1", Index: 0}, Token: fabtokenOutput(t, alice.ID, "USD", "10")},

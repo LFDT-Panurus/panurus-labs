@@ -6,80 +6,92 @@ SPDX-License-Identifier: Apache-2.0
 package validator
 
 import (
-	"github.com/consensys/gnark-crypto/ecc"
+	"math/big"
+
+	"github.com/consensys/gnark/frontend"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
+	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 )
 
-// toSpendProofResult converts an already-decoded description into the
-// prover.ProofResult shape ComputeActionHash expects. RCV is deliberately left
-// nil: only the prover's bsk computation reads it, and the validator never has
-// the private RCV values.
 func toSpendProofResult(d decodedSpend) prover.ProofResult {
 	return prover.ProofResult{
-		Commitment:       d.CommitmentBytes,
-		ValueCommitmentX: d.ValueCommitXBytes,
-		ValueCommitmentY: d.ValueCommitYBytes,
+		Commitment: d.CommitmentBytes,
+		ValueHash:  d.ValueHashBytes,
 	}
 }
 
 func toOutputProofResult(d decodedOutput) prover.ProofResult {
 	return prover.ProofResult{
-		Commitment:       d.CommitmentBytes,
-		ValueCommitmentX: d.ValueCommitXBytes,
-		ValueCommitmentY: d.ValueCommitYBytes,
+		Commitment: d.CommitmentBytes,
+		Recipient:  d.RecipientBytes,
 	}
 }
 
-// verifyBindingSignature reconstructs bvk and the action hash from
-// already-decoded public data, and checks the signature against them.
-//
-// publicValueDelta convention must match the prover exactly: 0
-// for TransferAction, the decoded TotalValue for IssueAction.
-func verifyBindingSignature(
-	curve ecc.ID,
+// verifyActionProof recomputes the canonical ActionHash and verifies the
+// single monolithic variable-arity ActionCircuit proof covering all SNARK
+// inputs, ZKAT-DLOG migration value hashes, outputs, type homogeneity, value
+// conservation, and action-hash binding.
+func verifyActionProof(
+	v *prepared.Verifier,
 	actionType string,
-	typeCommitment []byte,
-	decodedInputs []decodedSpend,
+	actionTC *big.Int,
+	actionTCBytes []byte,
+	snarkInputs []decodedSpend,
+	migInputs []decodedSpend,
 	decodedOutputs []decodedOutput,
-	sigBytes []byte,
+	bp *snarktoken.BalanceProof,
 	publicValueDelta uint64,
 ) error {
-	spendResults := make([]prover.ProofResult, len(decodedInputs))
-	for i := range decodedInputs {
-		spendResults[i] = toSpendProofResult(decodedInputs[i])
+	if bp == nil {
+		return errors.Wrap(ErrMalformedAction, "validator: nil balance proof")
+	}
+	curve := v.PP().Curve
+
+	allInputResults := make([]prover.ProofResult, 0, len(snarkInputs)+len(migInputs))
+	for i := range snarkInputs {
+		allInputResults = append(allInputResults, toSpendProofResult(snarkInputs[i]))
+	}
+	for k := range migInputs {
+		allInputResults = append(allInputResults, toSpendProofResult(migInputs[k]))
 	}
 
 	outputResults := make([]prover.ProofResult, len(decodedOutputs))
-	for i := range decodedOutputs {
-		outputResults[i] = toOutputProofResult(decodedOutputs[i])
+	for j := range decodedOutputs {
+		outputResults[j] = toOutputProofResult(decodedOutputs[j])
 	}
 
-	actionHash := prover.ComputeActionHash(actionType, typeCommitment, spendResults, outputResults)
+	actionHash := prover.ComputeActionHash(actionType, actionTCBytes, publicValueDelta, allInputResults, outputResults)
+	hashHi, hashLo := prover.SplitActionHash(actionHash)
 
-	suite, err := edwards.ForCurve(curve)
+	pub := circuit.NewActionCircuit(len(snarkInputs), len(migInputs), len(decodedOutputs), v.PP().MaxBits)
+	pub.TypeCommitment = actionTC
+	pub.PublicValueDelta = new(big.Int).SetUint64(publicValueDelta)
+	pub.ActionHashHi = hashHi
+	pub.ActionHashLo = hashLo
+	for i, d := range snarkInputs {
+		pub.CommitmentsIn[i] = d.Commitment
+	}
+	for k, d := range migInputs {
+		pub.MigValueHashIn[k] = d.ValueHash
+	}
+	for j, d := range decodedOutputs {
+		pub.CommitmentsOut[j] = d.Commitment
+	}
+
+	pw, err := frontend.NewWitness(pub, curve.ScalarField(), frontend.PublicOnly())
 	if err != nil {
-		return errors.Wrapf(err, "validator: binding signature")
+		return errors.Wrapf(err, "validator: building action public witness")
 	}
-
-	toCoords := func(rs []prover.ProofResult) []edwards.Coords {
-		cs := make([]edwards.Coords, len(rs))
-		for i, r := range rs {
-			cs[i] = edwards.Coords{X: r.ValueCommitmentX, Y: r.ValueCommitmentY}
-		}
-
-		return cs
-	}
-
-	bvk, err := suite.BindingKey(toCoords(spendResults), toCoords(outputResults), publicValueDelta)
+	vk, err := v.ActionVerifyingKey(len(snarkInputs), len(migInputs), len(decodedOutputs))
 	if err != nil {
-		return errors.Wrapf(err, "validator: bvk computation")
+		return errors.Wrapf(ErrInvalidBalanceProof, "action verifying key (%d, %d, %d): %s", len(snarkInputs), len(migInputs), len(decodedOutputs), err)
 	}
-
-	if err := suite.VerifyBinding(bvk, actionHash, sigBytes); err != nil {
-		return errors.Wrapf(ErrInvalidBindingSignature, "%s", err)
+	if err := v.Backend().Verify(vk, bp.Proof, pw); err != nil {
+		return errors.Wrapf(ErrInvalidBalanceProof, "action proof: %s", err)
 	}
 
 	return nil

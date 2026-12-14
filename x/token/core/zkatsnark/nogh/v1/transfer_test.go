@@ -91,11 +91,8 @@ func setupOrchestrator(tb testing.TB) (*pp.PublicParams, *prover.Orchestrator, *
 			return
 		}
 
-		spendProver := prover.NewSpendProver(proverParams)
-		outputProver := prover.NewOutputProver(proverParams)
-
 		testPP = p
-		testOrchestrator = prover.NewOrchestrator(spendProver, outputProver)
+		testOrchestrator = prover.NewOrchestrator(proverParams)
 		testValidator = val
 	})
 	require.NoError(tb, orchestratorErr)

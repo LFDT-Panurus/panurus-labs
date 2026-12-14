@@ -80,10 +80,7 @@ func setupShared(t *testing.T) {
 			return
 		}
 
-		orch = prover.NewOrchestrator(
-			prover.NewSpendProver(proverParams),
-			prover.NewOutputProver(proverParams),
-		)
+		orch = prover.NewOrchestrator(proverParams)
 	})
 
 	if sharedSetErr != nil {
