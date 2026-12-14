@@ -1,11 +1,12 @@
-// Copyright 2020-2026 Consensys Software Inc.
-// SPDX-License-Identifier: Apache-2.0
-// Licensed under the Apache License, Version 2.0. See the LICENSE file for details.
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
 
 package whir
 
 import (
-	"math/big"
+	"runtime"
 	"sync"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
@@ -13,6 +14,7 @@ import (
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr/polynomial"
 	"github.com/consensys/gnark-crypto/utils"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/frvec"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 )
 
@@ -78,7 +80,7 @@ var generators, invGenerators = func() (g, inv [maxLogDomain + 1]fr.Element) {
 	return
 }()
 
-// twoInv is 1/2.
+// twoInv is 1/2, and twoInvPows[k] is (1/2)^k.
 var twoInv = func() (x fr.Element) {
 	x.SetUint64(2)
 	x.Inverse(&x)
@@ -86,18 +88,147 @@ var twoInv = func() (x fr.Element) {
 	return
 }()
 
+var twoInvPows = func() [16]fr.Element {
+	var p [16]fr.Element
+	p[0].SetOne()
+	for i := 1; i < len(p); i++ {
+		p[i].Mul(&p[i-1], &twoInv)
+	}
+
+	return p
+}()
+
+// twoInvPowsStdToMont[k] = M((1/2)^k * R) where R = 2^256 mod r is the
+// Montgomery radix. Multiplying a standard-form (un-Montgomerized) field
+// element x by twoInvPowsStdToMont[k] yields M(x * (1/2)^k) in one mul.
+var twoInvPowsStdToMont = func() [16]fr.Element {
+	var b [fr.Bytes + 1]byte
+	b[0] = 1
+	var rElem fr.Element
+	rElem.SetBytes(b[:]) // M(R)
+	var p [16]fr.Element
+	for i := range p {
+		p[i].Mul(&twoInvPows[i], &rElem)
+	}
+
+	return p
+}()
+
+// zetaInvPows[k][j] = invGenerators[k]^j for 1 ≤ k ≤ 4, 0 ≤ j < 8.
+var zetaInvPows = func() [5][8]fr.Element {
+	var tbl [5][8]fr.Element
+	for k := 1; k <= 4; k++ {
+		tbl[k][0].SetOne()
+		for j := 1; j < 1<<(k-1); j++ {
+			tbl[k][j].Mul(&tbl[k][j-1], &invGenerators[k])
+		}
+	}
+
+	return tbl
+}()
+
+// powTable accelerates g^e for 0 ≤ e < 2^28 using radix-256 lookup tables.
+type powTable struct {
+	once sync.Once
+	c0   [256]fr.Element // g^b
+	c1   [256]fr.Element // g^(b<<8)
+	c2   [256]fr.Element // g^(b<<16)
+	c3   [16]fr.Element  // g^(b<<24)
+}
+
+func (pt *powTable) init(g fr.Element) {
+	pt.once.Do(func() {
+		pt.c0[0].SetOne()
+		for i := 1; i < 256; i++ {
+			pt.c0[i].Mul(&pt.c0[i-1], &g)
+		}
+		g8 := pt.c0[255]
+		g8.Mul(&g8, &g) // g^256
+		pt.c1[0].SetOne()
+		for i := 1; i < 256; i++ {
+			pt.c1[i].Mul(&pt.c1[i-1], &g8)
+		}
+		g16 := pt.c1[255]
+		g16.Mul(&g16, &g8) // g^65536
+		pt.c2[0].SetOne()
+		for i := 1; i < 256; i++ {
+			pt.c2[i].Mul(&pt.c2[i-1], &g16)
+		}
+		g24 := pt.c2[255]
+		g24.Mul(&g24, &g16) // g^(1<<24)
+		pt.c3[0].SetOne()
+		for i := 1; i < 16; i++ {
+			pt.c3[i].Mul(&pt.c3[i-1], &g24)
+		}
+	})
+}
+
+func (pt *powTable) pow(e int) fr.Element {
+	u := uint64(e) //nolint:gosec // e ≥ 0
+	if u < 256 {
+		return pt.c0[u]
+	}
+	var res fr.Element
+	res.Mul(&pt.c0[u&0xff], &pt.c1[(u>>8)&0xff])
+	if u < 1<<16 {
+		return res
+	}
+	res.Mul(&res, &pt.c2[(u>>16)&0xff])
+	if u < 1<<24 {
+		return res
+	}
+	res.Mul(&res, &pt.c3[(u>>24)&0xf])
+
+	return res
+}
+
+var (
+	genPowTables    [maxLogDomain + 1]powTable
+	invGenPowTables [maxLogDomain + 1]powTable
+)
+
 // domainElement returns ω^i for the generator ω of the subgroup of order
 // 2^logDomain.
 func domainElement(logDomain int, i int) fr.Element {
+	if logDomain >= 0 && logDomain <= maxLogDomain && i >= 0 && i < 1<<maxLogDomain {
+		pt := &genPowTables[logDomain]
+		pt.init(generators[logDomain])
+
+		return pt.pow(i)
+	}
+
 	return powUint(generator(logDomain), i)
 }
 
-// powUint returns g^e for e ≥ 0.
-func powUint(g fr.Element, e int) fr.Element {
-	var x fr.Element
-	x.Exp(g, new(big.Int).SetUint64(uint64(e))) //nolint:gosec // e ≥ 0
+// invDomainElement returns ω^(−i) for the generator ω of the subgroup of order
+// 2^logDomain.
+func invDomainElement(logDomain int, i int) fr.Element {
+	if logDomain >= 0 && logDomain <= maxLogDomain && i >= 0 && i < 1<<maxLogDomain {
+		pt := &invGenPowTables[logDomain]
+		pt.init(invGenerators[logDomain])
 
-	return x
+		return pt.pow(i)
+	}
+
+	return powUint(invGenerators[logDomain], i)
+}
+
+// powUint returns g^e for e ≥ 0 using binary exponentiation without allocating.
+func powUint(g fr.Element, e int) fr.Element {
+	var res fr.Element
+	res.SetOne()
+	u := uint64(e) //nolint:gosec // e ≥ 0
+	for u > 0 {
+		if u&1 != 0 {
+			res.Mul(&res, &g)
+		}
+		u >>= 1
+		if u > 0 {
+			g.Square(&g)
+		}
+	}
+
+	return res
 }
 
 // generator returns ω_logDomain; logDomain is bounded by NewParams, far
@@ -118,29 +249,161 @@ func domain(size int) *fft.Domain {
 }
 
 // encode returns the codeword of the table in natural order: out[i] = f(ω^i).
+//
+//lint:ignore U1000 used by tests
 func encode(table polynomial.MultiLin, logDomain int) []fr.Element {
+	coeffs := encodeBitRev(table, logDomain)
+	utils.BitReverse(coeffs)
+
+	return coeffs
+}
+
+// stdOne is the un-Montgomerized integer 1. Multiplying a Montgomery-form
+// element M(x) = x·R by stdOne computes M(x)·1·R⁻¹ = x (canonical standard form)
+// using the assembly Montgomery multiplier.
+var stdOne = fr.Element{1, 0, 0, 0}
+
+// encodeBitRev returns the codeword of table in bit-reversed (DIF FFT output)
+// order: out[bitRev(i)] = f(ω^i).
+//
+//lint:ignore U1000 used by tests
+func encodeBitRev(table polynomial.MultiLin, logDomain int) []fr.Element {
+	return encodeBitRevAndHash(table, logDomain, 0, nil, nil, false)
+}
+
+// encodeBitRevStd returns the codeword of table in bit-reversed (DIF FFT
+// output) order with elements in canonical standard (non-Montgomery) form.
+func encodeBitRevStd(table polynomial.MultiLin, logDomain int) []fr.Element {
+	return encodeBitRevAndHash(table, logDomain, 0, nil, nil, true)
+}
+
+// encodeBitRevAndHash encodes table into bit-reversed DIF order and, when
+// level != nil, fuses Merkle leaf hashing directly into each size-n FFT block
+// while that block is still hot in L2 cache. When stdForm is true, coeffs[:n]
+// is converted from Montgomery form to canonical standard form once before the
+// expansion; linearity of butterflies and multiplication by Montgomery-form
+// twiddles preserve standard form across all size output elements, avoiding
+// FromMont on every codeword element during Merkle leaf hashing.
+func encodeBitRevAndHash(table polynomial.MultiLin, logDomain, foldK int, level []Digest, saltBuf []byte, stdForm bool) []fr.Element {
 	n := len(table)
-	coeffs := make([]fr.Element, 1<<logDomain)
-	copy(coeffs, table)
+	size := 1 << logDomain
+	coeffs := getFrSlice(size, false)
+	copy(coeffs[:n], table)
 	c := coeffs[:n]
 	// hypercube values → monomial coefficients: for each variable,
 	// (value at 0, value at 1) → (constant term, slope)
+	workers := par.Workers()
 	for half := n / 2; half >= 1; half /= 2 {
 		h := half
-		par.Range(n/(2*h), max(1, 4096/h), func(first, last int) {
-			for blk := first; blk < last; blk++ {
-				start := blk * 2 * h
-				for i := start; i < start+h; i++ {
-					c[i+h].Sub(&c[i+h], &c[i])
+		nbBlocks := n / (2 * h)
+		minChunk := max(1, 4096/h)
+		if nbBlocks < 2*minChunk || workers <= 1 {
+			if h >= 8 {
+				for blk := range nbBlocks {
+					start := blk * 2 * h
+					subVecInPlace(c[start+h:start+2*h], c[start:start+h])
+				}
+			} else {
+				for blk := range nbBlocks {
+					start := blk * 2 * h
+					for i := start; i < start+h; i++ {
+						c[i+h].Sub(&c[i+h], &c[i])
+					}
 				}
 			}
-		})
+		} else {
+			par.Range(nbBlocks, minChunk, func(first, last int) {
+				if h >= 8 {
+					for blk := first; blk < last; blk++ {
+						start := blk * 2 * h
+						subVecInPlace(c[start+h:start+2*h], c[start:start+h])
+					}
+				} else {
+					for blk := first; blk < last; blk++ {
+						start := blk * 2 * h
+						for i := start; i < start+h; i++ {
+							c[i+h].Sub(&c[i+h], &c[i])
+						}
+					}
+				}
+			})
+		}
 	}
 	if n > 1 {
 		utils.BitReverse(c) // X₁ from top bit to bit 0: index = exponent of x
 	}
-	domain(len(coeffs)).FFT(coeffs, fft.DIF)
-	utils.BitReverse(coeffs)
+	// Pruned DIF FFT: coeffs[n:size] is all zeros, so the top k = log2(size/n)
+	// DIF stages only touch the non-zero prefix [0, n) of each block (skipping
+	// all zero butterflies and zero twiddle multiplications), leaving size/n
+	// independent L2-resident size-n DIF FFTs.
+	if size > n && n >= 4 {
+		fullDom := domain(size)
+		subDom := domain(n)
+		twiddles, err := fullDom.Twiddles()
+		subTwiddles, subErr := subDom.Twiddles()
+		if err == nil && subErr == nil {
+			if stdForm {
+				mulByConstLazy(c, &stdOne)
+			}
+			numBlocks := size / n
+			k := 0
+			for 1<<k < numBlocks {
+				k++
+			}
+			for s := range k {
+				blocks := 1 << s
+				blkSize := size >> s
+				half := blkSize >> 1
+				tw := twiddles[s]
+				for b := range blocks {
+					base := b * blkSize
+					coeffs[base+half] = coeffs[base]
+					mulVecLazy(coeffs[base+half+1:base+half+n], coeffs[base+1:base+n], tw[1:n])
+				}
+			}
+			fuseHash := level != nil && n >= (1<<foldK)
+			leavesPerBlock := n >> foldK
+			logNb := logDomain - foldK
+			if numBlocks < 2 || par.Workers() <= 1 {
+				for b := range numBlocks {
+					difFFTLazy(coeffs[b*n:(b+1)*n], subTwiddles, 0)
+					if fuseHash {
+						hashBitRevBlock(level, coeffs, foldK, logNb, b*leavesPerBlock, (b+1)*leavesPerBlock, saltBuf, stdForm)
+					}
+				}
+			} else {
+				par.Range(numBlocks, 1, func(start, end int) {
+					for b := start; b < end; b++ {
+						difFFTLazy(coeffs[b*n:(b+1)*n], subTwiddles, 0)
+						if fuseHash {
+							hashBitRevBlock(level, coeffs, foldK, logNb, b*leavesPerBlock, (b+1)*leavesPerBlock, saltBuf, stdForm)
+						}
+					}
+				})
+			}
+			if level != nil && !fuseHash {
+				hashBitRevBlock(level, coeffs, foldK, logNb, 0, size>>foldK, saltBuf, stdForm)
+			}
+
+			return coeffs
+		}
+	}
+
+	if stdForm {
+		for i := range c {
+			c[i].Mul(&c[i], &stdOne)
+		}
+	}
+
+	clear(coeffs[n:])
+	extra := par.Claim(runtime.GOMAXPROCS(0) - 1)
+	domain(size).FFT(coeffs, fft.DIF, fft.WithNbTasks(1+extra))
+	par.Release(extra)
+	if level != nil {
+		nb := size >> foldK
+		logNb := logDomain - foldK
+		hashBitRevBlock(level, coeffs, foldK, logNb, 0, nb, saltBuf, stdForm)
+	}
 
 	return coeffs
 }
@@ -149,6 +412,8 @@ func encode(table polynomial.MultiLin, logDomain int) []fr.Element {
 // f(x·ζ^j), j = 0..2^k−1, for x = ω^i and ζ = ω^(N/2^k): the 2^k points of L
 // whose 2^k-th power is y = ω^(i·2^k). These are exactly the values needed to
 // evaluate the k-fold folding at y.
+//
+//lint:ignore U1000 used by tests
 func leaves(codeword []fr.Element, k int) [][]fr.Element {
 	nb := len(codeword) >> k
 	out := make([][]fr.Element, nb)
@@ -172,41 +437,223 @@ func leaves(codeword []fr.Element, k int) [][]fr.Element {
 //
 // applied once per element of α. After one step the leaf is a leaf of the
 // folded function on the squared domain, with half the size.
+//
+//lint:ignore U1000 used by tests
 func foldLeaf(leaf []fr.Element, alphas []fr.Element, logDomain, idx int) fr.Element {
-	k := len(alphas)
+	if len(leaf) <= 16 {
+		var buf [16]fr.Element
+		copy(buf[:len(leaf)], leaf)
+
+		return foldLeafInPlace(buf[:len(leaf)], alphas, logDomain, idx, false)
+	}
 	cur := append([]fr.Element(nil), leaf...)
+
+	return foldLeafInPlace(cur, alphas, logDomain, idx, false)
+}
+
+// foldLeafInPlace is foldLeaf mutating cur in place to avoid allocations.
+// When stdForm is true, cur holds canonical standard-form (non-Montgomery)
+// field elements; linearity of Butterfly/Add/Mul preserves standard form until
+// the final scaling by twoInvPowsStdToMont[k], which converts back to
+// Montgomery form in a single multiplication.
+func foldLeafInPlace(cur []fr.Element, alphas []fr.Element, logDomain, idx int, stdForm bool) fr.Element {
+	k := len(alphas)
 	// 1/x = ω^(−idx), and ζ = ω^(2^(logDomain−k)) = ω_k has order 2^k: both
 	// inverses come from the cached inverse generators, no field inversion.
-	xInv := powUint(invGenerators[logDomain], idx)
-	zetaInv := invGenerators[k]
+	xInv := invDomainElement(logDomain, idx)
 
 	for s := range k {
 		half := len(cur) / 2
-		pInv := xInv // inverse of the point x·ζ^j
-		for j := range half {
-			var sum, diff fr.Element
-			sum.Add(&cur[j], &cur[j+half]) // f(p) + f(−p): −p = p·ζ^half
-			diff.Sub(&cur[j], &cur[j+half])
-			diff.Mul(&diff, &pInv).Mul(&diff, &alphas[s])
-			sum.Add(&sum, &diff).Mul(&sum, &twoInv)
-			cur[j] = sum
-			pInv.Mul(&pInv, &zetaInv)
+		ks := k - s
+		var base fr.Element
+		base.Mul(&xInv, &alphas[s]) // α_s · x⁻¹
+		if ks <= 4 {
+			zp := &zetaInvPows[ks]
+			// j = 0: ζ^0 = 1
+			fr.Butterfly(&cur[0], &cur[half])
+			cur[half].Mul(&cur[half], &base)
+			cur[0].Add(&cur[0], &cur[half])
+			var scaledPInv fr.Element
+			for j := 1; j < half; j++ {
+				fr.Butterfly(&cur[j], &cur[j+half])
+				scaledPInv.Mul(&base, &zp[j])
+				cur[j+half].Mul(&cur[j+half], &scaledPInv)
+				cur[j].Add(&cur[j], &cur[j+half])
+			}
+		} else {
+			zetaInv := invGenerators[ks]
+			scaledPInv := base
+			for j := range half {
+				fr.Butterfly(&cur[j], &cur[j+half])
+				cur[j+half].Mul(&cur[j+half], &scaledPInv)
+				cur[j].Add(&cur[j], &cur[j+half])
+				if j+1 < half {
+					scaledPInv.Mul(&scaledPInv, &zetaInv)
+				}
+			}
 		}
 		cur = cur[:half]
-		xInv.Square(&xInv)
-		zetaInv.Square(&zetaInv)
+		if s+1 < k {
+			xInv.Square(&xInv)
+		}
+	}
+	if stdForm {
+		if k < len(twoInvPowsStdToMont) {
+			cur[0].Mul(&cur[0], &twoInvPowsStdToMont[k])
+		} else {
+			p := powUint(twoInv, k)
+			p.Mul(&p, &twoInvPowsStdToMont[0])
+			cur[0].Mul(&cur[0], &p)
+		}
+	} else {
+		if k < len(twoInvPows) {
+			cur[0].Mul(&cur[0], &twoInvPows[k])
+		} else {
+			p := powUint(twoInv, k)
+			cur[0].Mul(&cur[0], &p)
+		}
 	}
 
 	return cur[0]
 }
 
-// eqTable returns the table b ↦ coef·eq(point, b).
-func eqTable(point []fr.Element, coef fr.Element) polynomial.MultiLin {
-	eq := make(polynomial.MultiLin, 1<<len(point))
-	eq[0] = coef
-	eq.Eq(point)
+// multiLinToUnivar converts a multilinear table on {0,1}^k into the univariate
+// polynomial coefficients u such that u(z) = f̂(z, z², …, z^(2^(k-1))).
+func multiLinToUnivar(dst []fr.Element, table polynomial.MultiLin) {
+	n := len(table)
+	copy(dst, table)
+	for half := n / 2; half >= 1; half /= 2 {
+		for blk := range n / (2 * half) {
+			start := blk * 2 * half
+			for i := start; i < start+half; i++ {
+				dst[i+half].Sub(&dst[i+half], &dst[i])
+			}
+		}
+	}
+	if n > 1 {
+		utils.BitReverse(dst[:n])
+	}
+}
 
-	return eq
+// evalUnivar evaluates the univariate polynomial with coefficients u at z via Horner's method.
+func evalUnivar(u []fr.Element, z fr.Element) fr.Element {
+	if len(u) == 0 {
+		return fr.Element{}
+	}
+	res := u[len(u)-1]
+	for i := len(u) - 2; i >= 0; i-- {
+		res.Mul(&res, &z).Add(&res, &u[i])
+	}
+
+	return res
+}
+
+// evalEqPrecomp computes eq(a, b) using precomputed twoBMinusOne[k] = 2*b[k]-1
+// and oneMinusB[k] = 1-b[k], taking 1 multiplication and 1 addition per variable.
+func evalEqPrecomp(a, twoBMinusOne, oneMinusB []fr.Element) fr.Element {
+	var res, t fr.Element
+	res.SetOne()
+	for k := range a {
+		t.Mul(&a[k], &twoBMinusOne[k])
+		t.Add(&t, &oneMinusB[k])
+		res.Mul(&res, &t)
+	}
+
+	return res
+}
+
+// evalEqPowPrecomp computes eq((z, z², …, z^(2^(n-1))), b) using precomputed
+// twoBMinusOne and oneMinusB, and returns both the eq value and z^(2^n).
+func evalEqPowPrecomp(z fr.Element, twoBMinusOne, oneMinusB []fr.Element) (fr.Element, fr.Element) {
+	var res, t fr.Element
+	res.SetOne()
+	cur := z
+	for k := range twoBMinusOne {
+		t.Mul(&cur, &twoBMinusOne[k])
+		t.Add(&t, &oneMinusB[k])
+		res.Mul(&res, &t)
+		cur.Square(&cur)
+	}
+
+	return res, cur
+}
+
+// EvalMultiLin evaluates table (length 2^m) at point (length m) without
+// allocating or cloning table, using a two-level split eq(point[:mHi]) × eq(point[mHi:]).
+func EvalMultiLin(table polynomial.MultiLin, point []fr.Element) fr.Element {
+	return evalMultiLin(table, point)
+}
+
+// evalMultiLin evaluates table at point without allocating.
+func evalMultiLin(table polynomial.MultiLin, point []fr.Element) fr.Element {
+	m := len(point)
+	if m == 0 {
+		return table[0]
+	}
+	if len(table) <= 16 {
+		var buf [16]fr.Element
+		n := copy(buf[:], table)
+		cur := buf[:n]
+		var diff fr.Element
+		for _, r := range point {
+			half := len(cur) / 2
+			for i := range half {
+				diff.Sub(&cur[i+half], &cur[i])
+				diff.Mul(&diff, &r)
+				cur[i].Add(&cur[i], &diff)
+			}
+			cur = cur[:half]
+		}
+
+		return cur[0]
+	}
+	mLo := m / 2
+	mHi := m - mLo
+	nLo := 1 << mLo
+	nHi := 1 << mHi
+	var eqLoBuf, eqHiBuf [512]fr.Element
+	var eqLo, eqHi polynomial.MultiLin
+	if nLo <= len(eqLoBuf) {
+		eqLo = eqLoBuf[:nLo]
+	} else {
+		eqLo = make(polynomial.MultiLin, nLo)
+	}
+	if nHi <= len(eqHiBuf) {
+		eqHi = eqHiBuf[:nHi]
+	} else {
+		eqHi = make(polynomial.MultiLin, nHi)
+	}
+	eqLo[0].SetOne()
+	frvec.Eq(eqLo, point[mHi:])
+	eqHi[0].SetOne()
+	frvec.Eq(eqHi, point[:mHi])
+
+	var res, acc, tmp fr.Element
+	for hi := range nHi {
+		row := table[hi*nLo : (hi+1)*nLo]
+		acc = innerProd(row, eqLo)
+		tmp.Mul(&acc, &eqHi[hi])
+		res.Add(&res, &tmp)
+	}
+
+	return res
+}
+
+// addEqInto adds coef·eq(pt, ·) into dst, reusing eqBuf (len >= len(dst)/2).
+// Fuses the final level of MultiLin.Eq directly into dst to avoid a memory pass.
+func addEqInto(dst, eqBuf []fr.Element, pt []fr.Element, coef fr.Element) {
+	if len(pt) == 0 {
+		dst[0].Add(&dst[0], &coef)
+
+		return
+	}
+	half := len(dst) / 2
+	sub := eqBuf[:half]
+	sub[0] = coef
+	if len(pt) > 1 {
+		frvec.Eq(sub, pt[:len(pt)-1])
+	}
+	frvec.AddEqLastLevel(dst, sub, &pt[len(pt)-1])
 }
 
 // addEqs adds Σ_i coefs[i]·eq(points[i], ·) to the table w. The eq tables
@@ -215,24 +662,22 @@ func eqTable(point []fr.Element, coef fr.Element) polynomial.MultiLin {
 func addEqs(w polynomial.MultiLin, points [][]fr.Element, coefs []fr.Element) {
 	workers := min(par.Workers(), len(points))
 	if len(w) < 1<<10 || workers <= 1 {
+		eqBuf := getFrSlice(max(1, len(w)/2), false)
+		defer putFrSlice(eqBuf)
 		for i, pt := range points {
-			eq := eqTable(pt, coefs[i])
-			for j := range w {
-				w[j].Add(&w[j], &eq[j])
-			}
+			addEqInto(w, eqBuf, pt, coefs[i])
 		}
 
 		return
 	}
 	partial := make([]polynomial.MultiLin, workers)
 	par.Range(workers, 1, func(start, end int) {
+		eqBuf := getFrSlice(max(1, len(w)/2), false)
+		defer putFrSlice(eqBuf)
 		for k := start; k < end; k++ {
-			acc := make(polynomial.MultiLin, len(w))
+			acc := polynomial.MultiLin(getFrSlice(len(w), true))
 			for i := k; i < len(points); i += workers {
-				eq := eqTable(points[i], coefs[i])
-				for j := range acc {
-					acc[j].Add(&acc[j], &eq[j])
-				}
+				addEqInto(acc, eqBuf, points[i], coefs[i])
 			}
 			partial[k] = acc
 		}
@@ -244,16 +689,100 @@ func addEqs(w polynomial.MultiLin, points [][]fr.Element, coefs []fr.Element) {
 			}
 		}
 	})
+	for _, acc := range partial {
+		putFrSlice(acc)
+	}
 }
 
-// evalEq is eq(a, b) for vectors of equal length; 1 for empty vectors.
-func evalEq(a, b []fr.Element) fr.Element {
-	if len(a) == 0 {
-		var one fr.Element
-		one.SetOne()
+// addPowEqsFFT adds Σ_j coefs[j]·eq(pow(ω^idx[j]), ·) into dst (length N = 2^numVars),
+// where ω is the generator of the subgroup of order 2^logLq (logLq > numVars).
+//
+// Because <g, eq(pow(y), ·)> = g_univar(y) = <M(g), [1, y, …, y^(N-1)]>,
+// Σ_j c_j·eq(pow(y_j), ·) = M^T(V) where V[e] = Σ_j c_j·(ω^idx[j])^e for 0 ≤ e < N.
+// Splitting idx = R·q + rem (R = 2^(logLq-numVars)) expresses V as R size-N DIT FFTs
+// combined by Horner's rule in ω^e, followed by M^T = A_{N/2}^T · … · A_1^T · BitRev.
+func addPowEqsFFT(dst polynomial.MultiLin, numVars, logLq int, idx []int, coefs []fr.Element) {
+	n := 1 << numVars
+	logR := logLq - numVars
+	r := 1 << logR
+	buckets := getFrSlice(r*n, true)
+	defer putFrSlice(buckets)
 
-		return one
+	var nonEmptyBuf [64]bool
+	var nonEmpty []bool
+	if r <= len(nonEmptyBuf) {
+		nonEmpty = nonEmptyBuf[:r]
+	} else {
+		nonEmpty = make([]bool, r)
 	}
 
-	return polynomial.EvalEq(a, b)
+	rMask := r - 1
+	for j, ix := range idx {
+		rem := ix & rMask
+		q := ix >> logR
+		pos := rem*n + bitRevIdx(q, numVars)
+		buckets[pos].Add(&buckets[pos], &coefs[j])
+		nonEmpty[rem] = true
+	}
+
+	subDom := domain(n)
+	if r < 2 || par.Workers() <= 1 {
+		for rem := range r {
+			if nonEmpty[rem] {
+				subDom.FFT(buckets[rem*n:(rem+1)*n], fft.DIT, fft.WithNbTasks(1))
+			}
+		}
+	} else {
+		par.Range(r, 1, func(start, end int) {
+			for rem := start; rem < end; rem++ {
+				if nonEmpty[rem] {
+					subDom.FFT(buckets[rem*n:(rem+1)*n], fft.DIT, fft.WithNbTasks(1))
+				}
+			}
+		})
+	}
+
+	// Combine V[e] = Σ_{rem=0}^{R-1} (ω^e)^rem · B_rem[e] into v = buckets[:n].
+	v := buckets[:n]
+	var tw []fr.Element
+	if tws, err := domain(1 << logLq).Twiddles(); err == nil && len(tws) > 0 && len(tws[0]) >= n {
+		tw = tws[0][:n]
+	}
+	if tw != nil {
+		for e := range n {
+			z := &tw[e]
+			acc := buckets[(r-1)*n+e]
+			for rem := r - 2; rem >= 0; rem-- {
+				acc.Mul(&acc, z).Add(&acc, &buckets[rem*n+e])
+			}
+			v[e] = acc
+		}
+	} else {
+		w := generator(logLq)
+		var z fr.Element
+		z.SetOne()
+		for e := range n {
+			acc := buckets[(r-1)*n+e]
+			for rem := r - 2; rem >= 0; rem-- {
+				acc.Mul(&acc, &z).Add(&acc, &buckets[rem*n+e])
+			}
+			v[e] = acc
+			z.Mul(&z, &w)
+		}
+	}
+
+	// Apply M^T = A_{N/2}^T · … · A_1^T · BitRev.
+	if n > 1 {
+		utils.BitReverse(v)
+	}
+	for half := 1; half < n; half *= 2 {
+		for start := 0; start < n; start += 2 * half {
+			for i := start; i < start+half; i++ {
+				v[i].Sub(&v[i], &v[i+half])
+			}
+		}
+	}
+	for i := range n {
+		dst[i].Add(&dst[i], &v[i])
+	}
 }

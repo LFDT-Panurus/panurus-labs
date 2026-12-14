@@ -1,6 +1,7 @@
-// Copyright 2020-2026 Consensys Software Inc.
-// SPDX-License-Identifier: Apache-2.0
-// Licensed under the Apache License, Version 2.0. See the LICENSE file for details.
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
 
 package whir
 
@@ -238,7 +239,7 @@ func TestCheaters(t *testing.T) {
 	// everywhere, so the queries see it.
 	t.Run("claims of another polynomial than the committed one", func(t *testing.T) {
 		other := randomTable(m)
-		fake := &Committed{Root: c.Root, tables: []polynomial.MultiLin{other}, codewords: c.codewords, tree: c.tree}
+		fake := &Committed{Root: c.Root, tables: []polynomial.MultiLin{other}, codewords: c.codewords, tree: c.tree, bitRev: c.bitRev, stdForm: c.stdForm}
 		bad := claimsFor(other, m, 3)
 		err := verify(c.Root, bad, open(fake, bad))
 		if !errors.Is(err, sumcheck.ErrRoundSum) {
@@ -729,13 +730,13 @@ func TestSaltedLeaves(t *testing.T) {
 	k := p.Rounds[0].Fold
 	leaf := c1.leaf(k, 3)
 	nb := p.Rounds[0].Leaves()
-	if !verifyPath(c1.Root, nb, 3, leaf, c1.salts[3], c1.tree.path(3)) {
+	if !verifyPath(c1.Root, nb, 3, leaf, c1.saltBuf[3*SaltSize:4*SaltSize], c1.tree.path(3)) {
 		t.Fatal("honest salted opening rejected")
 	}
 	if verifyPath(c1.Root, nb, 3, leaf, nil, c1.tree.path(3)) {
 		t.Fatal("opened without the salt")
 	}
-	if verifyPath(c1.Root, nb, 3, leaf, c1.salts[4], c1.tree.path(3)) {
+	if verifyPath(c1.Root, nb, 3, leaf, c1.saltBuf[4*SaltSize:5*SaltSize], c1.tree.path(3)) {
 		t.Fatal("opened with another salt")
 	}
 	// end to end: a salted commitment opens under VerifyBatch only when declared salted
@@ -967,4 +968,38 @@ func openWithMask(tr Transcript, p Params, cs []*Committed, forms []Form, values
 	}
 
 	return OpenBatchWithMask(tr, p, cs, forms, values, cm)
+}
+
+func TestAddPowEqsFFT(t *testing.T) {
+	cases := []struct {
+		numVars int
+		logLq   int
+		nQ      int
+	}{
+		{6, 9, 40},
+		{8, 11, 155},
+		{10, 13, 155},
+		{7, 8, 20},
+	}
+	for _, tc := range cases {
+		n := 1 << tc.numVars
+		domainSize := 1 << tc.logLq
+		idx := make([]int, tc.nQ)
+		coefs := make([]fr.Element, tc.nQ)
+		pts := make([][]fr.Element, tc.nQ)
+		for j := range tc.nQ {
+			idx[j] = (j*131 + 17) & (domainSize - 1)
+			coefs[j].MustSetRandom()
+			pts[j] = pow(domainElement(tc.logLq, idx[j]), tc.numVars)
+		}
+		want := randomTable(tc.numVars)
+		got := want.Clone()
+		addEqs(want, pts, coefs)
+		addPowEqsFFT(got, tc.numVars, tc.logLq, idx, coefs)
+		for i := range n {
+			if !got[i].Equal(&want[i]) {
+				t.Fatalf("numVars=%d logLq=%d mismatch at %d", tc.numVars, tc.logLq, i)
+			}
+		}
+	}
 }

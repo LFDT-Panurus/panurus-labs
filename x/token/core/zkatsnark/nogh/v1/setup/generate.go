@@ -20,9 +20,10 @@ import (
 
 // Supported proof system identifiers, as stored in pp.PublicParams.ProofSystem.
 const (
-	ProofSystemPlonk      = "plonk"
-	ProofSystemPlonkFRI   = "plonkfri"
-	ProofSystemHyperPlonk = "hyperplonk"
+	ProofSystemPlonk             = "plonk"
+	ProofSystemPlonkFRI          = "plonkfri"
+	ProofSystemHyperPlonk        = "hyperplonk"
+	ProofSystemHyperPlonkJohnson = "hyperplonk-johnson"
 )
 
 // Supported commitment scheme identifiers, as stored in
@@ -41,7 +42,7 @@ const (
 type GenerateOptions struct {
 	// Version is the scheme version of the public parameters. Zero means 1.
 	Version driver.TokenDriverVersion
-	// ProofSystem is one of plonk, plonkfri, hyperplonk. Empty means params.DefaultProofSystem.
+	// ProofSystem is one of plonk, plonkfri, hyperplonk, hyperplonk-johnson. Empty means params.DefaultProofSystem.
 	ProofSystem string
 	// Curve is the outer SNARK curve (BN254 or BLS12-381). ecc.UNKNOWN means params.DefaultCurve.
 	Curve ecc.ID
@@ -133,14 +134,14 @@ func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 }
 
 // ParseProofSystem normalizes and validates a proof system name
-// (plonk, plonkfri or hyperplonk, case-insensitive).
+// (plonk, plonkfri, hyperplonk or hyperplonk-johnson, case-insensitive).
 func ParseProofSystem(s string) (string, error) {
 	ps := strings.ToLower(strings.TrimSpace(s))
 	switch ps {
-	case ProofSystemPlonk, ProofSystemPlonkFRI, ProofSystemHyperPlonk:
+	case ProofSystemPlonk, ProofSystemPlonkFRI, ProofSystemHyperPlonk, ProofSystemHyperPlonkJohnson:
 		return ps, nil
 	default:
-		return "", errors.Errorf("setup: unsupported proof system [%s], expected one of plonk, plonkfri, hyperplonk", s)
+		return "", errors.Errorf("setup: unsupported proof system [%s], expected one of plonk, plonkfri, hyperplonk, hyperplonk-johnson", s)
 	}
 }
 

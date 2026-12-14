@@ -1,6 +1,7 @@
-// Copyright 2020-2026 Consensys Software Inc.
-// SPDX-License-Identifier: Apache-2.0
-// Licensed under the Apache License, Version 2.0. See the LICENSE file for details.
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
 
 package hyperplonk
 

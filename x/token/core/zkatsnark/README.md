@@ -15,7 +15,8 @@ Status: **experimental**. Do not use it in production.
   public-parameter layout and the circuits can change without notice.
 - Not security reviewed. The in-tree plonk-FRI and HyperPlonk + WHIR provers and verifiers
   (`nogh/v1/crypto/internal/plonkfri` and `nogh/v1/crypto/internal/hyperplonk`, derived from
-  ConsenSys gnark) have no audit.
+  ConsenSys gnark) have no audit. The `hyperplonk-johnson` variant additionally relies on
+  unreviewed preprints (ePrint 2025/2110 and 2025/2051) for smaller proofs.
 - Proving is slow. Under the race detector the unit tests take many minutes, so CI shards them
   (`make unit-tests-zkatsnark ZKATSNARK_SHARD=<validator|setup|crypto|prover|rest|all>`).
 - Panurus is not changed. Panurus `session.DefaultReceiveTimeout` (10 s) is shorter than in the

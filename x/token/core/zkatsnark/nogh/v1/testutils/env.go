@@ -1202,7 +1202,7 @@ const (
 // frozen fixtures validate them under the same limits they were built with.
 func ResourceLimitsFor(proofSystem string) putils.ResourceLimits {
 	var l putils.ResourceLimits
-	if proofSystem == "plonkfri" || proofSystem == "hyperplonk" {
+	if proofSystem == "plonkfri" || proofSystem == "hyperplonk" || proofSystem == "hyperplonk-johnson" {
 		l.MaxRequestBytes = 16 << 20
 		l.MaxActionBytes = 16 << 20
 		l.MaxProofBytes = 4 << 20

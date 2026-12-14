@@ -1,6 +1,7 @@
-// Copyright 2020-2026 Consensys Software Inc.
-// SPDX-License-Identifier: Apache-2.0
-// Licensed under the Apache License, Version 2.0. See the LICENSE file for details.
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
 
 package piop
 
@@ -662,10 +663,8 @@ func TestMessagesAreOneTimePadded(t *testing.T) {
 		for c, col := range f.w {
 			copy(w[c*n:], col)
 		}
-		pi := make(polynomial.MultiLin, n)
-		copy(pi, f.public)
 		proof := &Proof{}
-		side := &proverSide{idx: f.idx, w: w, pi: pi}
+		side := &proverSide{idx: f.idx, w: w, public: f.public}
 		if err := run(&fixedChallenger{seq: challenges}, cbip.NewProverTape(pad), f.idx.NumVars, proof, side); err != nil {
 			t.Fatal(err)
 		}

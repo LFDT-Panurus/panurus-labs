@@ -220,6 +220,17 @@ func TestPublicParams_Validate_HyperPlonk(t *testing.T) {
 	require.Error(t, p.Validate())
 }
 
+func TestPublicParams_Validate_HyperPlonkJohnson(t *testing.T) {
+	p := defaultValidPP()
+	p.ProofSystem = "hyperplonk-johnson"
+	p.Curve = ecc.BN254
+	require.NoError(t, p.Validate())
+
+	// hyperplonk-johnson exists only for bn254 (crypto/internal/hyperplonk/bn254)
+	p.Curve = ecc.BLS12_381
+	require.Error(t, p.Validate())
+}
+
 func TestPublicParams_Validate_UnsupportedCurve(t *testing.T) {
 	p := defaultValidPP()
 	p.Curve = ecc.BN254              // BN254 is actually accepted, so use something else

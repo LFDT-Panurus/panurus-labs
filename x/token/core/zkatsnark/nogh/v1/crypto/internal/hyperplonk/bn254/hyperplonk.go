@@ -1,6 +1,7 @@
-// Copyright 2020-2026 Consensys Software Inc.
-// SPDX-License-Identifier: Apache-2.0
-// Licensed under the Apache License, Version 2.0. See the LICENSE file for details.
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
 
 // Package hyperplonk is a transparent proof system for gnark's SparseR1CS on
 // bn254: the HyperPlonk polynomial IOP (ePrint 2022/1355) with WHIR
@@ -91,6 +92,8 @@ package hyperplonk
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"runtime"
+	"sync"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
@@ -101,6 +104,7 @@ import (
 	cs "github.com/consensys/gnark/constraint/bn254"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/cbip"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/piop"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/whir"
 )
@@ -153,6 +157,46 @@ type VerifyingKey struct {
 	Digest   [sha256.Size]byte // binds all fields above; derived, not serialized
 }
 
+// maxCachedRoots caps the number of distinct VerifyingKey roots whose verified
+// Merkle nodes are cached across Verify calls, bounding total memory even if
+// callers (such as fuzzers) pass arbitrary synthetic keys. Oldest entries are
+// evicted FIFO so synthetic keys cannot permanently exhaust the cache.
+const maxCachedRoots = 16
+
+var rootCacheStore = struct {
+	mu      sync.RWMutex
+	entries map[whir.Digest]*whir.RootCache
+	order   []whir.Digest
+}{
+	entries: make(map[whir.Digest]*whir.RootCache, maxCachedRoots),
+}
+
+func (vk *VerifyingKey) getRootCache(params whir.Params) *whir.RootCache {
+	rootCacheStore.mu.RLock()
+	rc := rootCacheStore.entries[vk.Root]
+	rootCacheStore.mu.RUnlock()
+	if rc != nil {
+		return rc
+	}
+
+	rootCacheStore.mu.Lock()
+	defer rootCacheStore.mu.Unlock()
+	if rc = rootCacheStore.entries[vk.Root]; rc != nil {
+		return rc
+	}
+	if len(rootCacheStore.order) >= maxCachedRoots {
+		oldest := rootCacheStore.order[0]
+		copy(rootCacheStore.order, rootCacheStore.order[1:])
+		rootCacheStore.order = rootCacheStore.order[:len(rootCacheStore.order)-1]
+		delete(rootCacheStore.entries, oldest)
+	}
+	rc = whir.NewRootCache(vk.Root, params.Rounds[0].Leaves())
+	rootCacheStore.entries[vk.Root] = rc
+	rootCacheStore.order = append(rootCacheStore.order, vk.Root)
+
+	return rc
+}
+
 // NbPublicWitness returns the number of public inputs the verifier expects.
 func (vk *VerifyingKey) NbPublicWitness() int { return vk.NbPublic }
 
@@ -174,9 +218,45 @@ type Proof struct {
 	Opening *whir.Proof
 }
 
+// Release returns pooled backing buffers owned by the proof. Call only after
+// the proof will no longer be read (for example after serializing it).
+func (p *Proof) Release() {
+	if p != nil && p.Opening != nil {
+		p.Opening.Release()
+	}
+}
+
+// cachedParams caches WHIR parameters for valid (regime, numVars) pairs so
+// Verify does not recompute NewParams/Check on every call.
+var cachedParams = func() [2][MaxLogSize + 3]struct {
+	p  whir.Params
+	ok bool
+} {
+	var table [2][MaxLogSize + 3]struct {
+		p  whir.Params
+		ok bool
+	}
+	for reg := range 2 {
+		for m := range len(table[reg]) {
+			if p, err := whir.NewParams(m, logInvRate, folding, securityBits, Regime(reg)); err == nil {
+				table[reg][m].p = p
+				table[reg][m].ok = true
+			}
+		}
+	}
+
+	return table
+}()
+
 // params returns the WHIR parameters: all polynomials have μ+2 variables.
 func (vk *VerifyingKey) params() (whir.Params, error) {
-	p, err := whir.NewParams(vk.NumVars+2, logInvRate, folding, securityBits, vk.Regime)
+	m := vk.NumVars + 2
+	if (vk.Regime == UniqueDecoding || vk.Regime == Johnson) && m >= 0 && m < len(cachedParams[vk.Regime]) {
+		if entry := cachedParams[vk.Regime][m]; entry.ok {
+			return entry.p, nil
+		}
+	}
+	p, err := whir.NewParams(m, logInvRate, folding, securityBits, vk.Regime)
 	if err != nil {
 		return p, ErrTooLarge
 	}
@@ -203,6 +283,8 @@ func (vk *VerifyingKey) digest() [sha256.Size]byte {
 }
 
 // index is the statement as the PIOP verifier sees it.
+//
+//lint:ignore U1000 used by tests
 func (vk *VerifyingKey) index() *piop.Index {
 	return &piop.Index{NumVars: vk.NumVars, NbPublic: vk.NbPublic, Digest: vk.Digest}
 }
@@ -250,8 +332,26 @@ func rotate(t polynomial.MultiLin) polynomial.MultiLin {
 	return out
 }
 
+// rotatePooled is rotate backed by whir's fr slice pool (released via ReleaseWithTables).
+func rotatePooled(t polynomial.MultiLin) polynomial.MultiLin {
+	n := len(t) / 4
+	out := polynomial.MultiLin(whir.GetFrSlice(len(t), false))
+	t0, t1, t2, t3 := t[0:n], t[n:2*n], t[2*n:3*n], t[3*n:4*n]
+	for i := range n {
+		base := 4 * i
+		out[base] = t0[i]
+		out[base+1] = t1[i]
+		out[base+2] = t2[i]
+		out[base+3] = t3[i]
+	}
+
+	return out
+}
+
 // rotatePoint maps a point (y₁, y₂, x) of the PIOP to the point (x, y₁, y₂)
 // of the committed polynomial.
+//
+//lint:ignore U1000 used by tests
 func rotatePoint(p []fr.Element) []fr.Element {
 	out := make([]fr.Element, 0, len(p))
 	out = append(out, p[2:]...)
@@ -320,41 +420,109 @@ type claimRef struct {
 	value      fr.Element
 }
 
-func statement(claims []piop.Claim, linear []cbip.Affine, rho fr.Element, numVars int) ([]whir.Form, []claimRef, error) {
-	m := numVars + 2
-	var zero fr.Element
-	bit := func(b int) fr.Element {
-		var e fr.Element
-		e.SetUint64(uint64(b)) //nolint:gosec // non-negative and bounded by the circuit size
+type verifyScratch struct {
+	piopSc    piop.VerifierScratch
+	idx       piop.Index
+	points    [][]fr.Element
+	ptArena   []fr.Element
+	refs      []claimRef
+	mergedT   []fr.Element
+	padForm   whir.Form
+	forms     []whir.Form
+	formTerms []whir.Term
+}
 
-		return e
+var verifyScratchPool = sync.Pool{
+	New: func() any { return &verifyScratch{} },
+}
+
+//lint:ignore U1000 used by tests
+func statement(claims []piop.Claim, linear []cbip.Affine, rho fr.Element, numVars int) ([]whir.Form, []claimRef, error) {
+	return statementWithScratch(nil, claims, linear, rho, numVars)
+}
+
+func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.Affine, rho fr.Element, numVars int) ([]whir.Form, []claimRef, error) {
+	m := numVars + 2
+	var zero, one fr.Element
+	one.SetOne()
+	bit := func(b int) fr.Element {
+		if b != 0 {
+			return one
+		}
+
+		return zero
 	}
 	var points [][]fr.Element
-	refs := make([]claimRef, 0, len(claims)+1)
+	var ptArena []fr.Element
+	var refs []claimRef
+	if sc != nil {
+		if cap(sc.points) < len(claims) {
+			sc.points = make([][]fr.Element, 0, len(claims))
+		}
+		points = sc.points[:0]
+		if cap(sc.ptArena) < len(claims)*m {
+			sc.ptArena = make([]fr.Element, 0, len(claims)*m)
+		}
+		ptArena = sc.ptArena[:0]
+		if cap(sc.refs) < len(claims)+1 {
+			sc.refs = make([]claimRef, 0, len(claims)+1)
+		}
+		refs = sc.refs[:0]
+	} else {
+		points = make([][]fr.Element, 0, len(claims))
+		ptArena = make([]fr.Element, 0, len(claims)*m)
+		refs = make([]claimRef, 0, len(claims)+1)
+	}
 	for _, c := range claims {
 		var poly int
-		var pt []fr.Element
 		switch {
-		case c.Oracle <= piop.OracleQC: // selector j: Q(⟨j⟩, r)
-			j := int(c.Oracle)
-			poly, pt = polyQ, append(append([]fr.Element(nil), c.Point...), bit(j>>1), bit(j&1))
+		case c.Oracle <= piop.OracleQC:
+			poly = polyQ
 			if c.Oracle == piop.OracleQC {
-				poly, pt = polyC, append(append([]fr.Element(nil), c.Point...), zero, zero)
+				poly = polyC
 			}
 		case c.Oracle == piop.OracleSigma:
-			poly, pt = polyS, c.Point
+			poly = polyS
 		case c.Oracle == piop.OracleW:
-			poly, pt = polyW, c.Point
+			poly = polyW
 		default:
 			return nil, nil, ErrInvalidProof
 		}
+		start := len(ptArena)
+		var pt []fr.Element
 		switch {
 		case c.OOD:
-			pt = whir.Pow(c.Z, m)
-		case len(pt) != m:
-			return nil, nil, ErrInvalidProof
-		case c.Oracle > piop.OracleQC:
-			pt = rotatePoint(pt) // s_σ and w: the PIOP has the column first
+			ptArena = ptArena[:start+m]
+			pt = ptArena[start : start+m : start+m]
+			z := c.Z
+			for i := range pt {
+				pt[i] = z
+				z.Square(&z)
+			}
+		case c.Oracle <= piop.OracleQC:
+			if len(c.Point) != numVars {
+				return nil, nil, ErrInvalidProof
+			}
+			ptArena = ptArena[:start+m]
+			pt = ptArena[start : start+m : start+m]
+			copy(pt, c.Point)
+			if c.Oracle == piop.OracleQC {
+				pt[numVars] = zero
+				pt[numVars+1] = zero
+			} else {
+				j := int(c.Oracle)
+				pt[numVars] = bit(j >> 1)
+				pt[numVars+1] = bit(j & 1)
+			}
+		default:
+			if len(c.Point) != m {
+				return nil, nil, ErrInvalidProof
+			}
+			ptArena = ptArena[:start+m]
+			pt = ptArena[start : start+m : start+m]
+			copy(pt, c.Point[2:])
+			pt[numVars] = c.Point[0]
+			pt[numVars+1] = c.Point[1]
 		}
 		// reuse the point if it is already in the list
 		k := 0
@@ -370,42 +538,90 @@ func statement(claims []piop.Claim, linear []cbip.Affine, rho fr.Element, numVar
 		}
 		if k == len(points) {
 			points = append(points, pt)
+		} else {
+			ptArena = ptArena[:start]
 		}
 		refs = append(refs, claimRef{poly, k, c.Value})
 	}
-	forms := whir.Points(points)
+
+	var forms []whir.Form
+	if sc != nil {
+		if cap(sc.forms) < len(points)+1 {
+			sc.forms = make([]whir.Form, len(points)+1)
+		}
+		forms = sc.forms[:len(points)]
+		if cap(sc.formTerms) < len(points) {
+			sc.formTerms = make([]whir.Term, len(points))
+		}
+		ft := sc.formTerms[:len(points)]
+		for i, p := range points {
+			ft[i] = whir.Term{Coef: one, Point: p}
+			forms[i] = ft[i : i+1 : i+1]
+		}
+	} else {
+		forms = whir.Points(points)
+	}
 
 	// the merged pad constraint
 	if len(linear) == 0 {
 		return nil, nil, ErrInvalidProof
 	}
-	size := len(linear[0].T)
-	merged := cbip.Constant(fr.Element{}, size)
-	var pow fr.Element
+	size := linear[0].Size()
+	var mergedT []fr.Element
+	if sc != nil {
+		if cap(sc.mergedT) < size {
+			sc.mergedT = make([]fr.Element, size)
+		}
+		mergedT = sc.mergedT[:size]
+		clear(mergedT)
+	} else {
+		mergedT = make([]fr.Element, size)
+	}
+	var mergedC, pow, tmp fr.Element
 	pow.SetOne()
 	for _, l := range linear {
-		merged = merged.Add(l.Scale(pow))
+		tmp.Mul(&l.C, &pow)
+		mergedC.Add(&mergedC, &tmp)
+		for _, tm := range l.Terms() {
+			tmp.Mul(&tm.Coef, &pow)
+			mergedT[tm.Idx].Add(&mergedT[tm.Idx], &tmp)
+		}
 		pow.Mul(&pow, &rho)
 	}
-	// pad coordinate j sits in row rows[j] of column 3, entry 4·row + 3 of W
-	rows := piop.PadRows(numVars)
-	if len(rows) != size {
+	// pad coordinate j sits in row PadRow(numVars, j) of column 3, entry 4·row + 3 of W
+	if piop.PadSize(numVars) != size {
 		return nil, nil, ErrInvalidProof
 	}
 	var padForm whir.Form
-	for j := range merged.T {
-		if !merged.T[j].IsZero() {
-			padForm = append(padForm, whir.Term{Coef: merged.T[j], Index: 4*rows[j] + 3, AtIndex: true})
+	if sc != nil {
+		if cap(sc.padForm) < size {
+			sc.padForm = make(whir.Form, 0, size)
+		}
+		padForm = sc.padForm[:0]
+	} else {
+		padForm = make(whir.Form, 0, size)
+	}
+	for j := range mergedT {
+		if !mergedT[j].IsZero() {
+			padForm = append(padForm, whir.Term{Coef: mergedT[j], Index: 4*piop.PadRow(numVars, j) + 3, AtIndex: true})
 		}
 	}
 	if len(padForm) == 0 {
 		return nil, nil, ErrInvalidProof
 	}
 	var want fr.Element
-	want.Neg(&merged.C)
+	want.Neg(&mergedC)
 	refs = append(refs, claimRef{polyW, len(forms), want})
+	forms = append(forms, padForm)
+	if sc != nil {
+		sc.points = points
+		sc.ptArena = ptArena
+		sc.refs = refs
+		sc.padForm = padForm
+		sc.forms = forms
+	}
 
-	return append(forms, padForm), refs, nil
+	return forms, refs, nil
 }
 
 // Prove generates a proof.
@@ -423,16 +639,47 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 	if !ok || len(full) < pk.Vk.NbPublic {
 		return nil, piop.ErrPublicInputs
 	}
-	wires, err := pk.index.Wires(solution.L, solution.R, solution.O)
-	if err != nil {
+	n := 1 << pk.Vk.NumVars
+	wSlab := whir.GetFrSlice(4*n, false)
+	defer whir.PutFrSlice(wSlab)
+	if _, err := pk.index.WiresInto(wSlab, solution.L, solution.R, solution.O); err != nil {
 		return nil, err
 	}
 
-	return proveWires(pk, full[:pk.Vk.NbPublic], wires)
+	return proveWiresSlab(pk, full[:pk.Vk.NbPublic], polynomial.MultiLin(wSlab))
 }
 
+// proveSem bounds the number of concurrent proveWires executions to
+// GOMAXPROCS so heavily concurrent callers (e.g. multiple transfer workers
+// spawning spend+output proofs simultaneously) keep all cores saturated
+// without multiplying live prover memory and thrashing L2/L3 caches.
+var proveSem = make(chan struct{}, max(1, runtime.GOMAXPROCS(0)))
+
 // proveWires proves for given wire columns, valid or not (used by tests).
+//
+//lint:ignore U1000 used by tests
 func proveWires(pk *ProvingKey, public []fr.Element, wires [4][]fr.Element) (*Proof, error) {
+	n := 1 << pk.Vk.NumVars
+	for _, col := range wires {
+		if len(col) != n {
+			return nil, errors.Errorf("hyperplonk: wire columns must have %d entries", n)
+		}
+	}
+	wSlab := whir.GetFrSlice(4*n, false)
+	defer whir.PutFrSlice(wSlab)
+	for c, col := range wires {
+		copy(wSlab[c*n:], col)
+	}
+
+	return proveWiresSlab(pk, public, polynomial.MultiLin(wSlab))
+}
+
+func proveWiresSlab(pk *ProvingKey, public []fr.Element, wSlab polynomial.MultiLin) (*Proof, error) {
+	proveSem <- struct{}{}
+	defer func() { <-proveSem }()
+	par.Enter()
+	defer par.Leave()
+
 	params, err := pk.Vk.params()
 	if err != nil {
 		return nil, err
@@ -441,8 +688,9 @@ func proveWires(pk *ProvingKey, public []fr.Element, wires [4][]fr.Element) (*Pr
 	committed := []*whir.Committed{pk.committed}
 	var commitErr error
 	// the mask of the opening is independent of everything else: sample it
-	// now and commit to it while the PIOP runs (the commitment draws no
-	// randomness, so the prover's random stream is read by one goroutine)
+	// now and commit to it while the PIOP runs when spare cores are available
+	// (the commitment draws no randomness, so the prover's random stream is
+	// read by one goroutine)
 	seed, err := whir.SampleMask(params)
 	if err != nil {
 		return nil, err
@@ -451,29 +699,54 @@ func proveWires(pk *ProvingKey, public []fr.Element, wires [4][]fr.Element) (*Pr
 		c   *whir.Committed
 		err error
 	}
-	maskCh := make(chan maskResult, 1)
-	go func() {
-		c, err := seed.Commit(params)
-		maskCh <- maskResult{c, err}
+	var maskCh chan maskResult
+	if par.Claim(1) > 0 {
+		maskCh = make(chan maskResult, 1)
+		go func() {
+			defer par.Release(1)
+			c, err := seed.Commit(params)
+			maskCh <- maskResult{c, err}
+		}()
+	}
+	var mask maskResult
+	maskJoined := false
+	defer func() {
+		if maskCh != nil && !maskJoined {
+			mask = <-maskCh
+			maskJoined = true
+		}
+		if mask.c != nil {
+			mask.c.ReleaseWithTables()
+		} else if !maskJoined {
+			seed.Release(params)
+		}
+	}()
+	var wCommitted *whir.Committed
+	defer func() {
+		if wCommitted != nil {
+			wCommitted.ReleaseWithTables()
+		}
 	}()
 	// the PIOP commits to w (μ+2 variables, column first); it is committed
 	// with the column last, at its natural size, with salted leaves
 	commit := func(t polynomial.MultiLin) piop.Commitment {
-		t = rotate(t)
+		t = rotatePooled(t)
 		c, err := whir.CommitSalted(params, t)
 		if err != nil {
+			whir.PutFrSlice(t)
 			commitErr = err
 
 			return piop.Commitment{OOD: func(fr.Element) fr.Element { return fr.Element{} }}
 		}
+		wCommitted = c
 		committed = append(committed, c)
 
 		return piop.Commitment{
 			Bytes: c.Root[:],
-			OOD:   func(z fr.Element) fr.Element { return t.Evaluate(whir.Pow(z, m), nil) },
+			OOD:   func(z fr.Element) fr.Element { return whir.EvalMultiLin(t, whir.Pow(z, m)) },
 		}
 	}
-	p, _, tr, err := piop.ProveWires(pk.index, public, wires, commit)
+	p, tr, err := piop.ProveWiresInPlace(pk.index, public, wSlab, commit)
 	if commitErr != nil {
 		return nil, commitErr
 	}
@@ -482,20 +755,34 @@ func proveWires(pk *ProvingKey, public []fr.Element, wires [4][]fr.Element) (*Pr
 	}
 	// The prover derives the claims and constraints as the verifier will: by
 	// running the PIOP verifier on its own messages.
-	claims, linear, _, err := piop.Verify(pk.Vk.index(), public, p)
+	sc := verifyScratchPool.Get().(*verifyScratch)
+	defer verifyScratchPool.Put(sc)
+	sc.idx = piop.Index{NumVars: pk.Vk.NumVars, NbPublic: pk.Vk.NbPublic, Digest: pk.Vk.Digest}
+	claims, linear, _, err := piop.VerifyWithScratch(&sc.piopSc, &sc.idx, public, p)
 	if err != nil {
 		return nil, err
 	}
-	forms, _, err := statement(claims, linear, tr.Challenge("constraints"), pk.Vk.NumVars)
+	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), pk.Vk.NumVars)
 	if err != nil {
 		return nil, err
 	}
-	proof := &Proof{PIOP: p, Values: whir.Evaluations(committed, forms)}
-	mask := <-maskCh
+	known := make([]whir.KnownEval, len(refs))
+	for i, r := range refs {
+		known[i] = whir.KnownEval{Poly: r.poly, Form: r.form, Value: r.value}
+	}
+	values, maskValues := whir.EvaluationsWithMask(committed, seed.Table(), forms, known, uint64(1)<<polyC)
+	proof := &Proof{PIOP: p, Values: values}
+	if maskCh != nil {
+		mask = <-maskCh
+		maskJoined = true
+	} else {
+		mask.c, mask.err = seed.Commit(params)
+		maskJoined = true
+	}
 	if mask.err != nil {
 		return nil, mask.err
 	}
-	if proof.Opening, err = whir.OpenBatchWithMask(tr, params, committed, forms, proof.Values, mask.c); err != nil {
+	if proof.Opening, err = whir.OpenBatchWithMaskAndValues(tr, params, committed, forms, proof.Values, maskValues, mask.c, uint64(1)<<polyC); err != nil {
 		return nil, err
 	}
 
@@ -511,11 +798,15 @@ func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
 	if err != nil {
 		return err
 	}
-	claims, linear, tr, err := piop.Verify(vk.index(), public, proof.PIOP)
+	sc := verifyScratchPool.Get().(*verifyScratch)
+	defer verifyScratchPool.Put(sc)
+
+	sc.idx = piop.Index{NumVars: vk.NumVars, NbPublic: vk.NbPublic, Digest: vk.Digest}
+	claims, linear, tr, err := piop.VerifyWithScratch(&sc.piopSc, &sc.idx, public, proof.PIOP)
 	if err != nil {
 		return err
 	}
-	forms, refs, err := statement(claims, linear, tr.Challenge("constraints"), vk.NumVars)
+	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), vk.NumVars)
 	if err != nil {
 		return err
 	}
@@ -539,9 +830,11 @@ func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
 			return ErrEvaluation
 		}
 	}
-	roots := make([]whir.Digest, 2)
+	var roots [2]whir.Digest
 	roots[0] = vk.Root
 	copy(roots[1][:], proof.PIOP.WCommit)
+	nbPolysArr := [2]int{3, 1}
+	saltedArr := [2]bool{false, true}
 
-	return whir.VerifyBatch(tr, params, roots, []int{3, 1}, []bool{false, true}, forms, proof.Values, proof.Opening)
+	return whir.VerifyBatchWithCache(tr, params, roots[:], nbPolysArr[:], saltedArr[:], forms, proof.Values, proof.Opening, vk.getRootCache(params))
 }

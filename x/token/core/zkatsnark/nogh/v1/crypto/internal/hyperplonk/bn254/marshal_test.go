@@ -1,6 +1,7 @@
-// Copyright 2020-2026 Consensys Software Inc.
-// SPDX-License-Identifier: Apache-2.0
-// Licensed under the Apache License, Version 2.0. See the LICENSE file for details.
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
 
 package hyperplonk
 
@@ -63,6 +64,47 @@ func TestProofRoundTrip(t *testing.T) {
 	n, err = got.ReadFrom(bytes.NewReader(append(append([]byte(nil), enc...), 1, 2, 3)))
 	if err != nil || n != int64(len(enc)) {
 		t.Fatalf("with trailing bytes: n=%d err=%v", n, err)
+	}
+}
+
+func TestDecodeForVerifyAndRootCache(t *testing.T) {
+	f, _, enc := sampleProof(t)
+	var dec ProofDecoder
+
+	// First verify warms vk.rootCache; second hits it.
+	for i := range 2 {
+		p, n, err := dec.DecodeForVerify(enc)
+		if err != nil || n != int64(len(enc)) {
+			t.Fatalf("iter %d DecodeForVerify: n=%d len=%d err=%v", i, n, len(enc), err)
+		}
+		if err := Verify(p, f.vk, f.public); err != nil {
+			t.Fatalf("iter %d Verify: %v", i, err)
+		}
+	}
+
+	// Tampering with a Tree 0 sibling digest must still be rejected on a warm RootCache.
+	p, _, err := dec.DecodeForVerify(enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Opening.Rounds[0].Queries[0].Paths[0][0][0] ^= 0xff
+	if err := Verify(p, f.vk, f.public); err == nil {
+		t.Fatal("tampered Merkle sibling was accepted on warm RootCache")
+	}
+
+	// Non-canonical scalar bytes (>= modulus) must be rejected by setBytesCanonicalStd.
+	var modBytes [fr.Bytes]byte
+	binary.BigEndian.PutUint64(modBytes[0:8], frMod3)
+	binary.BigEndian.PutUint64(modBytes[8:16], frMod2)
+	binary.BigEndian.PutUint64(modBytes[16:24], frMod1)
+	binary.BigEndian.PutUint64(modBytes[24:32], frMod0)
+	var elem fr.Element
+	if setBytesCanonicalStd(&elem, modBytes[:]) {
+		t.Fatal("modulus itself must be rejected as non-canonical")
+	}
+	modBytes[31]--
+	if !setBytesCanonicalStd(&elem, modBytes[:]) {
+		t.Fatal("modulus-1 must be accepted as canonical")
 	}
 }
 
@@ -238,7 +280,7 @@ func FuzzProofReadFrom(f *testing.F) {
 	genuine := buf.Bytes()
 	f.Add(genuine)
 	f.Add(genuine[:len(genuine)/2])
-	f.Add([]byte("ghpP\x01"))
+	f.Add([]byte("ghpP\x05"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var p Proof
 		if _, err := p.ReadFrom(bytes.NewReader(data)); err != nil {
@@ -253,6 +295,44 @@ func FuzzProofReadFrom(f *testing.F) {
 				t.Fatal("a proof other than the genuine one was accepted")
 			}
 		}
+	})
+}
+
+// FuzzProofDecoderNoPanic fuzzes ReadFromBytes, ProofDecoder.Decode, and
+// ProofDecoder.DecodeForVerify (including arena reuse across calls) against
+// untrusted byte slices.
+func FuzzProofDecoderNoPanic(f *testing.F) {
+	rnd.Reader = &stream{}
+	fx := newFixture(f, UniqueDecoding)
+	proof, err := proveWires(fx.pk, fx.public, fx.w)
+	if err != nil {
+		f.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := proof.WriteTo(&buf); err != nil {
+		f.Fatal(err)
+	}
+	genuine := buf.Bytes()
+
+	f.Add(genuine)
+	f.Add([]byte{})
+	f.Add(genuine[:len(genuine)/2])
+	f.Add([]byte("ghpP\x05"))
+	f.Add([]byte("ghpP\x05\xff\xff\xff\xff"))
+
+	var dec ProofDecoder
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var p Proof
+		if _, err := p.ReadFromBytes(data); err == nil {
+			_ = Verify(&p, fx.vk, fx.public)
+		}
+		if dp, _, err := dec.Decode(data); err == nil {
+			_ = Verify(dp, fx.vk, fx.public)
+		}
+		if vp, _, err := dec.DecodeForVerify(data); err == nil {
+			_ = Verify(vp, fx.vk, fx.public)
+		}
+		dec.Reset()
 	})
 }
 

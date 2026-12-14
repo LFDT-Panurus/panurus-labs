@@ -54,10 +54,10 @@ func checkSupportedCurve(curve ecc.ID) error {
 }
 
 // csBuilder returns the appropriate constraint system builder for the
-// given proof system: scs.NewBuilder for plonk, plonkfri and hyperplonk.
+// given proof system: scs.NewBuilder for plonk, plonkfri, hyperplonk and hyperplonk-johnson.
 func csBuilder(proofSystem string) (frontend.NewBuilder, error) {
 	switch proofSystem {
-	case ProofSystemPlonk, ProofSystemPlonkFRI, ProofSystemHyperPlonk:
+	case ProofSystemPlonk, ProofSystemPlonkFRI, ProofSystemHyperPlonk, ProofSystemHyperPlonkJohnson:
 		return scs.NewBuilder, nil
 	default:
 		return nil, errors.Errorf("setup: unsupported proof system %q", proofSystem)
@@ -309,7 +309,7 @@ func SetupAll(p *pp.PublicParams) (*pp.PublicParams, error) {
 			return nil, errors.Wrapf(err, "setup: universal PLONK SRS load failed")
 		}
 
-	case ProofSystemPlonkFRI, ProofSystemHyperPlonk:
+	case ProofSystemPlonkFRI, ProofSystemHyperPlonk, ProofSystemHyperPlonkJohnson:
 		// Transparent setup: nothing to generate.
 
 	default:

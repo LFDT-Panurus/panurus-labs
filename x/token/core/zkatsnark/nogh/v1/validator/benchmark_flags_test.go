@@ -7,7 +7,6 @@ package validator_test
 
 import (
 	"flag"
-	"strings"
 
 	mathlib "github.com/IBM/mathlib"
 	"github.com/consensys/gnark-crypto/ecc"
@@ -17,13 +16,13 @@ import (
 )
 
 // defaultBenchmarkProofSystem is used when -proof_system is not set.
-const defaultBenchmarkProofSystem = "plonk"
+const defaultBenchmarkProofSystem = setup.ProofSystemPlonk
 
 // defaultBenchmarkCommitmentScheme is used when -commitment_scheme is not set.
 const defaultBenchmarkCommitmentScheme = setup.CommitmentPoseidon2
 
 var (
-	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk, plonkfri or hyperplonk (default plonk)")
+	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk, plonkfri, hyperplonk or hyperplonk-johnson (default plonk)")
 	benchCommitmentScheme = flag.String("commitment_scheme", "", "commitment scheme to benchmark: poseidon2, mimc, sha256, sha3, keccak256 or pedersen (default poseidon2)")
 )
 
@@ -36,12 +35,7 @@ func benchmarkProofSystem() (string, error) {
 		return defaultBenchmarkProofSystem, nil
 	}
 
-	switch strings.ToLower(str) {
-	case "plonk", "plonkfri", "hyperplonk":
-		return strings.ToLower(str), nil
-	default:
-		return "", errors.Errorf("invalid proof_system [%s]: want plonk, plonkfri or hyperplonk", str)
-	}
+	return setup.ParseProofSystem(str)
 }
 
 // benchmarkCommitmentScheme returns the in-circuit hash function selected via the

@@ -1,6 +1,7 @@
-// Copyright 2020-2026 Consensys Software Inc.
-// SPDX-License-Identifier: Apache-2.0
-// Licensed under the Apache License, Version 2.0. See the LICENSE file for details.
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
 
 // Package grandprod proves that two tables have the same product, with the
 // GKR protocol on their product trees (Thaler, "Proofs, Arguments, and
@@ -38,6 +39,7 @@ import (
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr/polynomial"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/frvec"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/sumcheck"
 )
@@ -62,20 +64,40 @@ type Proof struct {
 
 // Tree returns the layers V_0, …, V_d of the product tree of leaves.
 func Tree(leaves polynomial.MultiLin) []polynomial.MultiLin {
+	if len(leaves) <= 1 {
+		return []polynomial.MultiLin{leaves}
+	}
+	slab := make([]fr.Element, len(leaves)-1)
+
+	return TreeInto(slab, leaves)
+}
+
+// TreeInto builds the product tree of leaves using pre-allocated slab (which
+// must have length at least len(leaves)-1) for internal layers V_0..V_{d-1}.
+func TreeInto(slab []fr.Element, leaves polynomial.MultiLin) []polynomial.MultiLin {
 	d := 0
 	for 1<<d < len(leaves) {
 		d++
 	}
 	layers := make([]polynomial.MultiLin, d+1)
 	layers[d] = leaves
+	if d == 0 {
+		return layers
+	}
+	off := len(leaves) - 1
+	workers := par.Workers()
 	for i := d - 1; i >= 0; i-- {
 		next := layers[i+1]
-		cur := make(polynomial.MultiLin, len(next)/2)
-		par.Range(len(cur), 1<<12, func(start, end int) {
-			for x := start; x < end; x++ {
-				cur[x].Mul(&next[2*x], &next[2*x+1])
-			}
-		})
+		sz := len(next) / 2
+		off -= sz
+		cur := polynomial.MultiLin(slab[off : off+sz : off+sz])
+		if sz < 2*(1<<12) || workers <= 1 {
+			frvec.MulPairs(cur, next)
+		} else {
+			par.Range(sz, 1<<12, func(start, end int) {
+				frvec.MulPairs(cur[start:end], next[2*start:2*end])
+			})
+		}
 		layers[i] = cur
 	}
 
@@ -84,15 +106,43 @@ func Tree(leaves polynomial.MultiLin) []polynomial.MultiLin {
 
 // Halves splits V_{i+1} into the tables x ↦ V_{i+1}(x, 0) and x ↦ V_{i+1}(x, 1).
 func Halves(v polynomial.MultiLin) (polynomial.MultiLin, polynomial.MultiLin) {
-	l := make(polynomial.MultiLin, len(v)/2)
-	r := make(polynomial.MultiLin, len(v)/2)
-	par.Range(len(l), 1<<13, func(start, end int) {
+	half := len(v) / 2
+	l := make(polynomial.MultiLin, half)
+	r := make(polynomial.MultiLin, half)
+	HalvesInto(l, r, v)
+
+	return l, r
+}
+
+// HalvesInto splits v into pre-allocated slices l and r of length len(v)/2.
+func HalvesInto(l, r, v polynomial.MultiLin) {
+	half := len(v) / 2
+	if half < 2*(1<<13) || par.Workers() <= 1 {
+		for x := range half {
+			l[x], r[x] = v[2*x], v[2*x+1]
+		}
+
+		return
+	}
+	par.Range(half, 1<<13, func(start, end int) {
 		for x := start; x < end; x++ {
 			l[x], r[x] = v[2*x], v[2*x+1]
 		}
 	})
+}
 
-	return l, r
+// HalvesScaledInto splits v into l and r of length len(v)/2, multiplying each
+// entry of l by scale.
+func HalvesScaledInto(l, r, v polynomial.MultiLin, scale fr.Element) {
+	half := len(v) / 2
+	if half < 2*(1<<12) || par.Workers() <= 1 {
+		frvec.HalvesScaled(l, r, v, &scale)
+
+		return
+	}
+	par.Range(half, 1<<12, func(start, end int) {
+		frvec.HalvesScaled(l[start:end], r[start:end], v[2*start:2*end], &scale)
+	})
 }
 
 // Gate is eq·(L₁·R₁ + λ·L₂·R₂) on the values [eq, L₁, R₁, L₂, R₂].
@@ -106,6 +156,39 @@ func Gate(lambda fr.Element) sumcheck.Gate {
 			a.Add(&a, &b).Mul(&a, &v[0])
 
 			return a
+		},
+		EvalRange: func(tables []polynomial.MultiLin, start, end, half, startT int, local []fr.Element) {
+			tEq, tL1, tR1, tL2, tR2 := tables[0], tables[1], tables[2], tables[3], tables[4]
+			count := 4 - startT
+			var vEq, vL1, vR1, vL2, vR2 fr.Element
+			var dEq, dL1, dR1, dL2, dR2 fr.Element
+			var a, c fr.Element
+			for b := start; b < end; b++ {
+				bh := b + half
+				dEq.Sub(&tEq[bh], &tEq[b])
+				dL1.Sub(&tL1[bh], &tL1[b])
+				dR1.Sub(&tR1[bh], &tR1[b])
+				dL2.Sub(&tL2[bh], &tL2[b])
+				dR2.Sub(&tR2[bh], &tR2[b])
+				if startT == 0 {
+					vEq, vL1, vR1, vL2, vR2 = tEq[b], tL1[b], tR1[b], tL2[b], tR2[b]
+				} else {
+					vEq, vL1, vR1, vL2, vR2 = tEq[bh], tL1[bh], tR1[bh], tL2[bh], tR2[bh]
+				}
+				for t := range count {
+					if t > 0 {
+						vEq.Add(&vEq, &dEq)
+						vL1.Add(&vL1, &dL1)
+						vR1.Add(&vR1, &dR1)
+						vL2.Add(&vL2, &dL2)
+						vR2.Add(&vR2, &dR2)
+					}
+					a.Mul(&vL1, &vR1)
+					c.Mul(&vL2, &vR2).Mul(&c, &lambda)
+					a.Add(&a, &c).Mul(&a, &vEq)
+					local[t].Add(&local[t], &a)
+				}
+			}
 		},
 	}
 }

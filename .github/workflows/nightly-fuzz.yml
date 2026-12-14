@@ -239,6 +239,10 @@ jobs:
             dir: ./x/token/core/zkatsnark
             pkg: ./nogh/v1/crypto/internal/hyperplonk/bn254
             func: FuzzProofReadFrom
+          - name: zkatsnark-hyperplonk-bn254-proof-decoder
+            dir: ./x/token/core/zkatsnark
+            pkg: ./nogh/v1/crypto/internal/hyperplonk/bn254
+            func: FuzzProofDecoderNoPanic
           - name: zkatsnark-backend-hyperplonk-verify
             dir: ./x/token/core/zkatsnark
             pkg: ./nogh/v1/crypto/backend

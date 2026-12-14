@@ -223,3 +223,30 @@ func TestNewTransferEnv(t *testing.T) {
 	assert.Equal(t, 1, auditorSigs)
 	assert.Equal(t, 2, actionSigs)
 }
+
+func TestResourceLimitsFor(t *testing.T) {
+	defaults := putils.DefaultResourceLimits()
+	cases := []struct {
+		proofSystem string
+		raised      bool
+	}{
+		{"", false},
+		{"groth16", false},
+		{"plonk", false},
+		{"plonkfri", true},
+		{"hyperplonk", true},
+		{"hyperplonk-johnson", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.proofSystem, func(t *testing.T) {
+			got := ResourceLimitsFor(tc.proofSystem)
+			if tc.raised {
+				assert.Equal(t, 16<<20, got.MaxRequestBytes)
+				assert.Equal(t, 16<<20, got.MaxActionBytes)
+				assert.Equal(t, 4<<20, got.MaxProofBytes)
+			} else {
+				assert.Equal(t, defaults, got)
+			}
+		})
+	}
+}

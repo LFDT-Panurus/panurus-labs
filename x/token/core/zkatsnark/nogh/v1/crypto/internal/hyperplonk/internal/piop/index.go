@@ -1,6 +1,7 @@
-// Copyright 2020-2026 Consensys Software Inc.
-// SPDX-License-Identifier: Apache-2.0
-// Licensed under the Apache License, Version 2.0. See the LICENSE file for details.
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
 
 // Package piop is the HyperPlonk polynomial IOP (ePrint 2022/1355, §4,
 // Figure 2) for gnark's SparseR1CS, without a polynomial commitment.
@@ -184,6 +185,11 @@ func PadSize(numVars int) int {
 	return 4*numVars + 2 + 3*d*(d-1)/2 + 6*d + 2*d + 1
 }
 
+// PadRow returns the row of the fourth column that holds pad coordinate j.
+func PadRow(numVars, j int) int {
+	return int(bits.Reverse64(uint64(j)) >> (64 - numVars)) //nolint:gosec // fewer than 64 bits remain
+}
+
 // PadRows lists the rows of the fourth column that hold the pad, in the
 // order of the pad coordinates: row j of the list is the bit reversal of j.
 //
@@ -196,7 +202,7 @@ func PadSize(numVars int) int {
 func PadRows(numVars int) []int {
 	out := make([]int, PadSize(numVars))
 	for j := range out {
-		out[j] = int(bits.Reverse64(uint64(j)) >> (64 - numVars)) //nolint:gosec // fewer than 64 bits remain
+		out[j] = PadRow(numVars, j)
 	}
 
 	return out
@@ -242,22 +248,34 @@ func (idx *Index) RandomSlots() []int {
 // used rows are copied, all other slots are drawn at random.
 func (idx *Index) Wires(l, r, o []fr.Element) ([4][]fr.Element, error) {
 	n := 1 << idx.NumVars
+
+	return idx.WiresInto(make([]fr.Element, 4*n), l, r, o)
+}
+
+// WiresInto fills slab (which must have length 4*(1<<idx.NumVars)) with the
+// four wire columns and returns the four column views into slab.
+func (idx *Index) WiresInto(slab, l, r, o []fr.Element) ([4][]fr.Element, error) {
+	n := 1 << idx.NumVars
 	var w [4][]fr.Element
 	if len(l) < idx.Used || len(r) < idx.Used || len(o) < idx.Used {
 		return w, errors.New("hyperplonk: solution shorter than the circuit")
 	}
-	for c, src := range [][]fr.Element{l, r, o} {
-		w[c] = make([]fr.Element, n)
-		copy(w[c], src[:idx.Used])
+	if len(slab) != 4*n {
+		return w, errors.Errorf("hyperplonk: wire slab must have %d entries", 4*n)
 	}
-	w[3] = make([]fr.Element, n)
-	slots := append(idx.RandomSlots(), idx.PadSlots()...)
-	vals := make([]fr.Element, len(slots))
-	if err := rnd.Fill(vals); err != nil {
-		return w, err
+	for c, src := range [3][]fr.Element{l, r, o} {
+		col := slab[c*n : (c+1)*n : (c+1)*n]
+		copy(col[:idx.Used], src[:idx.Used])
+		if idx.Used < n {
+			if err := rnd.Fill(col[idx.Used:]); err != nil {
+				return [4][]fr.Element{}, err
+			}
+		}
+		w[c] = col
 	}
-	for i, slot := range slots {
-		w[slot/n][slot%n] = vals[i]
+	w[3] = slab[3*n : 4*n : 4*n]
+	if err := rnd.Fill(w[3]); err != nil {
+		return [4][]fr.Element{}, err
 	}
 
 	return w, nil

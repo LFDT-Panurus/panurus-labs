@@ -6,6 +6,9 @@ SPDX-License-Identifier: Apache-2.0
 package backend
 
 import (
+	"bytes"
+	"sync"
+
 	"github.com/consensys/gnark-crypto/ecc"
 	fr_bn254 "github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark/backend/witness"
@@ -16,7 +19,10 @@ import (
 	hyperplonk "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/bn254"
 )
 
-const systemHyperPlonk = "hyperplonk"
+const (
+	systemHyperPlonk        = "hyperplonk"
+	systemHyperPlonkJohnson = "hyperplonk-johnson"
+)
 
 // hyperPlonkBackend implements ProofSystemBackend for HyperPlonk (ePrint
 // 2022/1355) with WHIR (ePrint 2024/1586) as the commitment to every
@@ -24,18 +30,37 @@ const systemHyperPlonk = "hyperplonk"
 // transparent and deterministic, and proofs are honest-verifier
 // zero-knowledge. Only bn254 is supported by the vendored implementation
 // (package crypto/internal/hyperplonk/bn254), and the constraint system must
-// be a SparseR1CS (scs builder). WHIR runs in the unique-decoding regime, the
-// one its paper proves sound.
+// be a SparseR1CS (scs builder). "hyperplonk" runs WHIR in the unique-decoding
+// regime (proven sound in the WHIR paper); "hyperplonk-johnson" selects the
+// Johnson regime for smaller proofs.
 type hyperPlonkBackend struct {
-	curve ecc.ID
+	system   string
+	regime   hyperplonk.Regime
+	curve    ecc.ID
+	decoders sync.Pool
 }
 
 func newHyperPlonkBackend(curve ecc.ID) (*hyperPlonkBackend, error) {
+	return newHyperPlonkBackendWithRegime(systemHyperPlonk, hyperplonk.UniqueDecoding, curve)
+}
+
+func newHyperPlonkJohnsonBackend(curve ecc.ID) (*hyperPlonkBackend, error) {
+	return newHyperPlonkBackendWithRegime(systemHyperPlonkJohnson, hyperplonk.Johnson, curve)
+}
+
+func newHyperPlonkBackendWithRegime(system string, regime hyperplonk.Regime, curve ecc.ID) (*hyperPlonkBackend, error) {
 	if curve != ecc.BN254 {
-		return nil, errors.Errorf("backend: proof system %q supports only curve %s, got %s", systemHyperPlonk, ecc.BN254, curve)
+		return nil, errors.Errorf("backend: proof system %q supports only curve %s, got %s", system, ecc.BN254, curve)
 	}
 
-	return &hyperPlonkBackend{curve: curve}, nil
+	return &hyperPlonkBackend{
+		system: system,
+		regime: regime,
+		curve:  curve,
+		decoders: sync.Pool{
+			New: func() any { return &hyperplonk.ProofDecoder{} },
+		},
+	}, nil
 }
 
 // sparseR1CS returns cs as the bn254 SparseR1CS hyperplonk requires.
@@ -59,7 +84,7 @@ func (b *hyperPlonkBackend) Setup(cs constraint.ConstraintSystem) ([]byte, []byt
 		return nil, nil, err
 	}
 
-	pk, vk, err := hyperplonk.Setup(spr, hyperplonk.UniqueDecoding)
+	pk, vk, err := hyperplonk.Setup(spr, b.regime)
 	if err != nil {
 		return nil, nil, errors.Wrapf(err, "hyperplonk backend: setup failed")
 	}
@@ -86,8 +111,15 @@ func (b *hyperPlonkBackend) NewProvingKey(raw []byte) (*ProvingKey, error) {
 	if err := readFromExact(pk, raw); err != nil {
 		return nil, errors.Wrapf(err, "hyperplonk backend: proving key deserialization")
 	}
+	if pk.Vk == nil || pk.Vk.Regime != b.regime {
+		if pk.Vk == nil {
+			return nil, errors.Errorf("hyperplonk backend: proving key missing verifying key for %q", b.system)
+		}
 
-	return &ProvingKey{system: systemHyperPlonk, curve: b.curve, key: pk}, nil
+		return nil, errors.Errorf("hyperplonk backend: proving key regime mismatch for %q (got %d, want %d)", b.system, pk.Vk.Regime, b.regime)
+	}
+
+	return &ProvingKey{system: b.system, curve: b.curve, key: pk}, nil
 }
 
 // NewVerifyingKey implements ProofSystemBackend.NewVerifyingKey for HyperPlonk.
@@ -96,8 +128,11 @@ func (b *hyperPlonkBackend) NewVerifyingKey(raw []byte) (*VerifyingKey, error) {
 	if err := readFromExact(vk, raw); err != nil {
 		return nil, errors.Wrapf(err, "hyperplonk backend: verifying key deserialization")
 	}
+	if vk.Regime != b.regime {
+		return nil, errors.Errorf("hyperplonk backend: verifying key regime mismatch for %q (got %d, want %d)", b.system, vk.Regime, b.regime)
+	}
 
-	return &VerifyingKey{system: systemHyperPlonk, curve: b.curve, key: vk}, nil
+	return &VerifyingKey{system: b.system, curve: b.curve, key: vk}, nil
 }
 
 // Prove implements ProofSystemBackend.Prove for HyperPlonk.
@@ -115,9 +150,27 @@ func (b *hyperPlonkBackend) Prove(cs constraint.ConstraintSystem, pk *ProvingKey
 	if err != nil {
 		return nil, errors.Wrapf(err, "hyperplonk backend: prove failed")
 	}
+	defer proof.Release()
 
-	return serializeWriterTo(proof)
+	var buf bytes.Buffer
+	buf.Grow(512 * 1024)
+	if _, err := proof.WriteTo(&buf); err != nil {
+		return nil, errors.Wrapf(err, "hyperplonk backend: proof serialization")
+	}
+	raw := buf.Bytes()
+	if cap(raw) > len(raw)+len(raw)/2 {
+		out := make([]byte, len(raw))
+		copy(out, raw)
+
+		return out, nil
+	}
+
+	return raw, nil
 }
+
+// maxPooledDecoderBytes caps the retained arena capacity of a ProofDecoder
+// returned to b.decoders so a single oversized proof does not bloat the pool.
+const maxPooledDecoderBytes = 4 << 20
 
 // Verify implements ProofSystemBackend.Verify for HyperPlonk.
 func (b *hyperPlonkBackend) Verify(vk *VerifyingKey, proofBytes []byte, publicWitness witness.Witness) error {
@@ -134,9 +187,23 @@ func (b *hyperPlonkBackend) Verify(vk *VerifyingKey, proofBytes []byte, publicWi
 		return errors.Wrapf(witness.ErrInvalidWitness, "hyperplonk backend: public witness is not a bn254 vector, got %T", publicWitness.Vector())
 	}
 
-	proof := &hyperplonk.Proof{}
-	if err := readFromExact(proof, proofBytes); err != nil {
+	dec, _ := b.decoders.Get().(*hyperplonk.ProofDecoder)
+	if dec == nil {
+		dec = &hyperplonk.ProofDecoder{}
+	}
+	defer func() {
+		dec.Reset()
+		if dec.ApproxCapBytes() <= maxPooledDecoderBytes {
+			b.decoders.Put(dec)
+		}
+	}()
+
+	proof, n, err := dec.DecodeForVerify(proofBytes)
+	if err != nil {
 		return errors.Wrapf(err, "hyperplonk backend: proof deserialization")
+	}
+	if n != int64(len(proofBytes)) {
+		return errors.Wrapf(ErrTrailingBytes, "hyperplonk backend: proof deserialization: %d unread bytes", int64(len(proofBytes))-n)
 	}
 
 	return hyperplonk.Verify(proof, key, public)
@@ -148,8 +215,8 @@ func (b *hyperPlonkBackend) provingKey(pk *ProvingKey) (*hyperplonk.ProvingKey, 
 	if pk == nil {
 		return nil, errors.New("hyperplonk backend: proving key is nil")
 	}
-	if pk.system != systemHyperPlonk {
-		return nil, errors.Errorf("hyperplonk backend: proving key is for proof system %q, not %q", pk.system, systemHyperPlonk)
+	if pk.system != b.system {
+		return nil, errors.Errorf("hyperplonk backend: proving key is for proof system %q, not %q", pk.system, b.system)
 	}
 	if pk.curve != b.curve {
 		return nil, errors.Errorf("hyperplonk backend: proving key is for curve %s, backend is for curve %s", pk.curve, b.curve)
@@ -167,8 +234,8 @@ func (b *hyperPlonkBackend) verifyingKey(vk *VerifyingKey) (*hyperplonk.Verifyin
 	if vk == nil {
 		return nil, errors.New("hyperplonk backend: verifying key is nil")
 	}
-	if vk.system != systemHyperPlonk {
-		return nil, errors.Errorf("hyperplonk backend: verifying key is for proof system %q, not %q", vk.system, systemHyperPlonk)
+	if vk.system != b.system {
+		return nil, errors.Errorf("hyperplonk backend: verifying key is for proof system %q, not %q", vk.system, b.system)
 	}
 	if vk.curve != b.curve {
 		return nil, errors.Errorf("hyperplonk backend: verifying key is for curve %s, backend is for curve %s", vk.curve, b.curve)
