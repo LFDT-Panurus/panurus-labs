@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package backend_test
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc"
@@ -231,6 +232,70 @@ func TestHyperPlonk_RejectsForeignKeysAndConstraintSystems(t *testing.T) {
 	_, err = f.b.Prove(r1csCS, f.pk, w)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "SparseR1CS")
+}
+
+func TestHyperPlonkJohnson_SetupProveVerifyAndCrossRegimeRejected(t *testing.T) {
+	jb, err := backend.NewProofSystemBackend("hyperplonk-johnson", ecc.BN254)
+	require.NoError(t, err)
+	_, err = backend.NewProofSystemBackend("hyperplonk-johnson", ecc.BLS12_381)
+	require.Error(t, err)
+
+	cs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &trivialCircuit{})
+	require.NoError(t, err)
+	pkBytes, vkBytes, err := jb.Setup(cs)
+	require.NoError(t, err)
+	pk, err := jb.NewProvingKey(pkBytes)
+	require.NoError(t, err)
+	vk, err := jb.NewVerifyingKey(vkBytes)
+	require.NoError(t, err)
+
+	w, err := frontend.NewWitness(&trivialCircuit{X: 42, Y: 42}, ecc.BN254.ScalarField())
+	require.NoError(t, err)
+	proof, err := jb.Prove(cs, pk, w)
+	require.NoError(t, err)
+	pubW, err := w.Public()
+	require.NoError(t, err)
+	require.NoError(t, jb.Verify(vk, proof, pubW))
+
+	// Cross-regime rejection: unique-decoding backend must reject Johnson keys
+	// both at deserialization and when passed pre-decoded.
+	ud := newHyperPlonkFixture(t)
+	_, err = ud.b.NewProvingKey(pkBytes)
+	require.Error(t, err)
+	_, err = ud.b.NewVerifyingKey(vkBytes)
+	require.Error(t, err)
+	_, err = jb.NewProvingKey(ud.pkBytes)
+	require.Error(t, err)
+	_, err = jb.NewVerifyingKey(ud.vkBytes)
+	require.Error(t, err)
+	_, err = ud.b.Prove(cs, pk, w)
+	require.Error(t, err)
+	require.Error(t, ud.b.Verify(vk, proof, pubW))
+
+	// Trailing bytes must be rejected with ErrTrailingBytes.
+	withTrailing := append(append([]byte(nil), proof...), 0x00)
+	err = jb.Verify(vk, withTrailing, pubW)
+	require.ErrorIs(t, err, backend.ErrTrailingBytes)
+
+	// Concurrent Verify exercises the pooled ProofDecoder under -race.
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Go(func() {
+			for range 4 {
+				if err := jb.Verify(vk, proof, pubW); err != nil {
+					errs <- err
+
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
 }
 
 // FuzzHyperPlonkVerifyNoPanic fuzzes the hyperplonk key and proof decoders, which

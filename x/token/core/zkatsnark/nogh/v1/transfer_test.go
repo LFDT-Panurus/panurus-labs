@@ -42,16 +42,14 @@ func (m *MockTokenLoader) LoadTokens(ctx context.Context, ids []*token.ID) ([]co
 }
 
 var (
-	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk or plonkfri (default plonk)")
+	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk, plonkfri, hyperplonk or hyperplonk-johnson (default plonk)")
 	benchCommitmentScheme = flag.String("commitment_scheme", "", "commitment scheme to benchmark: poseidon2, mimc, sha256, sha3, keccak256 or pedersen (default poseidon2)")
 )
-
 func benchmarkProofSystem() (string, error) {
 	str := *benchProofSystem
 	if len(str) == 0 {
 		return setup.ProofSystemPlonk, nil
 	}
-
 	return setup.ParseProofSystem(str)
 }
 

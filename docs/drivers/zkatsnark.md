@@ -26,6 +26,7 @@ a single abstraction, `crypto/backend.ProofSystemBackend`
 | `plonk`       | BLS12-381, BN254 | SparseR1CS | universal KZG SRS | ~520 B (1 proof/action) |
 | `plonkfri`    | BN254 only       | SparseR1CS | none (transparent) | ~790 KiB (1 proof/action) |
 | `hyperplonk`  | BN254 only       | SparseR1CS | none (transparent) | ~1001 KiB (1 proof/action) |
+| `hyperplonk-johnson` | BN254 only | SparseR1CS | none (transparent) | smaller (Johnson regime) |
 
 ### `plonkfri`
 
@@ -113,14 +114,18 @@ p.Curve = ecc.BN254
 p, err := setup.SetupAll(p)
 ```
 
-### `hyperplonk`
+### `hyperplonk` and `hyperplonk-johnson`
 
 HyperPlonk ([ePrint 2022/1355](https://eprint.iacr.org/2022/1355)) with WHIR
 ([ePrint 2024/1586](https://eprint.iacr.org/2024/1586)) as the commitment to every multilinear polynomial.
 The circuit is checked on the boolean hypercube with sumcheck instead of a quotient polynomial, so the prover
 needs no FFT over the constraint domain. Like `plonkfri` it needs no structured reference string: `Setup` is
-deterministic. Proofs are honest-verifier zero-knowledge. WHIR runs in the unique-decoding regime, the regime its
-paper proves sound.
+deterministic. Proofs are honest-verifier zero-knowledge.
+
+- `hyperplonk` runs WHIR in the **unique-decoding** regime, the regime proven sound in the WHIR paper.
+- `hyperplonk-johnson` runs WHIR in the **Johnson** proximity regime for smaller proofs and faster verification;
+  it relies in addition on unreviewed preprints (ePrint 2025/2110 and 2025/2051) whose proofs have not been
+  checked by us. Keys are bound to their regime and rejected across backends.
 
 `hyperplonk` is not part of upstream gnark. Its implementation lives in the zkatsnark module, in
 `nogh/v1/crypto/internal/hyperplonk` (`bn254` for the prover and verifier, `internal/*` for WHIR, sumcheck and the
@@ -891,8 +896,8 @@ tokengen gen zkatsnark.v1 \
 | `-i`, `--idemix` | (required) | Idemix MSP directories, one or more; wallets prefer earlier keys |
 | `-s`, `--issuers` | none | Issuer MSP directories (X.509) |
 | `-a`, `--auditors` | none | Auditor MSP directories (X.509) |
-| `-p`, `--proof-system` | `plonk` | `plonk`, `plonkfri` or `hyperplonk` |
-| `-c`, `--curve` | `bls12_381` | `bn254` or `bls12_381` (`plonkfri` and `hyperplonk` need `bn254`) |
+| `-p`, `--proof-system` | `plonk` | `plonk`, `plonkfri`, `hyperplonk` or `hyperplonk-johnson` |
+| `-c`, `--curve` | `bls12_381` | `bn254` or `bls12_381` (`plonkfri`, `hyperplonk` and `hyperplonk-johnson` need `bn254`) |
 | `--commitment-scheme` | `poseidon2` | Commitment scheme: `poseidon2`, `mimc`, `sha256`, `sha3`, `keccak256` or `pedersen` |
 | `-b`, `--bits` | `64` | `MaxBits`, the bit length of a token value (`1..64`); it shapes the circuits |
 | `--precision` | `0` (= `--bits`) | Token quantity precision, at most `--bits` |

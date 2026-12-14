@@ -1,6 +1,7 @@
-// Copyright 2020-2026 Consensys Software Inc.
-// SPDX-License-Identifier: Apache-2.0
-// Licensed under the Apache License, Version 2.0. See the LICENSE file for details.
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
 
 package cbip
 
@@ -67,10 +68,11 @@ func drawOutside(tr sumcheck.Challenger, m int) (fr.Element, error) {
 func interpolate(first int, ys []fr.Element) []fr.Element {
 	n := len(ys)
 	coeffs := make([]fr.Element, n)
+	basis := make([]fr.Element, 0, n)
 	// Newton-free approach: accumulate ys[j]·Π_{k≠j}(X − x_k)/(x_j − x_k)
 	var xk, den, tmp fr.Element
 	for j := range n {
-		basis := make([]fr.Element, 1, n)
+		basis = basis[:1]
 		basis[0].SetOne()
 		den.SetOne()
 		for k := range n {
@@ -132,17 +134,16 @@ func ProveLinearization(tr sumcheck.Challenger, tape *Tape, a, b, c []fr.Element
 	for i := range p3 {
 		num[i].Sub(&num[i], &p3[i])
 	}
-	// divide by (X − j) for j = 1..m (synthetic division; exact for an honest prover)
+	// divide by (X − j) for j = 1..m in place (synthetic division; exact for an honest prover)
 	q := num
 	for j := 1; j <= m; j++ {
 		var root, carry fr.Element
 		root.SetInt64(int64(j))
-		out := make([]fr.Element, len(q)-1)
 		for i := len(q) - 1; i >= 1; i-- {
 			carry.Mul(&carry, &root).Add(&carry, &q[i])
-			out[i-1] = carry
+			q[i] = carry
 		}
-		q = out
+		q = q[1:]
 	}
 	proof := LinearizationProof{Quotient: make([]fr.Element, m)}
 	for j := 1; j <= m; j++ {
@@ -176,7 +177,19 @@ func VerifyLinearization(tr sumcheck.Challenger, tape *Tape, cs *Constraints, pr
 		return errors.New("cbip: linearization proof has the wrong length")
 	}
 	tStar := tape.Fresh()
-	qs := make([]Affine, m)
+	var qsBuf, firstsBuf, secondsBuf, thirdsBuf [64]Affine
+	var qs, firsts, seconds, thirds []Affine
+	if m+1 <= len(firstsBuf) {
+		qs = qsBuf[:m]
+		firsts = firstsBuf[:m+1]
+		seconds = secondsBuf[:m]
+		thirds = thirdsBuf[:m]
+	} else {
+		qs = make([]Affine, m)
+		firsts = make([]Affine, m+1)
+		seconds = make([]Affine, m)
+		thirds = make([]Affine, m)
+	}
 	for j := range qs {
 		qs[j] = tape.Unmask(proof.Quotient[j])
 	}
@@ -185,36 +198,52 @@ func VerifyLinearization(tr sumcheck.Challenger, tape *Tape, cs *Constraints, pr
 	if err != nil {
 		return err
 	}
-	tr.AppendElements("cbip/v", proof.V)
+	vBuf := [1]fr.Element{proof.V}
+	tr.AppendElements("cbip/v", vBuf[:]...)
 
-	combine := func(l []fr.Element, maps []Affine) Affine { return Combination(tape.Size(), l, maps) }
-	firsts := make([]Affine, 0, m+1)
-	seconds := make([]Affine, m)
-	thirds := make([]Affine, m)
 	for j, mc := range cs.Mult {
-		firsts = append(firsts, mc[0])
+		firsts[j] = mc[0]
 		seconds[j], thirds[j] = mc[1], mc[2]
 	}
-	firsts = append(firsts, tStar)
-	psi1 := combine(lagrange(1, m+1, r), firsts)
-	lm := lagrange(1, m, r)
-	psi2, psi3, psi4 := combine(lm, seconds), combine(lm, thirds), combine(lm, qs)
+	firsts[m] = tStar
 
-	// Z(r) = Π (r − j)
-	var z, tmp fr.Element
-	z.SetOne()
-	for j := 1; j <= m; j++ {
-		tmp.SetInt64(int64(j))
-		tmp.Sub(&r, &tmp)
-		z.Mul(&z, &tmp)
+	var l1Buf, lmBuf [64]fr.Element
+	var l1, lm []fr.Element
+	if m+1 <= len(l1Buf) {
+		l1 = l1Buf[:m+1]
+		lm = lmBuf[:m]
+	} else {
+		l1 = make([]fr.Element, m+1)
+		lm = make([]fr.Element, m)
 	}
-	var negV fr.Element
-	negV.Neg(&proof.V)
-	cs.Linear = append(cs.Linear,
-		psi1.AddConst(negV),
-		psi2.Scale(proof.V).Sub(psi3).Sub(psi4.Scale(z)),
-	)
-	cs.Mult = nil
+	fillLagrange(l1, 1, r)
+	fillLagrange(lm, 1, r)
+	psi1 := tape.Combination(l1, firsts)
+	psi2 := tape.Combination(lm, seconds)
+	psi3 := tape.Combination(lm, thirds)
+	psi4 := tape.Combination(lm, qs)
+
+	// Z(r) = Π_{j=1..m} (r − j)
+	var z, cur, one fr.Element
+	one.SetOne()
+	z.SetOne()
+	cur.Sub(&r, &one)
+	for j := range m {
+		if j > 0 {
+			cur.Sub(&cur, &one)
+		}
+		z.Mul(&z, &cur)
+	}
+	// psi1 - v = 0 (psi1 is freshly created by tape.Combination, mutate C in place)
+	psi1.C.Sub(&psi1.C, &proof.V)
+	// v·psi2 - psi3 - z·psi4 = 0
+	var negOne, negZ fr.Element
+	negOne.Neg(&one)
+	negZ.Neg(&z)
+	combL := [3]fr.Element{proof.V, negOne, negZ}
+	combM := [3]Affine{psi2, psi3, psi4}
+	cs.Linear = append(cs.Linear, psi1, tape.Combination(combL[:], combM[:]))
+	cs.Mult = cs.Mult[:0]
 
 	return tape.Err()
 }

@@ -429,7 +429,7 @@ func (pp *PublicParams) Validate() error {
 		return errors.Errorf("pp: SchemeVersion must be positive, got %d", pp.SchemeVersion)
 	}
 	switch pp.ProofSystem {
-	case "plonk", "plonkfri", "hyperplonk":
+	case "plonk", "plonkfri", "hyperplonk", "hyperplonk-johnson":
 	default:
 		return errors.Errorf("pp: unsupported ProofSystem %q", pp.ProofSystem)
 	}
@@ -522,8 +522,8 @@ func DefaultPublicParams() *PublicParams {
 }
 
 // bn254Only reports whether the zkatsnark driver supports proofSystem only on
-// BN254: the transparent systems plonkfri and hyperplonk are vendored for
-// that curve only.
+// BN254: the transparent systems plonkfri, hyperplonk and hyperplonk-johnson
+// are vendored for that curve only.
 func bn254Only(proofSystem string) bool {
-	return proofSystem == "plonkfri" || proofSystem == "hyperplonk"
+	return proofSystem == "plonkfri" || proofSystem == "hyperplonk" || proofSystem == "hyperplonk-johnson"
 }

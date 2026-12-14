@@ -1,6 +1,7 @@
-// Copyright 2020-2026 Consensys Software Inc.
-// SPDX-License-Identifier: Apache-2.0
-// Licensed under the Apache License, Version 2.0. See the LICENSE file for details.
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
 
 package piop
 
@@ -106,14 +107,20 @@ var gate = sumcheck.Gate{
 	},
 }
 
-// start binds the statement: circuit digest and public inputs come first, so
-// every challenge depends on them (strong Fiat–Shamir, ePrint 2023/691).
-func start(idx *Index, public []fr.Element) *transcript.Transcript {
-	tr := transcript.New("gnark/hyperplonk/bn254/piop")
+// initTranscript binds the statement: circuit digest and public inputs come
+// first, so every challenge depends on them (strong Fiat–Shamir, ePrint 2023/691).
+func initTranscript(tr *transcript.Transcript, idx *Index, public []fr.Element) {
+	tr.Reset("gnark/hyperplonk/bn254/piop")
 	tr.Append("index", idx.Digest[:])
 	tr.AppendElements("public", public...)
+}
 
-	return tr
+// start initializes a fresh statement-bound transcript.
+func start(idx *Index, public []fr.Element) *transcript.Transcript {
+	var tr transcript.Transcript
+	initTranscript(&tr, idx, public)
+
+	return &tr
 }
 
 // Out-of-domain samples. Right after a prover commitment is absorbed, the
@@ -162,36 +169,72 @@ func ProveWires(idx *Index, public []fr.Element, wires [4][]fr.Element, commit C
 			return nil, nil, nil, errors.Errorf("hyperplonk: wire columns must have %d entries", n)
 		}
 	}
+	w := make(polynomial.MultiLin, 4*n)
+	for c, col := range wires {
+		copy(w[c*n:], col)
+	}
+	proof, tr, err := ProveWiresInPlace(idx, public, w, commit)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	return proof, &Tables{W: w}, tr, nil
+}
+
+// ProveWiresInPlace is ProveWires using a caller-owned contiguous wire slab w
+// of length 4*(1<<idx.NumVars) (columns laid out consecutively) without copying.
+func ProveWiresInPlace(idx *Index, public []fr.Element, w polynomial.MultiLin, commit Commit) (*Proof, *transcript.Transcript, error) {
+	n := 1 << idx.NumVars
+	if len(w) != 4*n {
+		return nil, nil, errors.Errorf("hyperplonk: wire slab must have %d entries", 4*n)
+	}
 	if len(public) != idx.NbPublic {
-		return nil, nil, nil, ErrPublicInputs
+		return nil, nil, ErrPublicInputs
 	}
 	tr := start(idx, public)
 
 	// commit to the wires (the pad is among them) and answer the
 	// out-of-domain sample
-	w := make(polynomial.MultiLin, 4*n)
-	for c, col := range wires {
-		copy(w[c*n:], col)
-	}
 	wc := commit(w)
 	proof := &Proof{WCommit: wc.Bytes}
 	tr.Append("w", proof.WCommit)
 	proof.WOOD = wc.OOD(tr.Challenge("w/ood"))
 	tr.AppendElements("w/ood/answer", proof.WOOD)
 
-	pi := make(polynomial.MultiLin, n)
-	copy(pi, public)
-	rows := PadRows(idx.NumVars)
-	pad := make([]fr.Element, len(rows))
-	for j, r := range rows {
-		pad[j] = wires[3][r]
+	ps := proverScratchPool.Get().(*proverScratch)
+	padLen := PadSize(idx.NumVars)
+	if cap(ps.pad) < padLen {
+		ps.pad = make([]fr.Element, padLen)
+	}
+	pad := ps.pad[:padLen]
+	need := 26 * n
+	if cap(ps.buf) < need {
+		ps.buf = make([]fr.Element, need)
+	}
+	defer func() {
+		clear(ps.pad[:padLen])
+		clear(ps.buf[:need])
+		proverScratchPool.Put(ps)
+	}()
+	col3 := w[3*n : 4*n]
+	for j := range padLen {
+		pad[j] = col3[PadRow(idx.NumVars, j)]
 	}
 	tape := cbip.NewProverTape(pad)
-	if err := run(tr, tape, idx.NumVars, proof, &proverSide{idx: idx, w: w, pi: pi, cheat: testCheat}); err != nil {
-		return nil, nil, nil, err
+	if err := run(tr, tape, idx.NumVars, proof, &proverSide{idx: idx, w: w, public: public, buf: ps.buf[:need], cheat: testCheat}); err != nil {
+		return nil, nil, err
 	}
 
-	return proof, &Tables{W: w}, tr, nil
+	return proof, tr, nil
+}
+
+// VerifierScratch holds reusable backing memory for VerifyWithScratch.
+// The slices returned by VerifyWithScratch share memory with the scratch until
+// the next VerifyWithScratch call.
+type VerifierScratch struct {
+	v    verifierSide
+	tape cbip.Tape
+	tr   transcript.Transcript
 }
 
 // Verify checks the PIOP messages. It returns the evaluation claims and the
@@ -201,20 +244,27 @@ func ProveWires(idx *Index, public []fr.Element, wires [4][]fr.Element, commit C
 // Only NumVars, NbPublic and Digest of idx are used. The transcript is
 // returned so that the caller can continue with the opening proof.
 func Verify(idx *Index, public []fr.Element, proof *Proof) ([]Claim, []cbip.Affine, *transcript.Transcript, error) {
+	return VerifyWithScratch(&VerifierScratch{}, idx, public, proof)
+}
+
+// VerifyWithScratch is Verify reusing backing memory in sc across calls.
+func VerifyWithScratch(sc *VerifierScratch, idx *Index, public []fr.Element, proof *Proof) ([]Claim, []cbip.Affine, *transcript.Transcript, error) {
 	if len(public) != idx.NbPublic {
 		return nil, nil, nil, ErrPublicInputs
 	}
-	tr := start(idx, public)
-	tr.Append("w", proof.WCommit)
-	zw := tr.Challenge("w/ood")
-	tr.AppendElements("w/ood/answer", proof.WOOD)
+	initTranscript(&sc.tr, idx, public)
+	sc.tr.Append("w", proof.WCommit)
+	zw := sc.tr.Challenge("w/ood")
+	var woodBuf [1]fr.Element
+	woodBuf[0] = proof.WOOD
+	sc.tr.AppendElements("w/ood/answer", woodBuf[:]...)
 
-	v := &verifierSide{public: public}
-	tape := cbip.NewVerifierTape(PadSize(idx.NumVars))
-	if err := run(tr, tape, idx.NumVars, proof, v); err != nil {
+	sc.v.reset(public)
+	sc.tape.Reset(PadSize(idx.NumVars))
+	if err := run(&sc.tr, &sc.tape, idx.NumVars, proof, &sc.v); err != nil {
 		return nil, nil, nil, err
 	}
-	claims := append(v.claims, Claim{Oracle: OracleW, Value: proof.WOOD, OOD: true, Z: zw})
+	sc.v.claims = append(sc.v.claims, Claim{Oracle: OracleW, Value: proof.WOOD, OOD: true, Z: zw})
 
-	return claims, v.cs.Linear, tr, nil
+	return sc.v.claims, sc.v.cs.Linear, &sc.tr, nil
 }

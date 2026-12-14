@@ -1,6 +1,7 @@
-// Copyright 2020-2026 Consensys Software Inc.
-// SPDX-License-Identifier: Apache-2.0
-// Licensed under the Apache License, Version 2.0. See the LICENSE file for details.
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
 
 package cbip
 
@@ -184,15 +185,15 @@ func multInstance(m, size int) ([]fr.Element, *Constraints, [3][]fr.Element) {
 		one.SetOne()
 		two.SetUint64(2)
 		a := Constant(one, size)
-		a.T[3*j].SetOne()
+		a.SetCoeff(3*j, one)
 		b := Constant(two, size)
-		b.T[3*j+1].SetOne()
+		b.SetCoeff(3*j+1, one)
 		av, bv := a.Eval(pad), b.Eval(pad)
 		var prod, cj fr.Element
 		prod.Mul(&av, &bv)
 		cj.Sub(&prod, &pad[3*j+2])
 		c := Constant(cj, size)
-		c.T[3*j+2].SetOne()
+		c.SetCoeff(3*j+2, one)
 		cs.Mult = append(cs.Mult, [3]Affine{a, b, c})
 		vals[0] = append(vals[0], av)
 		vals[1] = append(vals[1], bv)

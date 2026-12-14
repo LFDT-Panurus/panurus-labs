@@ -254,7 +254,8 @@ func (b *plonkBackend) verifyingKey(vk *VerifyingKey) (plonk.VerifyingKey, error
 // NewProofSystemBackend creates the appropriate backend for the given proof
 // system name and curve. Dispatches on proofSystem: "plonk" → plonkBackend,
 // "plonkfri" → plonkFRIBackend (bn254 only),
-// "hyperplonk" → hyperPlonkBackend (bn254 only).
+// "hyperplonk" → hyperPlonkBackend (unique-decoding, bn254 only),
+// "hyperplonk-johnson" → hyperPlonkBackend (Johnson regime, bn254 only).
 //
 //nolint:ireturn // returns ProofSystemBackend interface to select between plonk and plonkfri implementations
 func NewProofSystemBackend(proofSystem string, curve ecc.ID) (ProofSystemBackend, error) {
@@ -269,6 +270,8 @@ func NewProofSystemBackend(proofSystem string, curve ecc.ID) (ProofSystemBackend
 		return newPlonkFRIBackend(curve)
 	case systemHyperPlonk:
 		return newHyperPlonkBackend(curve)
+	case systemHyperPlonkJohnson:
+		return newHyperPlonkJohnsonBackend(curve)
 	default:
 		return nil, errors.Errorf("backend: unsupported proof system %q", proofSystem)
 	}

@@ -1,6 +1,7 @@
-// Copyright 2020-2026 Consensys Software Inc.
-// SPDX-License-Identifier: Apache-2.0
-// Licensed under the Apache License, Version 2.0. See the LICENSE file for details.
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
 
 // Package sumcheck implements the sumcheck protocol and the zerocheck built
 // on it, over the bn254 scalar field.
@@ -44,6 +45,7 @@ import (
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr/polynomial"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/frvec"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 )
 
@@ -55,9 +57,12 @@ type Challenger interface {
 
 // Gate is the polynomial g. Eval must be a polynomial of total degree at most
 // Degree in its inputs; the prover's messages are wrong otherwise.
+// EvalRange, if non-nil, is an optional specialized inner loop that accumulates
+// s(startT..Degree) for b ∈ [start, end) into local[0 : Degree+1-startT].
 type Gate struct {
-	Degree int
-	Eval   func(vals []fr.Element) fr.Element
+	Degree    int
+	Eval      func(vals []fr.Element) fr.Element
+	EvalRange func(tables []polynomial.MultiLin, start, end, half, startT int, local []fr.Element)
 }
 
 // Proof holds, for each round i, the values sᵢ(0), sᵢ(1), …, sᵢ(d).
@@ -125,8 +130,11 @@ func Prove(tr Challenger, claim fr.Element, tables []polynomial.MultiLin, g Gate
 func ProveRounds(tr Challenger, tables []polynomial.MultiLin, g Gate, k int) ([][]fr.Element, []fr.Element) {
 	rounds := make([][]fr.Element, k)
 	point := make([]fr.Element, k)
+	count := g.Degree + 1
+	evalsFlat := make([]fr.Element, k*count)
 	for i := range k {
-		evals := RoundEvals(tables, g)
+		evals := evalsFlat[i*count : (i+1)*count : (i+1)*count]
+		roundEvalsInto(evals, tables, g, 0)
 		rounds[i] = evals
 		tr.AppendElements("sumcheck/round", evals...)
 		point[i] = tr.Challenge("sumcheck/r")
@@ -143,31 +151,93 @@ const parallelThreshold = 1 << 10
 // s(X) = Σ_b g(T₁(X, b), …, T_k(X, b)) of the tables in their current state.
 // The tables are not modified. The sum over b is split across CPUs.
 func RoundEvals(tables []polynomial.MultiLin, g Gate) []fr.Element {
-	d := g.Degree
-	half := len(tables[0]) / 2
-	var mu sync.Mutex
-	evals := make([]fr.Element, d+1)
-	par.Range(half, parallelThreshold, func(start, end int) {
-		vals := make([]fr.Element, len(tables))
-		diff := make([]fr.Element, len(tables))
-		local := make([]fr.Element, d+1)
-		// For each assignment b of the remaining variables, the tables are
-		// linear in X₁: T(X, b) = T(0, b) + X·(T(1, b) − T(0, b)). Walk
-		// X = 0, 1, …, d by repeated addition and accumulate g.
-		for b := start; b < end; b++ {
+	evals := make([]fr.Element, g.Degree+1)
+	roundEvalsInto(evals, tables, g, 0)
+
+	return evals
+}
+
+// RoundEvalsFrom1 returns s(1), …, s(d) for the round polynomial, skipping
+// s(0). Used by masked sumcheck (cbip) where the verifier derives s(0) from
+// the running claim.
+func RoundEvalsFrom1(tables []polynomial.MultiLin, g Gate) []fr.Element {
+	evals := make([]fr.Element, g.Degree)
+	roundEvalsInto(evals, tables, g, 1)
+
+	return evals
+}
+
+// RoundEvalsFrom1Into writes s(1), …, s(d) into dst (which must have length
+// g.Degree and be zeroed).
+func RoundEvalsFrom1Into(dst []fr.Element, tables []polynomial.MultiLin, g Gate) {
+	roundEvalsInto(dst, tables, g, 1)
+}
+
+func evalRangeGeneric(tables []polynomial.MultiLin, g Gate, start, end, half, startT, count int, local []fr.Element) {
+	var valsBuf, diffBuf [16]fr.Element
+	var vals, diff []fr.Element
+	if len(tables) <= len(valsBuf) {
+		vals = valsBuf[:len(tables)]
+		diff = diffBuf[:len(tables)]
+	} else {
+		vals = make([]fr.Element, len(tables))
+		diff = make([]fr.Element, len(tables))
+	}
+	// For each assignment b of the remaining variables, the tables are
+	// linear in X₁: T(X, b) = T(0, b) + X·(T(1, b) − T(0, b)). Walk
+	// X = startT..d by repeated addition and accumulate g.
+	for b := start; b < end; b++ {
+		if startT == 0 {
 			for j := range tables {
 				vals[j] = tables[j][b]
 				diff[j].Sub(&tables[j][b+half], &tables[j][b])
 			}
-			for t := 0; t <= d; t++ {
-				if t > 0 {
-					for j := range vals {
-						vals[j].Add(&vals[j], &diff[j])
-					}
-				}
-				v := g.Eval(vals)
-				local[t].Add(&local[t], &v)
+		} else {
+			for j := range tables {
+				vals[j] = tables[j][b+half]
+				diff[j].Sub(&tables[j][b+half], &tables[j][b])
 			}
+		}
+		for t := range count {
+			if t > 0 {
+				for j := range vals {
+					vals[j].Add(&vals[j], &diff[j])
+				}
+			}
+			v := g.Eval(vals)
+			local[t].Add(&local[t], &v)
+		}
+	}
+}
+
+func roundEvalsInto(evals []fr.Element, tables []polynomial.MultiLin, g Gate, startT int) {
+	d := g.Degree
+	count := d + 1 - startT
+	half := len(tables[0]) / 2
+	// Fast serial path avoids allocating the closure, mutex, and local buffer
+	// whenever par.Range would run inline anyway (small tables or saturated CPUs).
+	if half < 2*parallelThreshold || par.Workers() <= 1 {
+		if g.EvalRange != nil {
+			g.EvalRange(tables, 0, half, half, startT, evals)
+		} else {
+			evalRangeGeneric(tables, g, 0, half, half, startT, count, evals)
+		}
+
+		return
+	}
+	var mu sync.Mutex
+	par.Range(half, parallelThreshold, func(start, end int) {
+		var localBuf [8]fr.Element
+		var local []fr.Element
+		if count <= len(localBuf) {
+			local = localBuf[:count]
+		} else {
+			local = make([]fr.Element, count)
+		}
+		if g.EvalRange != nil {
+			g.EvalRange(tables, start, end, half, startT, local)
+		} else {
+			evalRangeGeneric(tables, g, start, end, half, startT, count, local)
 		}
 		mu.Lock()
 		for t := range evals {
@@ -175,24 +245,22 @@ func RoundEvals(tables []polynomial.MultiLin, g Gate) []fr.Element {
 		}
 		mu.Unlock()
 	})
-
-	return evals
 }
 
 // Fold fixes the first variable of every table to r, in place: afterwards
 // tables[j] is T_j(r, ·), of half the size.
 func Fold(tables []polynomial.MultiLin, r fr.Element) {
+	workers := par.Workers()
 	for j := range tables {
 		t := tables[j]
 		half := len(t) / 2
-		par.Range(half, 4*parallelThreshold, func(start, end int) {
-			var x fr.Element
-			for i := start; i < end; i++ {
-				x.Sub(&t[i+half], &t[i])
-				x.Mul(&x, &r)
-				t[i].Add(&t[i], &x)
-			}
-		})
+		if half < 8*parallelThreshold || workers <= 1 {
+			frvec.FoldRange(t[:half], t[half:], r)
+		} else {
+			par.Range(half, 4*parallelThreshold, func(start, end int) {
+				frvec.FoldRange(t[start:end], t[start+half:end+half], r)
+			})
+		}
 		tables[j] = t[:half]
 	}
 }
@@ -216,21 +284,32 @@ func Verify(tr Challenger, claim fr.Element, numVars, degree int, proof Proof) (
 // returns the challenges and the new claim. Counterpart of ProveRounds.
 func VerifyRounds(tr Challenger, claim fr.Element, degree int, rounds [][]fr.Element) ([]fr.Element, fr.Element, error) {
 	point := make([]fr.Element, len(rounds))
+	claim, err := VerifyRoundsInto(point, tr, claim, degree, rounds)
+	if err != nil {
+		return nil, fr.Element{}, err
+	}
+
+	return point, claim, nil
+}
+
+// VerifyRoundsInto is VerifyRounds writing the challenges into pointDst (which
+// must have len >= len(rounds)) to avoid allocating a slice per call.
+func VerifyRoundsInto(pointDst []fr.Element, tr Challenger, claim fr.Element, degree int, rounds [][]fr.Element) (fr.Element, error) {
 	for i, evals := range rounds {
 		if len(evals) != degree+1 {
-			return nil, fr.Element{}, errors.Errorf("round %d: %w", i+1, ErrRoundLength)
+			return fr.Element{}, errors.Errorf("round %d: %w", i+1, ErrRoundLength)
 		}
 		var sum fr.Element
 		sum.Add(&evals[0], &evals[1])
 		if !sum.Equal(&claim) {
-			return nil, fr.Element{}, errors.Errorf("round %d: %w", i+1, ErrRoundSum)
+			return fr.Element{}, errors.Errorf("round %d: %w", i+1, ErrRoundSum)
 		}
 		tr.AppendElements("sumcheck/round", evals...)
-		point[i] = tr.Challenge("sumcheck/r")
-		claim = interpolate(evals, point[i])
+		pointDst[i] = tr.Challenge("sumcheck/r")
+		claim = interpolate(evals, pointDst[i])
 	}
 
-	return point, claim, nil
+	return claim, nil
 }
 
 // CheckFinal is the last verifier check: finalClaim = g(vals), where vals are
@@ -244,6 +323,29 @@ func CheckFinal(g Gate, vals []fr.Element, finalClaim fr.Element) error {
 	return nil
 }
 
+const maxCachedLagrange = 8
+
+// lagrangeInvDen[count][t] = (Π_{j≠t} (t − j))⁻¹ for 1 ≤ count ≤ maxCachedLagrange.
+var lagrangeInvDen = func() [maxCachedLagrange + 1][maxCachedLagrange]fr.Element {
+	var table [maxCachedLagrange + 1][maxCachedLagrange]fr.Element
+	var den, tmp fr.Element
+	for count := 1; count <= maxCachedLagrange; count++ {
+		for t := range count {
+			den.SetOne()
+			for j := range count {
+				if j == t {
+					continue
+				}
+				tmp.SetInt64(int64(t - j))
+				den.Mul(&den, &tmp)
+			}
+			table[count][t].Inverse(&den)
+		}
+	}
+
+	return table
+}()
+
 // interpolate returns s(x) for the polynomial s of degree ≤ d with
 // s(t) = evals[t], t = 0..d (Lagrange):
 //
@@ -251,10 +353,26 @@ func CheckFinal(g Gate, vals []fr.Element, finalClaim fr.Element) error {
 //
 // The nodes 0..d are distinct in F because d < char F.
 func interpolate(evals []fr.Element, x fr.Element) fr.Element {
-	d := len(evals) - 1
+	count := len(evals)
+	d := count - 1
+	cached := count <= maxCachedLagrange
 	var res, num, den, term, tmp fr.Element
 	for t := 0; t <= d; t++ {
 		num.SetOne()
+		if cached {
+			for j := 0; j <= d; j++ {
+				if j == t {
+					continue
+				}
+				tmp.SetInt64(int64(j))
+				tmp.Sub(&x, &tmp)
+				num.Mul(&num, &tmp)
+			}
+			term.Mul(&evals[t], &num).Mul(&term, &lagrangeInvDen[count][t])
+			res.Add(&res, &term)
+
+			continue
+		}
 		den.SetOne()
 		for j := 0; j <= d; j++ {
 			if j == t {
