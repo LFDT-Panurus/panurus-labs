@@ -172,7 +172,7 @@ func checkUpgradeIssue(p *pp.PublicParams, action *snarktoken.IssueAction, md *d
 		if err != nil {
 			return errors.Wrapf(err, "output [%d]: failed to deserialize note", i)
 		}
-		cm, err := note.Commitment(p.Curve)
+		cm, err := note.Commitment(p.Curve, p.CommitmentScheme)
 		if err != nil {
 			return errors.Wrapf(err, "output [%d]: failed to compute commitment", i)
 		}

@@ -32,6 +32,8 @@ const (
 	DefaultProofSystem = setup.ProofSystemPlonk
 	// DefaultCurve is the SNARK curve used when none is specified.
 	DefaultCurve = "bls12_381"
+	// DefaultCommitmentScheme is the commitment scheme used when none is specified.
+	DefaultCommitmentScheme = setup.CommitmentPoseidon2
 )
 
 // DriverIdentifier is the identifier of the ZKAT-SNARK v1 token driver (zkatsnark.v1).
@@ -55,6 +57,8 @@ type GeneratorArgs struct {
 	ProofSystem string
 	// Curve is the SNARK curve, bn254 or bls12_381. Empty means bls12_381.
 	Curve string
+	// CommitmentScheme is one of poseidon2, mimc, sha256, sha3, keccak256, pedersen. Empty means poseidon2.
+	CommitmentScheme string
 	// MaxBits bounds the token value range inside the circuits (1..64).
 	MaxBits uint64
 	// Precision is the token quantity precision. Zero means MaxBits. It must not exceed MaxBits.
@@ -102,6 +106,7 @@ func Cmd() *cobra.Command {
 	flags.StringSliceVarP(&genArgs.LazerMSPDirs, "lazer", "l", nil, "list of lazer issuer dirs (optional; each holds msp/IssuerPublicKey; earlier entries are preferred by wallets)")
 	flags.StringVarP(&genArgs.ProofSystem, "proof-system", "p", DefaultProofSystem, "proof system: plonk or plonkfri (plonkfri supports only bn254)")
 	flags.StringVarP(&genArgs.Curve, "curve", "c", DefaultCurve, "SNARK curve: bn254 or bls12_381")
+	flags.StringVar(&genArgs.CommitmentScheme, "commitment-scheme", DefaultCommitmentScheme, "commitment scheme: poseidon2, mimc, sha256, sha3, keccak256 or pedersen")
 	flags.Uint64VarP(&genArgs.MaxBits, "bits", "b", 64, "maximum bit length of a token value (1..64); changing it changes the circuits")
 	flags.Uint64VarP(&genArgs.Precision, "precision", "", 0, "token quantity precision; 0 means equal to --bits; must not exceed --bits")
 	flags.BoolVarP(&genArgs.Aries, "aries", "r", false, "flag to indicate that aries should be used as backend for idemix")
@@ -135,6 +140,14 @@ func Gen(args *GeneratorArgs) ([]byte, error) {
 		curveName = DefaultCurve
 	}
 	curve, err := setup.ParseCurve(curveName)
+	if err != nil {
+		return nil, err
+	}
+	commitmentScheme := args.CommitmentScheme
+	if commitmentScheme == "" {
+		commitmentScheme = DefaultCommitmentScheme
+	}
+	commitmentScheme, err = setup.ParseCommitmentScheme(commitmentScheme)
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +195,7 @@ func Gen(args *GeneratorArgs) ([]byte, error) {
 		Version:                driver.TokenDriverVersion(args.Version),
 		ProofSystem:            proofSystem,
 		Curve:                  curve,
+		CommitmentScheme:       commitmentScheme,
 		MaxBits:                int(args.MaxBits), // #nosec G115 -- checked to be in [1, 64]
 		Precision:              args.Precision,
 		IdemixIssuerPublicKeys: idemixKeys,

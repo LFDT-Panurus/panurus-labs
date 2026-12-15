@@ -10,15 +10,20 @@ import (
 	"context"
 	"testing"
 
+	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/stretchr/testify/require"
 
 	zkatsnark "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/driver/mock"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
+	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/LFDT-Panurus/panurus/token/token"
 )
 
@@ -141,7 +146,14 @@ func TestTransferService_InvalidOutputQuantity(t *testing.T) {
 // metadata is filtered per party, so a party sees only the openings of its own
 // outputs. The action is still checked by the proof verification.
 func TestTransferService_VerifyTransferMissingMetadata(t *testing.T) {
-	p, _, v := setupOrchestrator(t)
+	p := pp.DefaultPublicParams()
+	p.Curve = ecc.BN254
+	p, err := setup.SetupAll(p)
+	require.NoError(t, err)
+	verifierParams, err := prepared.NewVerifier(p)
+	require.NoError(t, err)
+	v, err := validator.NewValidator(verifierParams, nil, putils.DefaultResourceLimits())
+	require.NoError(t, err)
 	s := zkatsnark.NewTransferService(
 		logging.MustGetLogger(),
 		&upgradePPM{pp: p},

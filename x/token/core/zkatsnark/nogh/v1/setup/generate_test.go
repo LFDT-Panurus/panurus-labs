@@ -76,6 +76,24 @@ func TestGeneratePublicParams(t *testing.T) {
 		require.Error(t, p.ValidateForDeployment())
 	})
 
+	t.Run("commitment_scheme_selection", func(t *testing.T) {
+		p, err := setup.GeneratePublicParams(setup.GenerateOptions{
+			ProofSystem:            setup.ProofSystemPlonk,
+			Curve:                  ecc.BN254,
+			CommitmentScheme:       "MiMC",
+			MaxBits:                8,
+			IdemixIssuerPublicKeys: testIdemixKeys(),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, setup.CommitmentMiMC, p.CommitmentScheme)
+
+		raw, err := p.Serialize()
+		require.NoError(t, err)
+		p2, err := pp.DeserializePublicParams(raw)
+		require.NoError(t, err)
+		assert.Equal(t, setup.CommitmentMiMC, p2.CommitmentScheme)
+	})
+
 	negatives := []struct {
 		name string
 		opts setup.GenerateOptions
@@ -85,6 +103,7 @@ func TestGeneratePublicParams(t *testing.T) {
 		{"nil_idemix_key", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: []*pp.IdemixIssuerPublicKey{nil}}, "is nil"},
 		{"empty_idemix_key", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: []*pp.IdemixIssuerPublicKey{{Curve: mathlib.BN254}}}, "empty public key"},
 		{"unknown_proof_system", setup.GenerateOptions{ProofSystem: "stark", Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "unsupported proof system"},
+		{"unknown_commitment_scheme", setup.GenerateOptions{CommitmentScheme: "md5", Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "unsupported commitment scheme"},
 		{"groth16_unsupported", setup.GenerateOptions{ProofSystem: "groth16", Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "unsupported proof system"},
 		{"plonkfri_bls12_381", setup.GenerateOptions{ProofSystem: setup.ProofSystemPlonkFRI, Curve: ecc.BLS12_381, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "supports only Curve"},
 		{"unsupported_curve", setup.GenerateOptions{Curve: ecc.BW6_761, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "unsupported Curve"},
@@ -126,4 +145,25 @@ func TestParseCurve(t *testing.T) {
 	_, err = setup.ParseCurve("bls12_377")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported curve")
+}
+
+func TestParseCommitmentScheme(t *testing.T) {
+	for in, want := range map[string]string{
+		"poseidon2": setup.CommitmentPoseidon2,
+		"POSEIDON2": setup.CommitmentPoseidon2,
+		" mimc ":    setup.CommitmentMiMC,
+		"SHA256":    setup.CommitmentSHA256,
+		"sha3":      setup.CommitmentSHA3,
+		"Keccak256": setup.CommitmentKeccak256,
+		"pedersen":  setup.CommitmentPedersen,
+		"PEDERSEN":  setup.CommitmentPedersen,
+	} {
+		got, err := setup.ParseCommitmentScheme(in)
+		require.NoError(t, err, in)
+		assert.Equal(t, want, got)
+	}
+	for _, in := range []string{"", "md5", "blake2b", "poseidon"} {
+		_, err := setup.ParseCommitmentScheme(in)
+		require.Error(t, err, in)
+	}
 }

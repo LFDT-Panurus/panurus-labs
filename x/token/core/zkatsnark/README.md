@@ -1,8 +1,9 @@
 # zkatsnark: ZKAT-SNARK token driver
 
 A Panurus token driver (`zkatsnark`, `nogh` v1) that proves transfers, issues and upgrades
-with SNARKs (gnark, plonk-FRI over BN254) instead of the Bulletproof-style proofs of
-`zkatdlog`. It is a port of Panurus pull request
+with SNARKs (gnark, plonk-FRI over BN254) and a setup-time configurable commitment
+scheme (`poseidon2` default, `mimc`, `sha256`, `sha3`, `keccak256`, `pedersen`) instead of the
+Bulletproof-style proofs of `zkatdlog`. It is a port of Panurus pull request
 [#2540](https://github.com/LFDT-Panurus/panurus/pull/2540), rebased onto Panurus `main`
 (`v0.28.1-0.20261130092825-8c17a088210e`).
 

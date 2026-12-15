@@ -32,19 +32,19 @@ func validBalanceProof() *snarktoken.BalanceProof {
 }
 
 func TestValidateSpendDescriptionShape(t *testing.T) {
-	require.NoError(t, validateSpendDescriptionShape(0, validSpendDescription()))
+	require.NoError(t, validateSpendDescriptionShape(0, validSpendDescription(), fieldElementLen))
 
 	d := validSpendDescription()
 	d.CommitmentIn = make([]byte, 31)
-	require.ErrorIs(t, validateSpendDescriptionShape(0, d), ErrMalformedAction)
+	require.ErrorIs(t, validateSpendDescriptionShape(0, d, fieldElementLen), ErrMalformedAction)
 }
 
 func TestValidateOutputDescriptionShape(t *testing.T) {
-	require.NoError(t, validateOutputDescriptionShape(0, validOutputDescription()))
+	require.NoError(t, validateOutputDescriptionShape(0, validOutputDescription(), fieldElementLen))
 
 	d := validOutputDescription()
 	d.CommitmentOut = make([]byte, 31)
-	require.ErrorIs(t, validateOutputDescriptionShape(0, d), ErrMalformedAction)
+	require.ErrorIs(t, validateOutputDescriptionShape(0, d, fieldElementLen), ErrMalformedAction)
 }
 
 func TestValidateBalanceProofShape(t *testing.T) {

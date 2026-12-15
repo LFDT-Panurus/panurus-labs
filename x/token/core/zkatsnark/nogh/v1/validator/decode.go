@@ -11,16 +11,21 @@ import (
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 )
 
 // decodedSpend is the canonical decoding of one SpendDescription's public bytes.
-// For a regular SNARK spend, Commitment is set and ValueHash is nil.
-// For a ZKAT-DLOG migration spend, ValueHash is set and CommitmentBytes holds
-// the 96-byte Pedersen X||Y read from the ledger token.
+// For a regular SNARK spend, Commitment (and CommitmentY for Pedersen) is set
+// and ValueHash is nil. For a ZKAT-DLOG migration spend, ValueHash (and
+// ValueHashY for Pedersen) is set and CommitmentBytes holds the 96-byte
+// Pedersen X||Y read from the ledger token.
 type decodedSpend struct {
 	Commitment      *big.Int
+	CommitmentY     *big.Int
 	ValueHash       *big.Int
+	ValueHashY      *big.Int
 	ValueHashBytes  []byte
 	CommitmentBytes []byte
 }
@@ -28,8 +33,17 @@ type decodedSpend struct {
 // decodedOutput is the OutputDescription equivalent.
 type decodedOutput struct {
 	Commitment      *big.Int
+	CommitmentY     *big.Int
 	CommitmentBytes []byte
 	RecipientBytes  []byte
+}
+
+func resolveScheme(scheme []string) string {
+	if len(scheme) > 0 && scheme[0] != "" {
+		return scheme[0]
+	}
+
+	return params.DefaultCommitmentScheme
 }
 
 // decodeScalar decodes b as a canonical element of the scalar field of curve:
@@ -47,55 +61,63 @@ func decodeScalar(curve ecc.ID, b []byte) (*big.Int, error) {
 	return v, nil
 }
 
-func decodeFields(curve ecc.ID, fields ...namedField) error {
-	for _, f := range fields {
-		v, err := decodeScalar(curve, f.raw)
+// decodeCommitment decodes a wire commitment according to scheme: a 32-byte
+// canonical scalar for hash schemes, or a 64-byte on-curve twisted Edwards
+// point X || Y for "pedersen".
+func decodeCommitment(curve ecc.ID, scheme string, b []byte) (*big.Int, *big.Int, error) {
+	if params.IsPedersen(scheme) {
+		es, err := edwards.ForCurve(curve)
 		if err != nil {
-			return errors.Wrapf(err, "validator: %s not canonical", f.name)
+			return nil, nil, errors.Wrapf(ErrInvalidEncoding, "%s", err)
 		}
-		*f.dst = v
+		x, y, err := es.CheckPointBytes(b)
+		if err != nil {
+			return nil, nil, errors.Wrapf(ErrInvalidEncoding, "%s", err)
+		}
+
+		return x, y, nil
+	}
+	v, err := decodeScalar(curve, b)
+	if err != nil {
+		return nil, nil, err
 	}
 
-	return nil
+	return v, nil, nil
 }
 
-type namedField struct {
-	name string
-	raw  []byte
-	dst  **big.Int
-}
-
-func decodeSpendDescription(i int, d snarktoken.SpendDescription, curve ecc.ID) (decodedSpend, error) {
+func decodeSpendDescription(i int, d snarktoken.SpendDescription, curve ecc.ID, scheme ...string) (decodedSpend, error) {
 	out := decodedSpend{
 		CommitmentBytes: d.CommitmentIn,
 	}
-	if err := decodeFields(curve,
-		namedField{"input CommitmentIn", d.CommitmentIn, &out.Commitment},
-	); err != nil {
-		return decodedSpend{}, errors.Wrapf(err, "input %d", i)
+	x, y, err := decodeCommitment(curve, resolveScheme(scheme), d.CommitmentIn)
+	if err != nil {
+		return decodedSpend{}, errors.Wrapf(err, "input %d: validator: input CommitmentIn not canonical", i)
 	}
+	out.Commitment = x
+	out.CommitmentY = y
 
 	return out, nil
 }
 
-func decodeOutputDescription(j int, d snarktoken.OutputDescription, curve ecc.ID) (decodedOutput, error) {
+func decodeOutputDescription(j int, d snarktoken.OutputDescription, curve ecc.ID, scheme ...string) (decodedOutput, error) {
 	out := decodedOutput{
 		CommitmentBytes: d.CommitmentOut,
 		RecipientBytes:  d.Recipient,
 	}
-	if err := decodeFields(curve,
-		namedField{"output CommitmentOut", d.CommitmentOut, &out.Commitment},
-	); err != nil {
-		return decodedOutput{}, errors.Wrapf(err, "output %d", j)
+	x, y, err := decodeCommitment(curve, resolveScheme(scheme), d.CommitmentOut)
+	if err != nil {
+		return decodedOutput{}, errors.Wrapf(err, "output %d: validator: output CommitmentOut not canonical", j)
 	}
+	out.Commitment = x
+	out.CommitmentY = y
 
 	return out, nil
 }
 
-func decodeAllSpends(inputs []snarktoken.SpendDescription, curve ecc.ID) ([]decodedSpend, error) {
+func decodeAllSpends(inputs []snarktoken.SpendDescription, curve ecc.ID, scheme ...string) ([]decodedSpend, error) {
 	out := make([]decodedSpend, len(inputs))
 	for i, d := range inputs {
-		ds, err := decodeSpendDescription(i, d, curve)
+		ds, err := decodeSpendDescription(i, d, curve, scheme...)
 		if err != nil {
 			return nil, err
 		}
@@ -105,10 +127,10 @@ func decodeAllSpends(inputs []snarktoken.SpendDescription, curve ecc.ID) ([]deco
 	return out, nil
 }
 
-func decodeAllOutputs(outputs []snarktoken.OutputDescription, curve ecc.ID) ([]decodedOutput, error) {
+func decodeAllOutputs(outputs []snarktoken.OutputDescription, curve ecc.ID, scheme ...string) ([]decodedOutput, error) {
 	out := make([]decodedOutput, len(outputs))
 	for j, d := range outputs {
-		do, err := decodeOutputDescription(j, d, curve)
+		do, err := decodeOutputDescription(j, d, curve, scheme...)
 		if err != nil {
 			return nil, err
 		}

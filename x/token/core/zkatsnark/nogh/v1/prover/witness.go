@@ -12,25 +12,26 @@ import (
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/poseidon2"
+	snarkhash "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/hash"
 )
 
 // curveCtx carries what witness construction needs to stay independent of the
-// concrete curve: the byte-oriented Poseidon2 suite and the modulus of the
-// circuit's native scalar field.
+// concrete curve and hash function: the byte-oriented commitment suite and the
+// modulus of the circuit's native scalar field.
 type curveCtx struct {
-	id      ecc.ID
-	suite   poseidon2.Suite
-	modulus *big.Int
+	id           ecc.ID
+	hashFunction string
+	suite        snarkhash.Suite
+	modulus      *big.Int
 }
 
-func newCurveCtx(id ecc.ID) (*curveCtx, error) {
-	suite, err := poseidon2.ForCurve(id)
+func newCurveCtx(id ecc.ID, hashFunc string) (*curveCtx, error) {
+	suite, err := snarkhash.For(id, hashFunc)
 	if err != nil {
-		return nil, errors.Wrapf(err, "prover: unsupported curve %s", id)
+		return nil, errors.Wrapf(err, "prover: unsupported curve %s or hash function %q", id, hashFunc)
 	}
 
-	return &curveCtx{id: id, suite: suite, modulus: id.ScalarField()}, nil
+	return &curveCtx{id: id, hashFunction: hashFunc, suite: suite, modulus: id.ScalarField()}, nil
 }
 
 // fromBytes reduces arbitrary-length big-endian bytes into the scalar field.

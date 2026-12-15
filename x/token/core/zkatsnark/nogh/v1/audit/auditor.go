@@ -213,7 +213,7 @@ func openNote(p *pp.PublicParams, rawNote []byte, cm []byte, index int) (*snarkt
 	if err != nil {
 		return nil, errors.Wrapf(err, "output [%d]: failed to deserialize note", index)
 	}
-	commitment, err := note.Commitment(p.Curve)
+	commitment, err := note.Commitment(p.Curve, p.CommitmentScheme)
 	if err != nil {
 		return nil, errors.Wrapf(err, "output [%d]: failed to compute commitment", index)
 	}

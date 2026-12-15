@@ -110,6 +110,9 @@ type SetupParams struct {
 	// ProofSystem selects the ZK proof system ("plonk" or "plonkfri"). Empty
 	// defaults to pp.DefaultPublicParams's "plonk".
 	ProofSystem string
+	// CommitmentScheme selects the in-circuit hash function ("poseidon2", "mimc",
+	// "sha256", "sha3", or "keccak256"). Empty defaults to "poseidon2".
+	CommitmentScheme string
 	// MaxBits overrides the range-check bit width the circuits are compiled
 	// with (pp.PublicParams.MaxBits). Zero keeps the default.
 	MaxBits int
@@ -154,6 +157,10 @@ func newSetupConfigurationsWithParams(params SetupParams, registerIssuer bool) (
 	if proofSystem == "" {
 		proofSystem = pp.DefaultPublicParams().ProofSystem
 	}
+	hashFunction := params.CommitmentScheme
+	if hashFunction == "" {
+		hashFunction = pp.DefaultPublicParams().CommitmentScheme
+	}
 
 	configurations := map[string]*SetupConfiguration{}
 
@@ -196,6 +203,7 @@ func newSetupConfigurationsWithParams(params SetupParams, registerIssuer bool) (
 		p := pp.DefaultPublicParams()
 		p.Curve = curveID
 		p.ProofSystem = proofSystem
+		p.CommitmentScheme = hashFunction
 		if params.MaxBits != 0 {
 			p.MaxBits = params.MaxBits
 		}

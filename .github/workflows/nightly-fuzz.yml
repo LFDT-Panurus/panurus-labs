@@ -239,10 +239,10 @@ jobs:
             dir: ./x/token/core/zkatsnark
             pkg: ./nogh/v1/pp
             func: FuzzPublicParamsDeserializeNoPanic
-          - name: zkatsnark-edwards-signature
+          - name: zkatsnark-edwards-checkpoint
             dir: ./x/token/core/zkatsnark
             pkg: ./nogh/v1/crypto/edwards
-            func: FuzzDeserializeSignature
+            func: FuzzCheckPointBytes
           - name: zkatsnark-backend-new-keys
             dir: ./x/token/core/zkatsnark
             pkg: ./nogh/v1/crypto/backend

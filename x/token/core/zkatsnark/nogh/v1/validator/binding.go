@@ -12,6 +12,7 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
@@ -67,19 +68,47 @@ func verifyActionProof(
 	actionHash := prover.ComputeActionHash(actionType, actionTCBytes, publicValueDelta, allInputResults, outputResults)
 	hashHi, hashLo := prover.SplitActionHash(actionHash)
 
-	pub := circuit.NewActionCircuit(len(snarkInputs), len(migInputs), len(decodedOutputs), v.PP().MaxBits)
-	pub.TypeCommitment = actionTC
-	pub.PublicValueDelta = new(big.Int).SetUint64(publicValueDelta)
-	pub.ActionHashHi = hashHi
-	pub.ActionHashLo = hashLo
-	for i, d := range snarkInputs {
-		pub.CommitmentsIn[i] = d.Commitment
-	}
-	for k, d := range migInputs {
-		pub.MigValueHashIn[k] = d.ValueHash
-	}
-	for j, d := range decodedOutputs {
-		pub.CommitmentsOut[j] = d.Commitment
+	var pub frontend.Circuit
+	if params.IsPedersen(v.PP().CommitmentScheme) {
+		tcX, tcY, err := decodeCommitment(curve, v.PP().CommitmentScheme, actionTCBytes)
+		if err != nil {
+			return errors.Wrapf(err, "validator: Pedersen TypeCommitment")
+		}
+		pPub := circuit.NewPedersenActionCircuit(len(snarkInputs), len(migInputs), len(decodedOutputs), v.PP().MaxBits)
+		pPub.TypeCommitmentX = tcX
+		pPub.TypeCommitmentY = tcY
+		pPub.PublicValueDelta = new(big.Int).SetUint64(publicValueDelta)
+		pPub.ActionHashHi = hashHi
+		pPub.ActionHashLo = hashLo
+		for i, d := range snarkInputs {
+			pPub.CommitmentsInX[i] = d.Commitment
+			pPub.CommitmentsInY[i] = d.CommitmentY
+		}
+		for k, d := range migInputs {
+			pPub.MigValueCommitInX[k] = d.ValueHash
+			pPub.MigValueCommitInY[k] = d.ValueHashY
+		}
+		for j, d := range decodedOutputs {
+			pPub.CommitmentsOutX[j] = d.Commitment
+			pPub.CommitmentsOutY[j] = d.CommitmentY
+		}
+		pub = pPub
+	} else {
+		hPub := circuit.NewActionCircuit(len(snarkInputs), len(migInputs), len(decodedOutputs), v.PP().MaxBits)
+		hPub.TypeCommitment = actionTC
+		hPub.PublicValueDelta = new(big.Int).SetUint64(publicValueDelta)
+		hPub.ActionHashHi = hashHi
+		hPub.ActionHashLo = hashLo
+		for i, d := range snarkInputs {
+			hPub.CommitmentsIn[i] = d.Commitment
+		}
+		for k, d := range migInputs {
+			hPub.MigValueHashIn[k] = d.ValueHash
+		}
+		for j, d := range decodedOutputs {
+			hPub.CommitmentsOut[j] = d.Commitment
+		}
+		pub = hPub
 	}
 
 	pw, err := frontend.NewWitness(pub, curve.ScalarField(), frontend.PublicOnly())

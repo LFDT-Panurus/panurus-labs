@@ -18,6 +18,7 @@ import (
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/legacy"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 )
@@ -64,25 +65,27 @@ func (v *Validator) decodeMigrationInputs(a *snarktoken.IssueAction) ([]decodedM
 	if err != nil {
 		return nil, errors.WithMessagef(errors.Join(ErrMalformedAction, err), "%s", err.Error())
 	}
+	commitLen := params.CommitmentByteLen(v.pp.CommitmentScheme)
 	out := make([]decodedMigration, len(a.Inputs))
 	for i, in := range a.Inputs {
 		m := in.Migration
 		if m == nil {
 			return nil, errors.Wrapf(ErrMalformedAction, "ZKAT-DLOG input %d has no migration proof", i)
 		}
-		if len(m.ValueHashIn) != fieldElementLen {
-			return nil, errors.Wrapf(ErrMalformedAction, "ZKAT-DLOG input %d: ValueHashIn must be %d bytes", i, fieldElementLen)
+		if len(m.ValueHashIn) != commitLen {
+			return nil, errors.Wrapf(ErrMalformedAction, "ZKAT-DLOG input %d: ValueHashIn must be %d bytes", i, commitLen)
 		}
 		if len(m.MigrationProof) == 0 {
 			return nil, errors.Wrapf(ErrMalformedAction, "ZKAT-DLOG input %d: MigrationProof must not be empty", i)
 		}
 		d := decodedMigration{proof: m.MigrationProof}
 		d.spend.ValueHashBytes = m.ValueHashIn
-		if err := decodeFields(v.pp.Curve,
-			namedField{"ValueHashIn", m.ValueHashIn, &d.spend.ValueHash},
-		); err != nil {
-			return nil, errors.Wrapf(err, "ZKAT-DLOG input %d", i)
+		vhX, vhY, err := decodeCommitment(v.pp.Curve, v.pp.CommitmentScheme, m.ValueHashIn)
+		if err != nil {
+			return nil, errors.Wrapf(err, "ZKAT-DLOG input %d: ValueHashIn", i)
 		}
+		d.spend.ValueHash = vhX
+		d.spend.ValueHashY = vhY
 		xy := parsed[i].PedersenXY
 		d.spend.CommitmentBytes = xy
 		d.PedersenX = new(big.Int).SetBytes(xy[:legacy.PedersenCoordinateSize])
@@ -102,6 +105,7 @@ func publicWitnessForMigration(
 	tokenTypePed *big.Int,
 	maxBits int,
 	curve ecc.ID,
+	scheme string,
 ) (witness.Witness, error) {
 	adjX, adjY, err := legacy.AdjustPedersenCommitmentShifted(
 		d.PedersenX, d.PedersenY,
@@ -111,10 +115,20 @@ func publicWitnessForMigration(
 	if err != nil {
 		return nil, errors.Wrapf(ErrInvalidProof, "validator: adjusting migration Pedersen commitment: %s", err)
 	}
-	assignment := &circuit.MigrationCircuit{
-		AdjustedCommitmentX: emulated.ValueOf[emulated.BLS12381Fp](adjX),
-		AdjustedCommitmentY: emulated.ValueOf[emulated.BLS12381Fp](adjY),
-		ValueHashIn:         d.spend.ValueHash,
+	var assignment frontend.Circuit
+	if params.IsPedersen(scheme) {
+		assignment = &circuit.PedersenMigrationCircuit{
+			AdjustedCommitmentX: emulated.ValueOf[emulated.BLS12381Fp](adjX),
+			AdjustedCommitmentY: emulated.ValueOf[emulated.BLS12381Fp](adjY),
+			ValueCommitInX:      d.spend.ValueHash,
+			ValueCommitInY:      d.spend.ValueHashY,
+		}
+	} else {
+		assignment = &circuit.MigrationCircuit{
+			AdjustedCommitmentX: emulated.ValueOf[emulated.BLS12381Fp](adjX),
+			AdjustedCommitmentY: emulated.ValueOf[emulated.BLS12381Fp](adjY),
+			ValueHashIn:         d.spend.ValueHash,
+		}
 	}
 	w, err := frontend.NewWitness(assignment, curve.ScalarField(), frontend.PublicOnly())
 	if err != nil {
@@ -138,7 +152,7 @@ func (v *Validator) verifyMigrationProofs(decoded []decodedMigration, tokenType 
 	jobs := make([]func() error, len(decoded))
 	for i := range decoded {
 		jobs[i] = func() error {
-			pw, err := publicWitnessForMigration(decoded[i], gens, tokenTypePed, v.pp.MaxBits, v.pp.Curve)
+			pw, err := publicWitnessForMigration(decoded[i], gens, tokenTypePed, v.pp.MaxBits, v.pp.Curve, v.pp.CommitmentScheme)
 			if err != nil {
 				return err
 			}
@@ -204,7 +218,7 @@ func (v *Validator) checkTypeOpening(a *snarktoken.IssueAction) error {
 	if _, err := decodeScalar(v.pp.Curve, a.TypeRandomness); err != nil {
 		return errors.Wrapf(err, "validator: TypeRandomness")
 	}
-	tc, err := snarktoken.ComputeTypeCommitment(a.TokenType, a.TypeRandomness, v.pp.Curve)
+	tc, err := snarktoken.ComputeTypeCommitment(a.TokenType, a.TypeRandomness, v.pp.Curve, v.pp.CommitmentScheme)
 	if err != nil {
 		return errors.Wrap(err, "validator: recomputing type commitment")
 	}

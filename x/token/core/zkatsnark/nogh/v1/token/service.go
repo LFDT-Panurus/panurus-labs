@@ -150,10 +150,12 @@ func (s *TokensService) Deobfuscate(ctx context.Context, output driver.TokenOutp
 	}
 
 	curve := ecc.BLS12_381
+	hashFunc := ""
 	if s.PublicParametersManager != nil && s.PublicParametersManager.PublicParams() != nil {
 		curve = s.PublicParametersManager.PublicParams().Curve
+		hashFunc = s.PublicParametersManager.PublicParams().CommitmentScheme
 	}
-	cm, err := note.Commitment(curve)
+	cm, err := note.Commitment(curve, hashFunc)
 	if err != nil {
 		return nil, nil, nil, "", errors.Wrap(err, "failed to compute commitment")
 	}

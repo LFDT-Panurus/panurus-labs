@@ -112,6 +112,24 @@ p.Curve = ecc.BN254
 p, err := setup.SetupAll(p)
 ```
 
+### Commitment Schemes
+
+The commitment scheme used for note commitments, type commitments, and migration salted value
+commitments is configurable at setup time via `PublicParams.CommitmentScheme` (`commitment_scheme` in
+`snarkpp.proto`; omitted on the wire when set to the default `poseidon2` for backward compatibility).
+
+| `CommitmentScheme` | Construction | Wire size | Notes |
+|--------------------|--------------|-----------|-------|
+| `poseidon2` (default) | Width-3 / width-2 Poseidon2 Davies-Meyer compression | 32 B | Fewest constraints; default PLONK SRS domain `2^15` |
+| `mimc` | gnark MiMC over the curve's scalar field `Fr` | 32 B | Algebraic SNARK-friendly; default PLONK SRS domain `2^15` |
+| `pedersen` | Embedded twisted Edwards Pedersen (Jubjub on BLS12-381, Baby Jubjub on BN254): `v·V + t·T + r·R` (note), `t·T + r_t·R` (type), `v·V + s·R` (migration) | 64 B (`X \|\| Y`) | Fixed-base 2-bit windowed scalar-mul with shared `t·T` per action (~21k SCS constraints for 2-in/2-out 64-bit transfer); default PLONK SRS domain `2^17` |
+| `sha256` | SHA-256 over canonical 32-byte big-endian field elements, digest reduced mod `r` | 32 B | Bit-oriented (~250k–300k SCS constraints/commitment); default PLONK SRS domain `2^21` |
+| `sha3` | SHA3-256 over canonical 32-byte big-endian field elements, digest reduced mod `r` | 32 B | Bit-oriented; default PLONK SRS domain `2^21` |
+| `keccak256` | Legacy Keccak-256 over canonical 32-byte big-endian field elements, digest reduced mod `r` | 32 B | Bit-oriented; default PLONK SRS domain `2^21` |
+
+All six commitment schemes are implemented with plain PLONK gates only (no `api.Commit` / BSB22
+commitments), so they are compatible with `plonk` and `plonkfri`. Note that serialized `plonkfri`
+keys still enforce a `2^17` row cap (`MaxLogSize`) on decode.
 ## Ownership Authorization
 
 The driver decides whether a token is owned by a local wallet (`IsMine`), was issued by a local issuer (`Issued`), and whether this node is an auditor (`AmIAnAuditor`) through `common.NewStandardAuthorization` (`token/core/common/authorization.go`), the same chain fabtoken and zkatdlog use. The chain is first-match-wins. The type-gated htlc, multisig and boolpolicy authorizations run first and record escrow-typed tokens under prefixed ownership ids (`htlc.sender<wallet>`, `htlc.recipient<wallet>`, `escrow<wallet>`, `policy<wallet>`). The wallet-based authorization runs last as the catch-all for plain owners. If it ran first, it would claim an escrow token whose composite identity is bound to a wallet under that wallet id and drop its ownership entries. See [Identity Service](https://github.com/LFDT-Panurus/panurus/blob/main/docs/services/identity.md) for how to add a new escrow type. The ordering is covered by `TestAuthorizationOrder_BoundPolicyIdentity` in `token/services/ttx/boolpolicy/auth_test.go`.
@@ -794,7 +812,8 @@ expiry, so the vectors stay valid.
 ## Public Parameters
 
 ZKAT-SNARK public parameters (`x/token/core/zkatsnark/nogh/v1/pp.PublicParams`, driver identifier
-`zkatsnark.v1`) carry the proof system, the SNARK curve, `MaxBits`, the precision, the idemix issuer
+`zkatsnark.v1`) carry the proof system, the SNARK curve, the commitment scheme (`CommitmentScheme`),
+`MaxBits`, the precision, the idemix issuer
 public keys, the issuer and auditor identities, extras, and the proving and verification keys of the
 spend and output circuits (plus the universal KZG SRS for `plonk`). The circuit keys make a file several MB in size.
 
@@ -805,8 +824,8 @@ spend and output circuits (plus the universal KZG SRS for `plonk`). The circuit 
 produce the circuit keys. Both [`tokengen`](../../x/integration/cmd/tokengen/README.md) and the NWO generator
 (`x/integration/nwo/token/generators/pp/zkatsnarkv1`) use it. `GeneratePublicParams` requires at
 least one idemix issuer public key, and rejects a `MaxBits` outside `1..64` and a precision greater
-than `MaxBits` (a zero precision means `MaxBits`). `setup.ParseProofSystem` and `setup.ParseCurve`
-parse proof system and curve names.
+than `MaxBits` (a zero precision means `MaxBits`). `setup.ParseProofSystem`, `setup.ParseCurve`, and
+`setup.ParseCommitmentScheme` parse proof system, curve, and commitment scheme names.
 
 ```bash
 tokengen gen zkatsnark.v1 \
@@ -823,6 +842,7 @@ tokengen gen zkatsnark.v1 \
 | `-a`, `--auditors` | none | Auditor MSP directories (X.509) |
 | `-p`, `--proof-system` | `plonk` | `plonk` or `plonkfri` |
 | `-c`, `--curve` | `bls12_381` | `bn254` or `bls12_381` (`plonkfri` needs `bn254`) |
+| `--commitment-scheme` | `poseidon2` | Commitment scheme: `poseidon2`, `mimc`, `sha256`, `sha3`, `keccak256` or `pedersen` |
 | `-b`, `--bits` | `64` | `MaxBits`, the bit length of a token value (`1..64`); it shapes the circuits |
 | `--precision` | `0` (= `--bits`) | Token quantity precision, at most `--bits` |
 | `-l`, `--lazer` | none | Lazer issuer directories, each with `msp/IssuerPublicKey` (or `IssuerPublicKey`); optional, earlier keys preferred |

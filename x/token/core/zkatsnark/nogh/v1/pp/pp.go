@@ -96,6 +96,11 @@ type PublicParams struct {
 	// Curve is the outer pairing curve. BLS12-381 or BN254.
 	Curve ecc.ID
 
+	// CommitmentScheme selects the commitment scheme used for note, value, and
+	// type commitments: "poseidon2" (default), "mimc", "sha256", "sha3",
+	// "keccak256", or "pedersen".
+	CommitmentScheme string
+
 	// ── Circuit keys ────────────────────────────────────────────────────────
 	// Populated once, offline, by setup.SetupAll. Proving keys are
 	// distributed to clients (out-of-band or via the TMS); verification
@@ -237,9 +242,9 @@ func (pp *PublicParams) SetAuditors(ids []driver.Identity) error {
 func (pp *PublicParams) String() string {
 	return fmt.Sprintf(
 		"zkatsnark public params [label=%s version=%d proofSystem=%s curve=%s "+
-			"maxBits=%d graphHiding=%v certifier=%q auditors=%d issuers=%d]",
+			"commitmentScheme=%s maxBits=%d graphHiding=%v certifier=%q auditors=%d issuers=%d]",
 		pp.Label, pp.SchemeVersion, pp.ProofSystem, pp.Curve,
-		pp.MaxBits, pp.GraphHidingEnabled, pp.CertifierID,
+		pp.CommitmentScheme, pp.MaxBits, pp.GraphHidingEnabled, pp.CertifierID,
 		len(pp.AuditorIdentities), len(pp.IssuerIdentities),
 	)
 }
@@ -273,6 +278,13 @@ func (pp *PublicParams) Serialize() ([]byte, error) {
 		}
 	}
 
+	// Omit the default commitment scheme on the wire so parameters using
+	// poseidon2 remain byte-for-byte compatible with prior serializations.
+	scheme := pp.CommitmentScheme
+	if scheme == params.DefaultCommitmentScheme {
+		scheme = ""
+	}
+
 	raw, err := proto.Marshal(&snarkpp.PublicParameters{
 		Label:                  pp.Label,
 		SchemeVersion:          uint32(pp.SchemeVersion), // #nosec G115
@@ -283,6 +295,7 @@ func (pp *PublicParams) Serialize() ([]byte, error) {
 		PrecisionValue:         pp.PrecisionValue,
 		ProofSystem:            pp.ProofSystem,
 		Curve:                  uint64(pp.Curve), // #nosec G115
+		CommitmentScheme:       scheme,
 		PkMigration:            pp.PKMigration,
 		VkMigration:            pp.VKMigration,
 		PlonkSrs:               pp.PlonkSRS,
@@ -354,6 +367,11 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 		}
 	}
 
+	scheme := pb.CommitmentScheme
+	if scheme == "" {
+		scheme = params.DefaultCommitmentScheme
+	}
+
 	p := &PublicParams{
 		Label:                  pb.Label,
 		SchemeVersion:          driver.TokenDriverVersion(pb.SchemeVersion),
@@ -364,6 +382,7 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 		PrecisionValue:         pb.PrecisionValue,
 		ProofSystem:            pb.ProofSystem,
 		Curve:                  ecc.ID(pb.Curve), // #nosec G115
+		CommitmentScheme:       scheme,
 		PKMigration:            pb.PkMigration,
 		VKMigration:            pb.VkMigration,
 		PlonkSRS:               pb.PlonkSrs,
@@ -416,6 +435,11 @@ func (pp *PublicParams) Validate() error {
 	}
 	if pp.ProofSystem == "plonkfri" && pp.Curve != ecc.BN254 {
 		return errors.Errorf("pp: ProofSystem %q supports only Curve %s, got %s", pp.ProofSystem, ecc.BN254, pp.Curve)
+	}
+	switch pp.CommitmentScheme {
+	case params.CommitmentPoseidon2, params.CommitmentMiMC, params.CommitmentSHA256, params.CommitmentSHA3, params.CommitmentKeccak256, params.CommitmentPedersen:
+	default:
+		return errors.Errorf("pp: unsupported CommitmentScheme %q", pp.CommitmentScheme)
 	}
 	if pp.MaxBits <= 0 {
 		return errors.Errorf("pp: MaxBits must be positive, got %d", pp.MaxBits)
@@ -480,6 +504,7 @@ func DefaultPublicParams() *PublicParams {
 		SchemeVersion:      1,
 		ProofSystem:        params.DefaultProofSystem,
 		Curve:              params.DefaultCurve,
+		CommitmentScheme:   params.DefaultCommitmentScheme,
 		MaxBits:            params.DefaultMaxBits,
 		GraphHidingEnabled: false,
 		CertifierID:        "",

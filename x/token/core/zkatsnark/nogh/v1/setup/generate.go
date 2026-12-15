@@ -24,6 +24,17 @@ const (
 	ProofSystemPlonkFRI = "plonkfri"
 )
 
+// Supported commitment scheme identifiers, as stored in
+// pp.PublicParams.CommitmentScheme.
+const (
+	CommitmentPoseidon2 = params.CommitmentPoseidon2
+	CommitmentMiMC      = params.CommitmentMiMC
+	CommitmentSHA256    = params.CommitmentSHA256
+	CommitmentSHA3      = params.CommitmentSHA3
+	CommitmentKeccak256 = params.CommitmentKeccak256
+	CommitmentPedersen  = params.CommitmentPedersen
+)
+
 // GenerateOptions configures GeneratePublicParams. Zero values fall back to
 // the defaults of pp.DefaultPublicParams().
 type GenerateOptions struct {
@@ -33,6 +44,8 @@ type GenerateOptions struct {
 	ProofSystem string
 	// Curve is the outer SNARK curve (BN254 or BLS12-381). ecc.UNKNOWN means params.DefaultCurve.
 	Curve ecc.ID
+	// CommitmentScheme is one of poseidon2, mimc, sha256, sha3, keccak256, pedersen. Empty means params.DefaultCommitmentScheme.
+	CommitmentScheme string
 	// MaxBits bounds the token value range inside the circuits. Zero means params.DefaultMaxBits.
 	MaxBits int
 	// Precision is the token quantity precision. Zero means MaxBits.
@@ -73,6 +86,13 @@ func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 	}
 	if opts.Curve != ecc.UNKNOWN {
 		p.Curve = opts.Curve
+	}
+	if opts.CommitmentScheme != "" {
+		cs, err := ParseCommitmentScheme(opts.CommitmentScheme)
+		if err != nil {
+			return nil, err
+		}
+		p.CommitmentScheme = cs
 	}
 	if opts.MaxBits < 0 {
 		return nil, errors.Errorf("setup: MaxBits must be positive, got %d", opts.MaxBits)
@@ -135,4 +155,15 @@ func ParseCurve(s string) (ecc.ID, error) {
 	}
 
 	return id, nil
+}
+
+// ParseCommitmentScheme normalizes and validates a commitment scheme name
+// (poseidon2, mimc, sha256, sha3, keccak256, or pedersen, case-insensitive).
+func ParseCommitmentScheme(s string) (string, error) {
+	cs, err := params.ParseCommitmentScheme(s)
+	if err != nil {
+		return "", errors.Wrap(err, "setup")
+	}
+
+	return cs, nil
 }

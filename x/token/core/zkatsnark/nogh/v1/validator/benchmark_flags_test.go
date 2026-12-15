@@ -12,12 +12,20 @@ import (
 	mathlib "github.com/IBM/mathlib"
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
 )
 
 // defaultBenchmarkProofSystem is used when -proof_system is not set.
 const defaultBenchmarkProofSystem = "plonk"
 
-var benchProofSystem = flag.String("proof_system", "", "ZK proof system to benchmark: plonk or plonkfri (default plonk)")
+// defaultBenchmarkCommitmentScheme is used when -commitment_scheme is not set.
+const defaultBenchmarkCommitmentScheme = setup.CommitmentPoseidon2
+
+var (
+	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk or plonkfri (default plonk)")
+	benchCommitmentScheme = flag.String("commitment_scheme", "", "commitment scheme to benchmark: poseidon2, mimc, sha256, sha3, keccak256 or pedersen (default poseidon2)")
+)
 
 // benchmarkProofSystem returns the proof system selected via the
 // -proof_system flag, falling back to defaultBenchmarkProofSystem when the
@@ -34,6 +42,18 @@ func benchmarkProofSystem() (string, error) {
 	default:
 		return "", errors.Errorf("invalid proof_system [%s]: want plonk or plonkfri", str)
 	}
+}
+
+// benchmarkCommitmentScheme returns the in-circuit hash function selected via the
+// -commitment_scheme flag, falling back to defaultBenchmarkCommitmentScheme when the
+// flag is not set.
+func benchmarkCommitmentScheme() (string, error) {
+	str := *benchCommitmentScheme
+	if len(str) == 0 {
+		return defaultBenchmarkCommitmentScheme, nil
+	}
+
+	return setup.ParseCommitmentScheme(str)
 }
 
 // curveFromCaseID maps a benchmark.Case's mathlib CurveID (selected via the

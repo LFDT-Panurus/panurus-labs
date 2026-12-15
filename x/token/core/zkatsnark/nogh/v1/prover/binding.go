@@ -14,10 +14,14 @@ import (
 	"sort"
 
 	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark/frontend"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/poseidon2"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 )
 
 // domainSeparator prevents an action hash produced by this scheme from being
@@ -136,7 +140,7 @@ func BuildActionWitness(
 	if len(snarkInputs)+len(migInputs)+len(outputs) == 0 {
 		return nil, errors.New("prover: action circuit requires at least one input or output")
 	}
-	cc, err := newCurveCtx(curve)
+	cc, err := newCurveCtx(curve, "")
 	if err != nil {
 		return nil, err
 	}
@@ -200,4 +204,124 @@ func BuildActionWitness(
 	assign.TypeRandomness = tr
 
 	return assign, nil
+}
+
+// BuildPedersenActionWitness constructs a variable-arity PedersenActionCircuit
+// assignment when PublicParams.CommitmentScheme == "pedersen".
+func BuildPedersenActionWitness(
+	curve ecc.ID,
+	maxBits int,
+	tokenType string,
+	typeRandomnessBytes []byte,
+	typeCommitmentBytes []byte,
+	snarkInputs []NoteWitness,
+	migInputs []MigWitness,
+	outputs []NoteWitness,
+	publicValueDelta uint64,
+	actionHash []byte,
+) (*circuit.PedersenActionCircuit, error) {
+	if len(snarkInputs)+len(migInputs)+len(outputs) == 0 {
+		return nil, errors.New("prover: action circuit requires at least one input or output")
+	}
+	cc, err := newCurveCtx(curve, params.CommitmentPedersen)
+	if err != nil {
+		return nil, err
+	}
+	es, err := edwards.ForCurve(curve)
+	if err != nil {
+		return nil, errors.Wrap(err, "prover: edwards curve")
+	}
+
+	tr, err := cc.canonical(typeRandomnessBytes)
+	if err != nil {
+		return nil, errors.Wrap(err, "prover: invalid type randomness")
+	}
+	tcX, tcY, err := es.CheckPointBytes(typeCommitmentBytes)
+	if err != nil {
+		return nil, errors.Wrap(err, "prover: invalid pedersen type commitment")
+	}
+
+	assign := circuit.NewPedersenActionCircuit(len(snarkInputs), len(migInputs), len(outputs), maxBits)
+	for i, in := range snarkInputs {
+		cmX, cmY, err := es.CheckPointBytes(in.CommitmentBytes)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prover: invalid input %d pedersen commitment", i)
+		}
+		r, err := cc.fromBytes(in.RandomnessBytes)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prover: invalid input %d randomness", i)
+		}
+		assign.CommitmentsInX[i] = cmX
+		assign.CommitmentsInY[i] = cmY
+		assign.InValues[i] = new(big.Int).SetUint64(in.Value)
+		assign.InRandomness[i] = r
+	}
+	for k, m := range migInputs {
+		vcX, vcY, err := es.CheckPointBytes(m.VHBytes)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prover: invalid migration input %d pedersen value commitment", k)
+		}
+		s, err := cc.canonical(m.SaltBytes)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prover: invalid migration input %d salt", k)
+		}
+		assign.MigValueCommitInX[k] = vcX
+		assign.MigValueCommitInY[k] = vcY
+		assign.MigValues[k] = new(big.Int).SetUint64(m.Value)
+		assign.MigSalts[k] = s
+	}
+	for j, out := range outputs {
+		cmX, cmY, err := es.CheckPointBytes(out.CommitmentBytes)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prover: invalid output %d pedersen commitment", j)
+		}
+		r, err := cc.fromBytes(out.RandomnessBytes)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prover: invalid output %d randomness", j)
+		}
+		assign.CommitmentsOutX[j] = cmX
+		assign.CommitmentsOutY[j] = cmY
+		assign.OutValues[j] = new(big.Int).SetUint64(out.Value)
+		assign.OutRandomness[j] = r
+	}
+
+	hashHi, hashLo := SplitActionHash(actionHash)
+	assign.TypeCommitmentX = tcX
+	assign.TypeCommitmentY = tcY
+	assign.PublicValueDelta = new(big.Int).SetUint64(publicValueDelta)
+	assign.ActionHashHi = hashHi
+	assign.ActionHashLo = hashLo
+	assign.TokenType = new(big.Int).SetBytes(cc.suite.EncodeTokenType(tokenType))
+	assign.TypeRandomness = tr
+
+	return assign, nil
+}
+
+//nolint:ireturn // dispatches between ActionCircuit and PedersenActionCircuit
+func buildActionCircuitWitness(
+	publicParams *pp.PublicParams,
+	tokenType string,
+	typeRandomnessBytes []byte,
+	typeCommitmentBytes []byte,
+	snarkInputs []NoteWitness,
+	migInputs []MigWitness,
+	outputs []NoteWitness,
+	publicValueDelta uint64,
+	actionHash []byte,
+) (frontend.Circuit, error) {
+	if params.IsPedersen(publicParams.CommitmentScheme) {
+		return BuildPedersenActionWitness(
+			publicParams.Curve, publicParams.MaxBits,
+			tokenType, typeRandomnessBytes, typeCommitmentBytes,
+			snarkInputs, migInputs, outputs,
+			publicValueDelta, actionHash,
+		)
+	}
+
+	return BuildActionWitness(
+		publicParams.Curve, publicParams.MaxBits,
+		tokenType, typeRandomnessBytes, typeCommitmentBytes,
+		snarkInputs, migInputs, outputs,
+		publicValueDelta, actionHash,
+	)
 }

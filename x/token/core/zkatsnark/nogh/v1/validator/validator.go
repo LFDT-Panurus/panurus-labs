@@ -97,24 +97,24 @@ func (v *Validator) ValidateTransfer(a *snarktoken.TransferAction) error {
 	if a == nil {
 		return errors.Wrap(ErrMalformedAction, "nil transfer action")
 	}
-	if err := validateTransferActionShape(a); err != nil {
+	if err := validateTransferActionShape(a, v.pp.CommitmentScheme); err != nil {
 		return err
 	}
 	if a.HasDLogSpends() {
 		return v.validateDLogTransfer(a)
 	}
 
-	decodedInputs, err := decodeAllSpends(a.Inputs, v.pp.Curve)
+	decodedInputs, err := decodeAllSpends(a.Inputs, v.pp.Curve, v.pp.CommitmentScheme)
 	if err != nil {
 		return err
 	}
 
-	decodedOutputs, err := decodeAllOutputs(a.Outputs, v.pp.Curve)
+	decodedOutputs, err := decodeAllOutputs(a.Outputs, v.pp.Curve, v.pp.CommitmentScheme)
 	if err != nil {
 		return err
 	}
 
-	actionTC, err := decodeScalar(v.pp.Curve, a.TypeCommitment)
+	actionTC, _, err := decodeCommitment(v.pp.Curve, v.pp.CommitmentScheme, a.TypeCommitment)
 	if err != nil {
 		return errors.Wrapf(err, "validator: TypeCommitment")
 	}

@@ -139,8 +139,8 @@ func (a *IssueAction) Validate() error {
 	if err := a.validateInputs(); err != nil {
 		return err
 	}
-	if len(a.TypeCommitment) != fieldElementLen {
-		return errors.Errorf("issue action: TypeCommitment must be %d bytes, got %d", fieldElementLen, len(a.TypeCommitment))
+	if !isValidCommitmentLen(len(a.TypeCommitment)) {
+		return errors.Errorf("issue action: TypeCommitment must be %d or %d bytes, got %d", fieldElementLen, pedersenLen, len(a.TypeCommitment))
 	}
 	if len(a.TotalValue) != fieldElementLen {
 		return errors.Errorf("issue action: TotalValue must be %d bytes, got %d", fieldElementLen, len(a.TotalValue))
@@ -206,8 +206,8 @@ func (a *IssueAction) CheckUpgradeInputKinds() error {
 			return errors.Wrapf(ErrInvalidUpgradeInput, "fabtoken input [%d] carries a migration proof", i)
 		}
 		if in.Migration != nil {
-			if len(in.Migration.ValueHashIn) != fieldElementLen {
-				return errors.Wrapf(ErrInvalidUpgradeInput, "ZKAT-DLOG input [%d] ValueHashIn must be %d bytes, got %d", i, fieldElementLen, len(in.Migration.ValueHashIn))
+			if !isValidCommitmentLen(len(in.Migration.ValueHashIn)) {
+				return errors.Wrapf(ErrInvalidUpgradeInput, "ZKAT-DLOG input [%d] ValueHashIn must be %d or %d bytes, got %d", i, fieldElementLen, pedersenLen, len(in.Migration.ValueHashIn))
 			}
 			if len(in.Migration.MigrationProof) == 0 {
 				return errors.Wrapf(ErrInvalidUpgradeInput, "ZKAT-DLOG input [%d] MigrationProof must not be empty", i)
