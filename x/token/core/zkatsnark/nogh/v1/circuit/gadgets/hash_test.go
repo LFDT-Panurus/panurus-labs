@@ -127,5 +127,9 @@ func TestHashGadgets_UnsupportedHash(t *testing.T) {
 
 	_, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &multiHashCircuit{CommitmentScheme: "unknown-hash"})
 	require.Error(t, err)
+	require.Contains(t, err.Error(), "unsupported commitment scheme")
+
+	_, err = frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &multiHashCircuit{CommitmentScheme: params.CommitmentPedersen})
+	require.Error(t, err)
 	require.Contains(t, err.Error(), "unsupported hash function")
 }
