@@ -14,17 +14,17 @@ it endorses a request, how it [upgrades tokens](#token-upgrades) created by othe
 
 ## Proof Systems
 
-The `zkatsnark` driver (`x/token/core/zkatsnark/nogh/v1`) proves its spend, output and migration
-circuits with [gnark](https://github.com/consensys/gnark). The proof system is selected by the
+The `zkatsnark` driver (`x/token/core/zkatsnark/nogh/v1`) proves its unified variable-arity
+`ActionCircuit` and (for ZKAT-DLOG upgrades) `MigrationCircuit` with
+[gnark](https://github.com/consensys/gnark). The proof system is selected by the
 `ProofSystem` field of the public parameters (`proof_system` in `snarkpp.proto`) and is routed through
 a single abstraction, `crypto/backend.ProofSystemBackend`
 (`Setup`, `NewProvingKey`, `NewVerifyingKey`, `Prove`, `Verify`).
 
-| `ProofSystem` | Curves | Arithmetization | Trusted setup | Proof size (spend/output, BN254) |
-|---------------|--------|-----------------|---------------|----------------------------------|
-| `groth16`     | BLS12-381, BN254 | R1CS | per circuit | ~164 B |
-| `plonk`       | BLS12-381, BN254 | SparseR1CS | universal KZG SRS | ~520 B |
-| `plonkfri`    | BN254 only       | SparseR1CS | none (transparent) | ~841 KiB |
+| `ProofSystem` | Curves | Arithmetization | Trusted setup | Proof size (per action, 2×2 BN254) |
+|---------------|--------|-----------------|---------------|------------------------------------|
+| `plonk`       | BLS12-381, BN254 | SparseR1CS | universal KZG SRS | ~520 B (1 proof/action) |
+| `plonkfri`    | BN254 only       | SparseR1CS | none (transparent) | ~790 KiB (1 proof/action) |
 
 ### `plonkfri`
 
@@ -51,55 +51,47 @@ parameters generated with the fork remain valid.
   BLS12-381-only, so ZKAT-DLOG upgrades are unavailable with `plonkfri`: `pp.Validate` and
   `setup.CompileMigrationCircuit` refuse the combination.
 - **Plain PLONK gates only.** `plonkfri` does not support BSB22 commitments (`api.Commit`). Circuits
-  must not use gadgets built on it, such as emulated-field multiplication, the range checker's
-  commitment variant, or `twistededwards.ScalarMul` (whose FakeGLV decomposition check is an emulated
-  multiplication). `gadgets.ValueCommitCircuit` therefore computes `v·V + rcv·R` with a single
-  `DoubleBaseScalarMul`, which uses no commitments. This circuit is shared by all proof systems, so
-  the keys of every proof system differ from those generated before this change.
-- **Large proofs.** A proof is about 841 KiB, roughly 1600x a `plonk` proof, and proving takes about
-  2.5x longer. Verifying keys are tiny (172 B) but proving keys are about 3 MiB for the output circuit.
-  Loading a proving key (`NewProvingKey`) recomputes the derived key material and is about 6x slower
-  than for `plonk`, so load it once per key, as `prepared` already does.
-- **Resource limits.** `driver.ResourceLimits.MaxProofBytes` defaults to 128 KiB and is enforced by the
-  zkatdlog driver, not by zkatsnark. If you add such a check to zkatsnark, it must be per proof
-  system, otherwise it rejects every `plonkfri` proof.
-  The request-level limits do apply to zkatsnark: a `plonkfri` transfer carries one ~841 KiB proof
-  per input and output, so operators must raise `maxRequestBytes` and `maxActionBytes` under
-  `token.validation.limits` (see [Driver wiring](#driver-wiring)); the defaults (256 KiB per action)
-  reject `plonkfri` requests.
+  must not use gadgets built on it, such as emulated-field multiplication or the range checker's
+  commitment variant. All native commitments (note, type, and migration salted value hash) use direct
+  width-2 Poseidon2 compression (`std/permutation/poseidon2`) with plain PLONK gates only.
+- **Proof size.** Because every transfer or issue action emits a **single** `ActionCircuit` proof
+  (and UTXOs store only `CommitmentOut` and `Recipient`, with no per-output proofs), a `plonkfri`
+  transfer carries one ~720–850 KiB proof total instead of one per input and output. Operators must
+  still raise `maxRequestBytes` and `maxActionBytes` under `token.validation.limits` (see
+  [Driver wiring](#driver-wiring)) above the 256 KiB default for `plonkfri`.
 
 #### Parameter bounds and decoding hardening
 
-- **`MaxBits` is limited to 1..64.** Token values are `uint64` throughout, and value balance is checked by a
-  Schnorr binding signature over the sum of value commitments, i.e. modulo the Edwards subgroup order
-  (about 2^250). A `MaxBits` near 243 or more would let value sums wrap that order and inflate the supply, so
-  `pp.Validate` and the `setup.Compile*Circuit` functions reject anything above 64.
-- **Spend range check.** `SpendCircuit` range-checks `Value` against `MaxBits`, like `OutputCircuit`. The value
-  commitment uses `DoubleBaseScalarMul`, which reduces the scalar modulo the subgroup order, so a value and that
-  value plus the order open the same commitment; the range check removes the ambiguity. The note commitment
-  already pins the value, so this is defence in depth. It changes the spend constraint system, so spend keys of
-  existing public parameters must be regenerated.
-- **Output public inputs.** `OutputCircuit`'s four public inputs (`CommitmentOut`, `ValueCommitOutX/Y`,
-  `TypeCommitment`) must be tagged `gnark:",public"`, with the leading comma. gnark reads the text before the
-  first comma as the field name, so `gnark:"public"` left them secret. The output verifying key then bound no
-  public input, and the validator's public-only witness (`publicWitnessForOutput`) was empty, so an output proof
-  verified against any commitment. The tag is fixed, which changes the output constraint system, so output keys
-  of existing public parameters must be regenerated (`setup.SetupAll`). `TestOutputCircuitPublicInputs`,
-  `TestOutputCircuitRejectsTamperedPublicWitness` (`nogh/v1/circuit`) and
-  `TestPublicWitnessForOutput_BindsAllPublicInputs` (`nogh/v1/validator`) pin the layout.
+- **`MaxBits` is limited to 1..64.** Token values are `uint64` throughout, and value balance is checked in
+  `ActionCircuit` over the scalar field `Fr` (modulus ~2^253.6 on BN254, ~2^254.8 on BLS12-381).
+  Keeping each leaf value below 2^64 guarantees that sums never wrap modulo `Fr`, so modular equality
+  implies exact integer equality. `pp.Validate` and `setup.Compile*Circuit` reject anything above 64.
+- **Unified monolithic `ActionCircuit(snarkIn, migIn, out)`.** Every transfer and issue action is proven
+  by a single variable-arity `ActionCircuit` proof that enforces input note openings and range checks,
+  output note openings and `[1, 2^MaxBits)` range checks, value conservation, single shared
+  `TypeCommitment` (enforcing type homogeneity via a shared `TokenType` wire), and direct public-input
+  binding to `ActionHashHi`/`ActionHashLo` (bound in the PLONK / PLONK-FRI Fiat-Shamir transcript and
+  `PI(X)` without a separate `BindingTag` hash). Commitments use Poseidon2 feed-forward compression
+  (ePrint 2023/323, Section 4.1) with bit-251 domain packing (`NoteCommitment`: 1 width-3 `NoteCompress`
+  perm, `ValueHash`: 1 width-2 `Compress` perm, `TypeCommitment`: 1 width-2 `Compress` perm).
+  `plonk` compiles and indexes `ActionCircuit` on demand from `PublicParams.PlonkSRS` (default domain
+  `2^15`), while `plonkfri` indexes circuits transparently with zero stored keys. Both provers and
+  verifiers cache per-arity keys in `prepared`.
+- **Optimized `MigrationCircuit`.** Because `CommitmentPedersen` and `TokenTypePed` are public and `G[0]`,
+  `G[1]` are compile-time constants, prover and validator precompute `AdjustedCommitment = CommitmentPedersen -
+  TokenTypePed·G[0] + 2^MaxBits·G[1]` natively in BLS12-381 G1 outside the circuit. `MigrationCircuit` proves
+  `AdjustedCommitment == (Value + 2^MaxBits)·G[1] + RandomnessPed·G[2]` using 3-limb packed signed-symmetry
+  fixed-base combs (`w=8`) with implicit-`y` chain additions, a native BLS12-381 `Fr` `RandomnessPed` scalar,
+  and an explicit `dx != 0` guard on the final chord addition—bringing `MaxBits = 64` to 130,832 SCS
+  constraints (PLONK FFT domain `2^17 = 131,072`).
 - **Trailing bytes are rejected** for proving keys, verifying keys and proofs of every proof system
   (`backend.ErrTrailingBytes`); gnark's decoders alone stop at the end of the object and ignore the rest, which
   makes the encoding malleable.
 - **Domain size cap.** A plonkfri verifying key is a few bytes, but decoding it builds the FRI evaluation domain
-  (about 16 points per unit of circuit size). The decoder rejects circuits above 2^17 (the real spend and output
-  circuits are 2^14), which bounds the allocation to about 0.4 GB.
+  (about 16 points per unit of circuit size). The decoder rejects circuits above 2^17, which bounds the
+  allocation to about 0.4 GB.
 - **`TotalValue`** of an issue action must fit in 64 bits; a field element above that is rejected rather than
   truncated.
-- **Binding signature and action hash hardening.** `ComputeActionHash` length-prefixes the input count,
-  output count, and each commitment so distinct input/output splits cannot collide (breaking change for
-  existing binding signatures; golden regression vectors regenerated). `edwards.Curve.Verify` and
-  `DeserializeSignature` reject identity `R`, identity `pk`, off-curve `pk`, and small-subgroup `pk`, and
-  `Sign`/`SignBinding` wipe secret scalars and nonces after use.
 - **Public parameter envelope hardening.** `pp.DeserializePublicParams` rejects out-of-range curve IDs
   before casting and verifies `container.Identifier` matches the driver identifier.
 
@@ -185,7 +177,7 @@ multisig and policy owners are delegated to their typed deserializers, as in ZKA
 - `IssueMetadata.Match` holds: the action is well formed, and the input count, output count, extra
   signers and issuer all match;
 - every output has metadata and an owner (an issue cannot redeem);
-- every output note opens the output's `CommitmentOut`, i.e. `MiMC(value, type, randomness)`;
+- every output note opens the output's `CommitmentOut`, i.e. `Poseidon2(value, enc(type), randomness)`;
 - every note has the action's cleartext `TokenType`. For a plain issue the validator does not bind
   this label to `TypeCommitment`: without an auditor, the label is not authoritative;
 - every note's `Issuer` is the action's issuer. The commitment does not bind it, but the token
@@ -282,21 +274,17 @@ The code is in `x/token/core/zkatsnark/nogh/v1`. Paths below are relative to it.
 
 A ZKAT-SNARK note is `{v, t, r}`: value, token type and randomness. Its ledger output carries:
 
-- `cm = MiMC(v, enc(t), r)`, the note commitment;
-- `cv = v·V + rcv·R`, a value commitment on the embedded Edwards curve;
-- `tc = MiMC(enc(t), tr)`, a type commitment, with `tr` shared by every input and output of an
+- `cm = Poseidon2(v, enc(t), r)`, the note commitment;
+- `vh = Poseidon2(DOM_VH, v, r_v)`, the domain-separated salted value hash;
+- `tc = Poseidon2(enc(t), tr)`, a type commitment, with `tr` shared by every input and output of an
   action.
 
-`enc(t)` is `mimc.TokenTypeBytes(t)`, the first 31 bytes of `SHA-256("zkatsnark/token-type/v1" ‖ t)`.
+`enc(t)` is `poseidon2.TokenTypeBytes(t)`, the first 31 bytes of `SHA-256("zkatsnark/token-type/v1" ‖ t)`.
 It is always a canonical field element on BN254 and BLS12-381, and it is injective up to SHA-256
-collisions. An earlier encoding, the type bytes reduced mod r, mapped `"\x00USD"` and `"USD"` (or
-any two types congruent mod r) to the same commitment.
+collisions.
 
-**Breaking change.** ZKAT-SNARK notes and type commitments created with the earlier encoding
-cannot be spent after this change. Their commitments no longer open with `enc(t)`, so their spend
-proofs fail. A network that already holds such notes must re-issue them.
-
-A transfer conserves value through the binding signature over `Σcv_in − Σcv_out`. It keeps one
+A transfer conserves value through the action-bound `BalanceProof` (a variable-arity `BalanceCircuit`
+enforcing `Σv_in + PublicValueDelta == Σv_out` and binding `ActionHash` via `BindingTag`). It keeps one
 type through the shared `tc`, which every spend and output proof opens.
 
 ### Which fabtoken formats take which path
@@ -354,11 +342,11 @@ fabtoken's owner.
 
 ```
 SpendDescription {
-  CommitmentIn       = MiMC(v, enc(t), r)   // as for any input
-  ValueCommitInX/Y   = v·V + rcv·R
-  TypeCommitment     = MiMC(enc(t), tr)
+  CommitmentIn       = Poseidon2(v, enc(t), r)   // as for any input
+  ValueHashIn        = Poseidon2(DOM_VH, v, r_v)
+  TypeCommitment     = Poseidon2(enc(t), tr)
   SpendProof         = SpendCircuit proof
-  UpgradeRandomness  = r                    // only for an upgraded fabtoken
+  UpgradeRandomness  = r                         // only for an upgraded fabtoken
 }
 ```
 
@@ -540,8 +528,8 @@ For an **in-place ZKAT-DLOG transfer**:
   and verifies the owner's signature and the binding signature across all inputs (mixing ZKAT-DLOG,
   fabtoken, and ZKAT-SNARK inputs of the same type is supported).
 - `tokengen gen zkatsnark.v1 --legacy-dlog <path>` embeds serialized BLS12-381 ZKAT-DLOG public
-  parameters and runs `setup.SetupMigration`. Because the Groth16 migration proving key (~72k
-  constraints on BLS12-381) makes the serialized public parameters ~33 MiB, nodes distributing them
+  parameters and runs `setup.SetupMigration`. Because the migration proving key (~72k
+  constraints on BLS12-381) makes the serialized public parameters large, nodes distributing them
   over FSC's P2P layer must raise `fsc.p2p.maxRecvMsgSize` and `fsc.p2p.maxSendMsgSize` above the
   10 MiB default (e.g. 64 MiB). Integration test `T19` switches a Chaguar network from 32-bit
   BLS12-381 `zkatdlog` to 32-bit BLS12-381 `zkatsnark` and spends the legacy ZKAT-DLOG tokens in
@@ -564,7 +552,7 @@ For an **in-place ZKAT-DLOG transfer**:
   generators and fills `PKMigration`/`VKMigration`. It is not part of `SetupAll`.
 - **Curves and proof systems.** Both deployments must be on BLS12-381: the ZKAT-SNARK `Curve` must be
   `BLS12_381`, and the ZKAT-DLOG curve one of `BLS12_381`, `BLS12_381_GURVY`, `BLS12_381_BBS` and
-  `BLS12_381_BBS_GURVY`. The proof system must be `groth16` or `plonk`, not `plonkfri`. ZKAT-DLOG
+  `BLS12_381_BBS_GURVY`. The proof system must be `plonk`, not `plonkfri`. ZKAT-DLOG
   deployments on BN254 (the tokengen and NWO default) cannot be upgraded.
 - **Fail closed.** `pp.Validate` refuses migration keys without ZKAT-DLOG parameters, and ZKAT-DLOG
   parameters that are malformed, on another curve, combined with a non-BLS12-381 ZKAT-SNARK curve or
@@ -750,9 +738,8 @@ Each configuration has its own directory, `<proof system>-<curve>-<MaxBits>`:
 
 | Directory | Why it is in the matrix | Cases |
 |-----------|-------------------------|-------|
-| `groth16-bn254-16`     | groth16 on BN254 with a small range check | all |
-| `groth16-bls12_381-64` | the production default (`pp.DefaultPublicParams`) | all |
-| `plonk-bls12_381-16`   | plonk with a universal KZG SRS | all |
+| `plonk-bn254-16`       | plonk on BN254 with a small range check | all |
+| `plonk-bls12_381-64`   | the production default (`pp.DefaultPublicParams`) | all |
 | `plonkfri-bn254-16`    | the transparent proof system | `issues_0`, `transfers_0` |
 
 Each directory contains two files:
@@ -789,7 +776,7 @@ For each configuration, the test:
 ```bash
 cd x/token/core/zkatsnark/nogh/v1/regression/testdata/generator
 go run .                              # every configuration
-go run . -configs=groth16-bn254-16    # a single configuration
+go run . -configs=plonk-bn254-16      # a single configuration
 ```
 
 The setup is randomized, so regenerating replaces every byte of the chosen configurations. The vectors
@@ -809,8 +796,7 @@ expiry, so the vectors stay valid.
 ZKAT-SNARK public parameters (`x/token/core/zkatsnark/nogh/v1/pp.PublicParams`, driver identifier
 `zkatsnark.v1`) carry the proof system, the SNARK curve, `MaxBits`, the precision, the idemix issuer
 public keys, the issuer and auditor identities, extras, and the proving and verification keys of the
-spend and output circuits. The circuit keys make a file a few MB in size (about 2.4 MB for
-groth16/BN254 with `MaxBits = 8`, more for plonk and plonkfri).
+spend and output circuits (plus the universal KZG SRS for `plonk`). The circuit keys make a file several MB in size.
 
 ### Generation
 
@@ -826,7 +812,7 @@ parse proof system and curve names.
 tokengen gen zkatsnark.v1 \
   --idemix ./msp/idemix \
   --issuers ./msp/issuer --auditors ./msp/auditor \
-  --proof-system groth16 --curve bn254 --bits 64 \
+  --proof-system plonk --curve bn254 --bits 64 \
   --output ./params
 ```
 
@@ -835,7 +821,7 @@ tokengen gen zkatsnark.v1 \
 | `-i`, `--idemix` | (required) | Idemix MSP directories, one or more; wallets prefer earlier keys |
 | `-s`, `--issuers` | none | Issuer MSP directories (X.509) |
 | `-a`, `--auditors` | none | Auditor MSP directories (X.509) |
-| `-p`, `--proof-system` | `groth16` | `groth16`, `plonk` or `plonkfri` |
+| `-p`, `--proof-system` | `plonk` | `plonk` or `plonkfri` |
 | `-c`, `--curve` | `bls12_381` | `bn254` or `bls12_381` (`plonkfri` needs `bn254`) |
 | `-b`, `--bits` | `64` | `MaxBits`, the bit length of a token value (`1..64`); it shapes the circuits |
 | `--precision` | `0` (= `--bits`) | Token quantity precision, at most `--bits` |
@@ -850,7 +836,6 @@ chaincode does not register the zkatsnark driver.
 
 `tokengen` runs a single-party setup, so its output is meant for development and testing:
 
-- `groth16` runs a per-circuit setup in the `tokengen` process, which therefore knows the toxic waste;
 - `plonk` generates its KZG SRS locally with gnark's `unsafekzg`;
 - `plonkfri` is transparent and needs no trusted setup.
 

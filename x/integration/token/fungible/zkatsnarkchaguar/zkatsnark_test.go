@@ -331,7 +331,7 @@ func newSuite(tmsOpts common.Opts, topologyOpts ...topology.Option) *testSuite {
 
 // newSuiteWithP2PLimit returns a suite like newSuite and, when maxP2PMsgBytes > 0,
 // raises fsc.p2p.maxRecvMsgSize and fsc.p2p.maxSendMsgSize in every generated node's
-// core.yaml (needed when public parameters carry a Groth16 migration proving key,
+// core.yaml (needed when public parameters carry a migration proving key,
 // which exceeds FSC's 10 MiB default P2P message limit).
 func newSuiteWithP2PLimit(tmsOpts common.Opts, maxP2PMsgBytes int, topologyOpts ...topology.Option) *testSuite {
 	ts := &testSuite{}

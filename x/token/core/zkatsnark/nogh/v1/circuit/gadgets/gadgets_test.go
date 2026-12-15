@@ -11,7 +11,6 @@ import (
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
-	"github.com/consensys/gnark/std/algebra/native/twistededwards"
 	"github.com/stretchr/testify/require"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets"
@@ -95,39 +94,4 @@ func TestHashCircuit_ThreeInputs_Compiles(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Positive(t, cs.GetNbConstraints())
-}
-
-// ── ValueCommitCircuit ────────────────────────────────────────────────────────
-
-// valueCommitCircuit is a minimal gnark circuit that calls ValueCommitCircuit
-// and exposes the resulting point coordinates as public outputs.
-type valueCommitCircuit struct {
-	Value frontend.Variable    `gnark:",secret"`
-	RCV   frontend.Variable    `gnark:",secret"`
-	OutX  frontend.Variable    `gnark:",public"`
-	OutY  frontend.Variable    `gnark:",public"`
-	GenV  twistededwards.Point // compile-time constant
-	GenR  twistededwards.Point // compile-time constant
-}
-
-func (c *valueCommitCircuit) Define(api frontend.API) error {
-	pt, err := gadgets.ValueCommitCircuit(api, c.Value, c.RCV, c.GenV, c.GenR)
-	if err != nil {
-		return err
-	}
-	api.AssertIsEqual(c.OutX, pt.X)
-	api.AssertIsEqual(c.OutY, pt.Y)
-
-	return nil
-}
-
-func TestValueCommitCircuit_Compiles(t *testing.T) {
-	cs, err := frontend.Compile(
-		ecc.BLS12_381.ScalarField(),
-		r1cs.NewBuilder,
-		&valueCommitCircuit{},
-	)
-	require.NoError(t, err)
-	require.Positive(t, cs.GetNbConstraints(),
-		"ValueCommitCircuit must introduce constraints (scalar-mul + point add)")
 }

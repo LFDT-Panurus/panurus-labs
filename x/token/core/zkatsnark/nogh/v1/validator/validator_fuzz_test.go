@@ -26,34 +26,22 @@ func validTransferActionRaw(tb testing.TB, withInputIDs bool) []byte {
 		TypeCommitment: make([]byte, 32),
 		Inputs: []snarktoken.SpendDescription{
 			{
-				CommitmentIn:   make([]byte, 32),
-				ValueCommitInX: make([]byte, 32),
-				ValueCommitInY: make([]byte, 32),
-				TypeCommitment: make([]byte, 32),
-				SpendProof:     make([]byte, 292),
+				CommitmentIn: make([]byte, 32),
 			},
 		},
 		Outputs: []snarktoken.OutputDescription{
 			{
-				CommitmentOut:   make([]byte, 32),
-				ValueCommitOutX: make([]byte, 32),
-				ValueCommitOutY: make([]byte, 32),
-				TypeCommitment:  make([]byte, 32),
-				OutputProof:     make([]byte, 292),
-				Recipient:       []byte("alice"),
+				CommitmentOut: make([]byte, 32),
+				Recipient:     []byte("alice"),
 			},
 		},
-		BindingSignature: make([]byte, 96),
+		BalanceProof: &snarktoken.BalanceProof{Proof: make([]byte, 292)},
 	}
 	if withInputIDs {
 		action.InputIDs = []*token2.ID{{TxId: "tx0", Index: 0}}
 		outputDesc := snarktoken.OutputDescription{
-			CommitmentOut:   make([]byte, 32),
-			ValueCommitOutX: make([]byte, 32),
-			ValueCommitOutY: make([]byte, 32),
-			TypeCommitment:  make([]byte, 32),
-			OutputProof:     make([]byte, 292),
-			Recipient:       []byte("bob"),
+			CommitmentOut: make([]byte, 32),
+			Recipient:     []byte("bob"),
 		}
 		raw, err := outputDesc.Serialize()
 		require.NoError(tb, err)
@@ -74,16 +62,12 @@ func validIssueActionRaw(tb testing.TB) []byte {
 		TypeCommitment: make([]byte, 32),
 		Outputs: []snarktoken.OutputDescription{
 			{
-				CommitmentOut:   make([]byte, 32),
-				ValueCommitOutX: make([]byte, 32),
-				ValueCommitOutY: make([]byte, 32),
-				TypeCommitment:  make([]byte, 32),
-				OutputProof:     make([]byte, 292),
-				Recipient:       []byte("alice"),
+				CommitmentOut: make([]byte, 32),
+				Recipient:     []byte("alice"),
 			},
 		},
-		BindingSignature: make([]byte, 96),
-		TotalValue:       make([]byte, 32),
+		BalanceProof: &snarktoken.BalanceProof{Proof: make([]byte, 292)},
+		TotalValue:   make([]byte, 32),
 	}
 	raw, err := action.Serialize()
 	require.NoError(tb, err)
@@ -101,24 +85,16 @@ func transferActionWithNilInputID(tb testing.TB) []byte {
 		InputIDs:       []*token2.ID{nil},
 		Inputs: []snarktoken.SpendDescription{
 			{
-				CommitmentIn:   make([]byte, 32),
-				ValueCommitInX: make([]byte, 32),
-				ValueCommitInY: make([]byte, 32),
-				TypeCommitment: make([]byte, 32),
-				SpendProof:     make([]byte, 292),
+				CommitmentIn: make([]byte, 32),
 			},
 		},
 		Outputs: []snarktoken.OutputDescription{
 			{
-				CommitmentOut:   make([]byte, 32),
-				ValueCommitOutX: make([]byte, 32),
-				ValueCommitOutY: make([]byte, 32),
-				TypeCommitment:  make([]byte, 32),
-				OutputProof:     make([]byte, 292),
-				Recipient:       []byte("alice"),
+				CommitmentOut: make([]byte, 32),
+				Recipient:     []byte("alice"),
 			},
 		},
-		BindingSignature: make([]byte, 96),
+		BalanceProof: &snarktoken.BalanceProof{Proof: make([]byte, 292)},
 	}
 	raw, err := action.Serialize()
 	require.NoError(tb, err)

@@ -4,9 +4,9 @@ SPDX-License-Identifier: Apache-2.0
 */
 
 // Package backend provides the ProofSystemBackend interface and concrete
-// implementations for Groth16, Plonk and PlonkFRI. This is the single abstraction
+// implementations for Plonk and PlonkFRI. This is the single abstraction
 // layer that setup, prover, and validator all route through instead of
-// calling groth16.* or plonk.* directly (Decision A).
+// calling plonk.* directly (Decision A).
 //
 // Setup speaks bytes, since that is the wire format distributed in
 // PublicParams. Prove and Verify speak ready-to-use key handles
@@ -23,7 +23,6 @@ import (
 	"io"
 
 	"github.com/consensys/gnark-crypto/ecc"
-	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/backend/plonk"
 	"github.com/consensys/gnark/backend/witness"
 	"github.com/consensys/gnark/constraint"
@@ -32,8 +31,7 @@ import (
 )
 
 const (
-	systemGroth16 = "groth16"
-	systemPlonk   = "plonk"
+	systemPlonk = "plonk"
 )
 
 // ProvingKey is an opaque, already-deserialized proving key produced by
@@ -45,7 +43,7 @@ const (
 type ProvingKey struct {
 	system string
 	curve  ecc.ID
-	key    any // groth16.ProvingKey or plonk.ProvingKey
+	key    any // plonk.ProvingKey or *plonkfri.ProvingKey
 }
 
 // VerifyingKey is the verifying-key counterpart of ProvingKey. Same
@@ -53,11 +51,11 @@ type ProvingKey struct {
 type VerifyingKey struct {
 	system string
 	curve  ecc.ID
-	key    any // groth16.VerifyingKey or plonk.VerifyingKey
+	key    any // plonk.VerifyingKey or *plonkfri.VerifyingKey
 }
 
-// ProofSystemBackend abstracts over different ZK proof systems (Groth16,
-// Plonk, PlonkFRI). groth16.Proof and plonk.Proof are different concrete types with no
+// ProofSystemBackend abstracts over different ZK proof systems (Plonk,
+// PlonkFRI). plonk.Proof and plonkfri.Proof are different concrete types with no
 // shared gnark-exported interface, so this wraps Setup/Prove/Verify behind a
 // single interface selectable at runtime by proof system name.
 type ProofSystemBackend interface {
@@ -85,162 +83,6 @@ type ProofSystemBackend interface {
 	// and public witness. vk must have been produced by this backend's
 	// NewVerifyingKey for a matching proof system and curve.
 	Verify(vk *VerifyingKey, proof []byte, publicWitness witness.Witness) error
-}
-
-// ── Groth16 backend ────────────────────────────────────────────────────────────
-
-type groth16Backend struct {
-	curve ecc.ID
-}
-
-// Setup implements ProofSystemBackend.Setup for Groth16.
-func (b *groth16Backend) Setup(cs constraint.ConstraintSystem) ([]byte, []byte, error) {
-	pk, vk, err := groth16.Setup(cs)
-	if err != nil {
-		return nil, nil, errors.Wrapf(err, "groth16 backend: setup failed")
-	}
-
-	pkBytes, err := serializeWriterTo(pk)
-	if err != nil {
-		return nil, nil, errors.Wrapf(err, "groth16 backend: proving key serialization")
-	}
-
-	vkBytes, err := serializeWriterTo(vk)
-	if err != nil {
-		return nil, nil, errors.Wrapf(err, "groth16 backend: verifying key serialization")
-	}
-
-	return pkBytes, vkBytes, nil
-}
-
-// NewProvingKey implements ProofSystemBackend.NewProvingKey for Groth16.
-func (b *groth16Backend) NewProvingKey(raw []byte) (*ProvingKey, error) {
-	pk, err := b.deserializeProvingKey(raw)
-	if err != nil {
-		return nil, err
-	}
-
-	return &ProvingKey{system: systemGroth16, curve: b.curve, key: pk}, nil
-}
-
-// NewVerifyingKey implements ProofSystemBackend.NewVerifyingKey for Groth16.
-func (b *groth16Backend) NewVerifyingKey(raw []byte) (*VerifyingKey, error) {
-	vk, err := b.deserializeVerifyingKey(raw)
-	if err != nil {
-		return nil, err
-	}
-
-	return &VerifyingKey{system: systemGroth16, curve: b.curve, key: vk}, nil
-}
-
-// Prove implements ProofSystemBackend.Prove for Groth16.
-func (b *groth16Backend) Prove(cs constraint.ConstraintSystem, pk *ProvingKey, w witness.Witness) ([]byte, error) {
-	key, err := b.provingKey(pk)
-	if err != nil {
-		return nil, err
-	}
-
-	proof, err := groth16.Prove(cs, key, w)
-	if err != nil {
-		return nil, errors.Wrapf(err, "groth16 backend: prove failed")
-	}
-
-	return serializeWriterTo(proof)
-}
-
-// Verify implements ProofSystemBackend.Verify for Groth16.
-func (b *groth16Backend) Verify(vk *VerifyingKey, proofBytes []byte, publicWitness witness.Witness) error {
-	if publicWitness == nil {
-		return errors.New("groth16 backend: public witness is nil")
-	}
-	key, err := b.verifyingKey(vk)
-	if err != nil {
-		return err
-	}
-
-	proof := groth16.NewProof(b.curve)
-	if err := readFromExact(proof, proofBytes); err != nil {
-		return errors.Wrapf(err, "groth16 backend: proof deserialization")
-	}
-
-	return groth16.Verify(proof, key, publicWitness)
-}
-
-// DeserializeProvingKey reconstructs a Groth16 proving key from bytes,
-// returning the raw gnark type rather than the opaque ProvingKey handle.
-//
-// Deprecated: use NewProvingKey, which returns a typed, system/curve-checked
-// handle usable directly with Prove.
-func (b *groth16Backend) DeserializeProvingKey(raw []byte) (any, error) {
-	return b.deserializeProvingKey(raw)
-}
-
-// DeserializeVerifyingKey reconstructs a Groth16 verifying key from bytes,
-// returning the raw gnark type rather than the opaque VerifyingKey handle.
-//
-// Deprecated: use NewVerifyingKey, which returns a typed, system/curve-checked
-// handle usable directly with Verify.
-func (b *groth16Backend) DeserializeVerifyingKey(raw []byte) (any, error) {
-	return b.deserializeVerifyingKey(raw)
-}
-
-func (b *groth16Backend) deserializeProvingKey(raw []byte) (groth16.ProvingKey, error) {
-	pk := groth16.NewProvingKey(b.curve)
-	if err := readFromExact(pk, raw); err != nil {
-		return nil, errors.Wrapf(err, "groth16 backend: proving key deserialization")
-	}
-
-	return pk, nil
-}
-
-func (b *groth16Backend) deserializeVerifyingKey(raw []byte) (groth16.VerifyingKey, error) {
-	vk := groth16.NewVerifyingKey(b.curve)
-	if err := readFromExact(vk, raw); err != nil {
-		return nil, errors.Wrapf(err, "groth16 backend: verifying key deserialization")
-	}
-
-	return vk, nil
-}
-
-// provingKey validates that pk was produced for Groth16 and this backend's
-// curve, and returns the underlying gnark key. This is what turns a
-// system/curve mismatch into a returned error instead of a panic inside
-// groth16.Prove's internal type assertion.
-func (b *groth16Backend) provingKey(pk *ProvingKey) (groth16.ProvingKey, error) {
-	if pk == nil {
-		return nil, errors.New("groth16 backend: proving key is nil")
-	}
-	if pk.system != systemGroth16 {
-		return nil, errors.Errorf("groth16 backend: proving key is for proof system %q, not %q", pk.system, systemGroth16)
-	}
-	if pk.curve != b.curve {
-		return nil, errors.Errorf("groth16 backend: proving key is for curve %s, backend is for curve %s", pk.curve, b.curve)
-	}
-	key, ok := pk.key.(groth16.ProvingKey)
-	if !ok {
-		return nil, errors.Errorf("groth16 backend: proving key holds unexpected type %T", pk.key)
-	}
-
-	return key, nil
-}
-
-// verifyingKey is the VerifyingKey counterpart of provingKey.
-func (b *groth16Backend) verifyingKey(vk *VerifyingKey) (groth16.VerifyingKey, error) {
-	if vk == nil {
-		return nil, errors.New("groth16 backend: verifying key is nil")
-	}
-	if vk.system != systemGroth16 {
-		return nil, errors.Errorf("groth16 backend: verifying key is for proof system %q, not %q", vk.system, systemGroth16)
-	}
-	if vk.curve != b.curve {
-		return nil, errors.Errorf("groth16 backend: verifying key is for curve %s, backend is for curve %s", vk.curve, b.curve)
-	}
-	key, ok := vk.key.(groth16.VerifyingKey)
-	if !ok {
-		return nil, errors.Errorf("groth16 backend: verifying key holds unexpected type %T", vk.key)
-	}
-
-	return key, nil
 }
 
 // ── Plonk backend ──────────────────────────────────────────────────────────────
@@ -410,18 +252,12 @@ func (b *plonkBackend) verifyingKey(vk *VerifyingKey) (plonk.VerifyingKey, error
 // ── Constructor ────────────────────────────────────────────────────────────────
 
 // NewProofSystemBackend creates the appropriate backend for the given proof
-// system name and curve. Dispatches on proofSystem: "groth16" → groth16Backend,
-// "plonk" → plonkBackend, "plonkfri" → plonkFRIBackend (bn254 only).
+// system name and curve. Dispatches on proofSystem: "plonk" → plonkBackend,
+// "plonkfri" → plonkFRIBackend (bn254 only).
 //
-//nolint:ireturn // returns ProofSystemBackend interface to select between groth16 and plonk implementations
+//nolint:ireturn // returns ProofSystemBackend interface to select between plonk and plonkfri implementations
 func NewProofSystemBackend(proofSystem string, curve ecc.ID) (ProofSystemBackend, error) {
 	switch proofSystem {
-	case systemGroth16:
-		if curve != ecc.BLS12_381 && curve != ecc.BN254 {
-			return nil, errors.Errorf("backend: groth16 does not support curve %s", curve)
-		}
-
-		return &groth16Backend{curve: curve}, nil
 	case systemPlonk:
 		if curve != ecc.BLS12_381 && curve != ecc.BN254 {
 			return nil, errors.Errorf("backend: plonk does not support curve %s", curve)

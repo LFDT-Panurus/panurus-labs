@@ -390,7 +390,7 @@ func TestZKATSNARKGenUpdatePrint(t *testing.T) {
 		"--idemix", "./testdata/idemix",
 		"--issuers", "./testdata/issuers/msp",
 		"--auditors", "./testdata/auditors/msp",
-		"--proof-system", "groth16",
+		"--proof-system", "plonk",
 		"--curve", "bn254",
 		"--bits", "8",
 		"--output", genOutput,
@@ -411,8 +411,7 @@ func TestZKATSNARKGenUpdatePrint(t *testing.T) {
 	after := readZKATSNARKPP(gt, updated)
 	gt.Expect(after.Issuers()).To(Equal(before.Auditors()))
 	gt.Expect(after.Auditors()).To(Equal(before.Issuers()))
-	gt.Expect(after.PKSpend).To(Equal(before.PKSpend))
-	gt.Expect(after.VKOutput).To(Equal(before.VKOutput))
+	gt.Expect(after.PlonkSRS).To(Equal(before.PlonkSRS))
 
 	out, err := exec.Command(tokengen, "pp", "print", "--input", updated).CombinedOutput()
 	gt.Expect(err).NotTo(HaveOccurred(), string(out))

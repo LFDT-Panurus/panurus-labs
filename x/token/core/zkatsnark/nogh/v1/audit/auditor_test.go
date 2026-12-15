@@ -67,8 +67,7 @@ func fabtokenOutput(owner driver.Identity, typ token.Type, quantity string) ([]b
 	return (&actions.Output{Owner: owner, Type: typ, Quantity: quantity}).Serialize()
 }
 
-func placeholder() []byte    { return bytes.Repeat([]byte{1}, 32) }
-func placeholderSig() []byte { return bytes.Repeat([]byte{1}, 96) }
+func placeholder() []byte { return bytes.Repeat([]byte{1}, 32) }
 
 func newPP(curve ecc.ID, issuers ...driver.Identity) *pp.PublicParams {
 	p := pp.DefaultPublicParams()
@@ -94,12 +93,8 @@ func outputFor(tb testing.TB, curve ecc.ID, note *snarktoken.Note, recipient dri
 	require.NoError(tb, err)
 
 	return snarktoken.OutputDescription{
-		CommitmentOut:   cm,
-		ValueCommitOutX: placeholder(),
-		ValueCommitOutY: placeholder(),
-		TypeCommitment:  placeholder(),
-		OutputProof:     placeholder(),
-		Recipient:       recipient,
+		CommitmentOut: cm,
+		Recipient:     recipient,
 	}
 }
 
@@ -131,12 +126,12 @@ func newIssueFixture(tb testing.TB, curve ecc.ID) *fixture {
 	n0, o0 := newNote(tb, curve, 10, "ABC", issuer, alice)
 	n1, o1 := newNote(tb, curve, 5, "ABC", issuer, multisig)
 	f.issue = &snarktoken.IssueAction{
-		Issuer:           issuer,
-		TokenType:        "ABC",
-		TypeCommitment:   placeholder(),
-		Outputs:          []snarktoken.OutputDescription{o0, o1},
-		BindingSignature: placeholderSig(),
-		TotalValue:       placeholder(),
+		Issuer:         issuer,
+		TokenType:      "ABC",
+		TypeCommitment: placeholder(),
+		Outputs:        []snarktoken.OutputDescription{o0, o1},
+		BalanceProof:   &snarktoken.BalanceProof{Proof: placeholder()},
+		TotalValue:     placeholder(),
 	}
 	f.issueMD = &driver.IssueMetadata{
 		Issuer: driver.AuditableIdentity{Identity: issuer, AuditInfo: ai(issuer)},
@@ -186,11 +181,11 @@ func newTransferFixture(tb testing.TB, curve ecc.ID) *fixture {
 		InputIDs:       []*token.ID{&in0, &in1},
 		InputTokens:    [][]byte{inputToken(tb, curve, alice), inputToken(tb, curve, alice)},
 		Inputs: []snarktoken.SpendDescription{
-			{CommitmentIn: placeholder(), ValueCommitInX: placeholder(), ValueCommitInY: placeholder(), TypeCommitment: placeholder(), SpendProof: placeholder()},
-			{CommitmentIn: placeholder(), ValueCommitInX: placeholder(), ValueCommitInY: placeholder(), TypeCommitment: placeholder(), SpendProof: placeholder()},
+			{CommitmentIn: placeholder()},
+			{CommitmentIn: placeholder()},
 		},
-		Outputs:          []snarktoken.OutputDescription{o0, o1},
-		BindingSignature: placeholderSig(),
+		Outputs:      []snarktoken.OutputDescription{o0, o1},
+		BalanceProof: &snarktoken.BalanceProof{Proof: placeholder()},
 	}
 	md0, md1 := id0, id1
 	f.transferMD = &driver.TransferMetadata{

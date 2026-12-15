@@ -28,21 +28,20 @@ var (
 	ErrMalformedAction = errors.New("validator: action is malformed")
 
 	// ErrInvalidEncoding is returned when a byte field does not decode to
-	// a canonical field element, or a decoded point is not on the twisted Edwards
-	// curve embedded in the configured pairing curve.
+	// a canonical scalar-field element of the configured curve.
 	ErrInvalidEncoding = errors.New("validator: field encoding invalid")
 
 	// ErrTypeMismatch is returned when an input or output's TokenType does
 	// not match the action's declared TokenType.
 	ErrTypeMismatch = errors.New("validator: token type mismatch across action")
 
-	// ErrInvalidProof is returned when a SpendProof or OutputProof fails
-	// groth16.Verify against the corresponding circuit's verification key.
+	// ErrInvalidProof is returned when a SpendProof, OutputProof, or MigrationProof
+	// fails verification against the corresponding circuit's verification key.
 	ErrInvalidProof = errors.New("validator: proof verification failed")
 
-	// ErrInvalidBindingSignature is returned when an action's binding
-	// signature does not verify against the independently-recomputed bvk.
-	ErrInvalidBindingSignature = errors.New("validator: binding signature invalid")
+	// ErrInvalidBalanceProof is returned when an action's SumCircuit or
+	// BalanceCircuit proofs fail verification or its sum-tree topology is invalid.
+	ErrInvalidBalanceProof = errors.New("validator: balance proof invalid")
 
 	// ErrUnauthorizedIssuer is returned when an IssueAction's or redeem
 	// TransferAction's issuer is not present in PublicParams.Issuers().

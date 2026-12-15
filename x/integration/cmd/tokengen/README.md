@@ -41,7 +41,7 @@ tokengen gen fabtoken.v1 --auditors ./msp/auditor --issuers ./msp/issuer --outpu
 #### Generate Public Parameters for ZKAT-SNARK
 ```bash
 tokengen gen zkatsnark.v1 --idemix ./msp/idemix --issuers ./msp/issuer --auditors ./msp/auditor \
-  --proof-system groth16 --curve bn254 --bits 64 --output ./params
+  --proof-system plonk --curve bn254 --bits 64 --output ./params
 ```
 
 This also runs the circuit setup, which is single-party and therefore meant for development and testing.

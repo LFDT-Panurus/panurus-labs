@@ -118,13 +118,13 @@ func (b *plonkFRIBackend) Prove(cs constraint.ConstraintSystem, pk *ProvingKey, 
 
 // Verify implements ProofSystemBackend.Verify for PLONK-FRI.
 func (b *plonkFRIBackend) Verify(vk *VerifyingKey, proofBytes []byte, publicWitness witness.Witness) error {
+	if publicWitness == nil {
+		return errors.New("plonkfri backend: public witness is nil")
+	}
+
 	key, err := b.verifyingKey(vk)
 	if err != nil {
 		return err
-	}
-
-	if publicWitness == nil {
-		return errors.New("plonkfri backend: public witness is nil")
 	}
 	public, ok := publicWitness.Vector().(fr_bn254.Vector)
 	if !ok {

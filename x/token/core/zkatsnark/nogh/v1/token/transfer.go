@@ -6,8 +6,6 @@ SPDX-License-Identifier: Apache-2.0
 package token
 
 import (
-	"bytes"
-
 	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	snarkactions "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/protos-go/v1/actions"
@@ -23,11 +21,7 @@ import (
 // and its type commitment are all public; the value, token type, randomness,
 // type randomness, and value-commitment randomness that open them are not.
 type SpendDescription struct {
-	CommitmentIn   []byte // 32 bytes
-	ValueCommitInX []byte // 32 bytes
-	ValueCommitInY []byte // 32 bytes
-	TypeCommitment []byte // 32 bytes: MiMC(TokenType, TypeRandomness)
-	SpendProof     []byte // 292 bytes: Groth16 proof for SpendCircuit
+	CommitmentIn []byte // 32 bytes: Poseidon2 note commitment
 	// UpgradeRandomness is set only when the spent ledger token is a legacy
 	// fabtoken output upgraded in place: the token is spent as the note
 	// {value, type, UpgradeRandomness} built from its cleartext content, and the
@@ -36,7 +30,7 @@ type SpendDescription struct {
 	// Migration is set only when the spent ledger token is a legacy ZKAT-DLOG
 	// output upgraded in place: it proves that the ledger token's Pedersen
 	// commitment opens to TransferAction.TokenType and to the migration value
-	// commitment. When Migration is set, the regular spend fields are empty.
+	// hash. When Migration is set, the regular spend fields are empty.
 	Migration *MigrationDescription `json:"Migration,omitempty"`
 }
 
@@ -45,18 +39,13 @@ func (s *SpendDescription) toProto() *snarkactions.SpendDescription {
 	var migration *snarkactions.MigrationDescription
 	if s.Migration != nil {
 		migration = &snarkactions.MigrationDescription{
-			ValueCommitInX: s.Migration.ValueCommitInX,
-			ValueCommitInY: s.Migration.ValueCommitInY,
+			ValueHashIn:    s.Migration.ValueHashIn,
 			MigrationProof: s.Migration.MigrationProof,
 		}
 	}
 
 	return &snarkactions.SpendDescription{
 		CommitmentIn:      s.CommitmentIn,
-		ValueCommitInX:    s.ValueCommitInX,
-		ValueCommitInY:    s.ValueCommitInY,
-		TypeCommitment:    s.TypeCommitment,
-		SpendProof:        s.SpendProof,
 		UpgradeRandomness: s.UpgradeRandomness,
 		Migration:         migration,
 	}
@@ -70,18 +59,13 @@ func spendDescriptionFromProto(pb *snarkactions.SpendDescription) SpendDescripti
 	var migration *MigrationDescription
 	if pb.Migration != nil {
 		migration = &MigrationDescription{
-			ValueCommitInX: pb.Migration.ValueCommitInX,
-			ValueCommitInY: pb.Migration.ValueCommitInY,
+			ValueHashIn:    pb.Migration.ValueHashIn,
 			MigrationProof: pb.Migration.MigrationProof,
 		}
 	}
 
 	return SpendDescription{
 		CommitmentIn:      pb.CommitmentIn,
-		ValueCommitInX:    pb.ValueCommitInX,
-		ValueCommitInY:    pb.ValueCommitInY,
-		TypeCommitment:    pb.TypeCommitment,
-		SpendProof:        pb.SpendProof,
 		UpgradeRandomness: pb.UpgradeRandomness,
 		Migration:         migration,
 	}
@@ -94,15 +78,15 @@ func spendDescriptionFromProto(pb *snarkactions.SpendDescription) SpendDescripti
 // It implements the driver.TransferAction interface so that the common
 // validator infrastructure can be used.
 type TransferAction struct {
-	TypeCommitment   []byte       // 32 bytes: MiMC(TokenType, TypeRandomness), shared across all inputs/outputs
-	InputIDs         []*token2.ID `json:"InputIDs,omitempty"`    // ledger token IDs of spent tokens; populated by TransferService
-	InputTokens      [][]byte     `json:"InputTokens,omitempty"` // serialized OutputDescriptions of spent tokens
-	Inputs           []SpendDescription
-	Outputs          []OutputDescription
-	BindingSignature []byte // 96 bytes: R.X || R.Y || S
-	Issuer           []byte `json:"Issuer,omitempty"` // issuer identity for redeem actions
-	limits           *putils.ResourceLimits
-	Metadata         map[string][]byte `json:"Metadata,omitempty"` // action metadata, set from the transfer options
+	TypeCommitment []byte       // 32 bytes: MiMC(TokenType, TypeRandomness), shared across all inputs/outputs
+	InputIDs       []*token2.ID `json:"InputIDs,omitempty"`    // ledger token IDs of spent tokens; populated by TransferService
+	InputTokens    [][]byte     `json:"InputTokens,omitempty"` // serialized OutputDescriptions of spent tokens
+	Inputs         []SpendDescription
+	Outputs        []OutputDescription
+	BalanceProof   *BalanceProof
+	Issuer         []byte `json:"Issuer,omitempty"` // issuer identity for redeem actions
+	limits         *putils.ResourceLimits
+	Metadata       map[string][]byte `json:"Metadata,omitempty"` // action metadata, set from the transfer options
 	// TokenType is the cleartext token type; set if and only if at least one
 	// input spends a legacy ZKAT-DLOG output in place (Migration != nil).
 	TokenType string `json:"TokenType,omitempty"`
@@ -146,8 +130,8 @@ func (a *TransferAction) Validate() error {
 	if len(a.TypeCommitment) != fieldElementLen {
 		return errors.Errorf("transfer action: TypeCommitment must be %d bytes, got %d", fieldElementLen, len(a.TypeCommitment))
 	}
-	if len(a.BindingSignature) != signatureLen {
-		return errors.Errorf("transfer action: BindingSignature must be %d bytes, got %d", signatureLen, len(a.BindingSignature))
+	if err := a.BalanceProof.Validate(); err != nil {
+		return errors.Wrap(err, "transfer action")
 	}
 	if len(a.InputIDs) != len(a.Inputs) {
 		return errors.Errorf("transfer action: %d InputIDs for %d inputs", len(a.InputIDs), len(a.Inputs))
@@ -162,8 +146,6 @@ func (a *TransferAction) Validate() error {
 		}
 		if a.Inputs[i].Migration != nil {
 			hasDLog = true
-		} else if !bytes.Equal(a.Inputs[i].TypeCommitment, a.TypeCommitment) {
-			return errors.Errorf("transfer action: input %d TypeCommitment does not match action TypeCommitment", i)
 		}
 	}
 	if hasDLog {
@@ -184,9 +166,6 @@ func (a *TransferAction) Validate() error {
 	for j := range a.Outputs {
 		if err := a.Outputs[j].Validate(); err != nil {
 			return errors.Wrapf(err, "transfer action: output %d", j)
-		}
-		if !bytes.Equal(a.Outputs[j].TypeCommitment, a.TypeCommitment) {
-			return errors.Errorf("transfer action: output %d TypeCommitment does not match action TypeCommitment", j)
 		}
 	}
 
@@ -268,16 +247,16 @@ func (a *TransferAction) Serialize() ([]byte, error) {
 	}
 
 	return proto.Marshal(&snarkactions.TransferAction{
-		TypeCommitment:   a.TypeCommitment,
-		InputIds:         inputIDs,
-		InputTokens:      a.InputTokens,
-		Inputs:           inputs,
-		Outputs:          outputs,
-		BindingSignature: a.BindingSignature,
-		Issuer:           a.Issuer,
-		Metadata:         a.Metadata,
-		TokenType:        a.TokenType,
-		TypeRandomness:   a.TypeRandomness,
+		TypeCommitment: a.TypeCommitment,
+		InputIds:       inputIDs,
+		InputTokens:    a.InputTokens,
+		Inputs:         inputs,
+		Outputs:        outputs,
+		BalanceProof:   a.BalanceProof.toProto(),
+		Issuer:         a.Issuer,
+		Metadata:       a.Metadata,
+		TokenType:      a.TokenType,
+		TypeRandomness: a.TypeRandomness,
 	})
 }
 
@@ -303,7 +282,7 @@ func (a *TransferAction) Deserialize(raw []byte) error {
 	}
 
 	a.TypeCommitment = pb.TypeCommitment
-	a.BindingSignature = pb.BindingSignature
+	a.BalanceProof = balanceProofFromProto(pb.BalanceProof)
 	a.Issuer = pb.Issuer
 	a.Metadata = pb.Metadata
 	a.InputTokens = pb.InputTokens

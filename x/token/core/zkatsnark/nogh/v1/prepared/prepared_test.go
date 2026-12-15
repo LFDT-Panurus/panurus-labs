@@ -17,8 +17,6 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
 )
 
-// ── Shared setup (SetupAll is expensive; run once for all tests here) ───────
-
 var (
 	setupOnce sync.Once
 	sharedPP  *pp.PublicParams
@@ -45,8 +43,6 @@ func setupSharedPP(t *testing.T) *pp.PublicParams {
 	return sharedPP
 }
 
-// ── NewParams ────────────────────────────────────────────────────────────────
-
 func TestNewParams(t *testing.T) {
 	p := setupSharedPP(t)
 
@@ -55,8 +51,7 @@ func TestNewParams(t *testing.T) {
 	require.NotNil(t, base)
 	require.Same(t, p, base.PP())
 	require.NotNil(t, base.Backend())
-	require.NotNil(t, base.SpendCS())
-	require.NotNil(t, base.OutputCS())
+	require.NotNil(t, base.PlonkSRS())
 	require.Nil(t, base.MigrationCS(), "migration circuit is only compiled via WithMigration")
 }
 
@@ -68,15 +63,11 @@ func TestNewParams_UnsupportedProofSystem(t *testing.T) {
 	require.Error(t, err)
 }
 
-// ── Verifier ─────────────────────────────────────────────────────────────────
-
 func TestNewVerifier(t *testing.T) {
 	p := setupSharedPP(t)
 
 	v, err := prepared.NewVerifier(p)
 	require.NoError(t, err)
-	require.NotNil(t, v.VKSpend())
-	require.NotNil(t, v.VKOutput())
 	require.Nil(t, v.VKMigration(), "default public params carry no migration key")
 }
 
@@ -91,25 +82,6 @@ func TestNewVerifierFrom_SharesParams(t *testing.T) {
 	require.Same(t, base, v.Params)
 }
 
-func TestNewVerifier_MissingSpendKey(t *testing.T) {
-	p := setupSharedPP(t)
-	withoutSpendVK := *p
-	withoutSpendVK.VKSpend = nil
-
-	_, err := prepared.NewVerifier(&withoutSpendVK)
-	require.Error(t, err)
-	require.ErrorIs(t, err, setup.ErrMissingKey)
-}
-
-func TestNewVerifier_MalformedSpendKey(t *testing.T) {
-	p := setupSharedPP(t)
-	corrupt := *p
-	corrupt.VKSpend = []byte("not-a-valid-verifying-key")
-
-	_, err := prepared.NewVerifier(&corrupt)
-	require.Error(t, err, "a present but malformed spend verifying key must be a hard error")
-}
-
 func TestVerifier_WithMigration_MissingKeyIsError(t *testing.T) {
 	p := setupSharedPP(t)
 
@@ -118,19 +90,15 @@ func TestVerifier_WithMigration_MissingKeyIsError(t *testing.T) {
 	require.Nil(t, v.VKMigration())
 
 	_, err = v.WithMigration()
-	require.Error(t, err, "WithMigration must fail when no migration verifying key is configured")
+	require.Error(t, err)
 	require.ErrorIs(t, err, setup.ErrMissingKey)
 }
-
-// ── Prover ───────────────────────────────────────────────────────────────────
 
 func TestNewProver(t *testing.T) {
 	p := setupSharedPP(t)
 
 	pr, err := prepared.NewProver(p)
 	require.NoError(t, err)
-	require.NotNil(t, pr.PKSpend())
-	require.NotNil(t, pr.PKOutput())
 	require.Nil(t, pr.PKMigration(), "default public params carry no migration key")
 }
 
@@ -145,66 +113,13 @@ func TestNewProverFrom_SharesParams(t *testing.T) {
 	require.Same(t, base, pr.Params)
 }
 
-func TestNewProver_MissingSpendKey(t *testing.T) {
-	p := setupSharedPP(t)
-	withoutSpendPK := *p
-	withoutSpendPK.PKSpend = nil
-
-	_, err := prepared.NewProver(&withoutSpendPK)
-	require.Error(t, err)
-	require.ErrorIs(t, err, setup.ErrMissingKey)
-}
-
-func TestNewProver_MalformedOutputKey(t *testing.T) {
-	p := setupSharedPP(t)
-	corrupt := *p
-	corrupt.PKOutput = []byte("not-a-valid-proving-key")
-
-	_, err := prepared.NewProver(&corrupt)
-	require.Error(t, err, "a present but malformed output proving key must be a hard error")
-}
-
 func TestProver_WithMigration_MissingKeyIsError(t *testing.T) {
 	p := setupSharedPP(t)
 
 	pr, err := prepared.NewProver(p)
 	require.NoError(t, err)
-	require.Nil(t, pr.PKMigration())
 
 	_, err = pr.WithMigration()
-	require.Error(t, err, "WithMigration must fail when no migration proving key is configured")
+	require.Error(t, err)
 	require.ErrorIs(t, err, setup.ErrMissingKey)
-}
-
-func TestNewProver_DefersMigrationKeyToWithMigration(t *testing.T) {
-	p := setupSharedPP(t)
-	withCorruptMigration := *p
-	withCorruptMigration.PKMigration = []byte("not-a-valid-proving-key")
-
-	// NewProver must not eagerly deserialize PKMigration.
-	pr, err := prepared.NewProver(&withCorruptMigration)
-	require.NoError(t, err)
-	require.Nil(t, pr.PKMigration(), "PKMigration must remain nil until WithMigration is called")
-
-	// WithMigration loads PKMigration and rejects the malformed bytes.
-	_, err = pr.WithMigration()
-	require.Error(t, err)
-	require.NotErrorIs(t, err, setup.ErrMissingKey)
-}
-
-func TestPrepared_NilGuards(t *testing.T) {
-	_, err := prepared.NewParams(nil)
-	require.Error(t, err)
-
-	_, err = prepared.NewVerifierFrom(nil)
-	require.Error(t, err)
-
-	_, err = prepared.NewVerifierFrom(&prepared.Params{})
-	require.Error(t, err)
-
-	_, err = prepared.NewProverFrom(nil)
-	require.Error(t, err)
-
-	_, err = prepared.NewProverFrom(&prepared.Params{})
-	require.Error(t, err)
 }

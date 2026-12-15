@@ -172,11 +172,14 @@ func TestPublicParams_Validate_BadProofSystem(t *testing.T) {
 	require.Error(t, p.Validate())
 }
 
-func TestPublicParams_Validate_GrothAndPlonkBothAccepted(t *testing.T) {
+func TestPublicParams_Validate_PlonkAndPlonkFRIAccepted_Groth16Rejected(t *testing.T) {
 	p := defaultValidPP()
 	p.ProofSystem = "groth16"
-	require.NoError(t, p.Validate())
+	require.Error(t, p.Validate())
 	p.ProofSystem = "plonk"
+	require.NoError(t, p.Validate())
+	p.ProofSystem = "plonkfri"
+	p.Curve = ecc.BN254
 	require.NoError(t, p.Validate())
 }
 

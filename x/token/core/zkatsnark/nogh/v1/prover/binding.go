@@ -10,35 +10,29 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"hash"
+	"math/big"
 	"sort"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/poseidon2"
 )
 
-// domainSeparator prevents a binding signature produced by this scheme from
-// being valid in, or confused with, any other protocol context.
-const domainSeparator = "zkatsnark-action-binding-v1"
+// domainSeparator prevents an action hash produced by this scheme from being
+// confused with any other protocol context.
+const domainSeparator = "zkatsnark-action-v3"
 
-// ProofResult holds everything one input or output token contributes to an
-// action's binding signature. All fields are raw bytes to avoid locking
-// the type to a single curve.
+// ProofResult holds the public fields one input or output token contributes
+// to an action's canonical ActionHash.
 type ProofResult struct {
-	Commitment       []byte // 32 bytes
-	ValueCommitmentX []byte // 32 bytes
-	ValueCommitmentY []byte // 32 bytes
-	RCV              []byte // 32 bytes
+	Commitment []byte // 32 bytes (or 96 bytes PedersenXY for ZKAT-DLOG migration)
+	ValueHash  []byte // 32 bytes for ZKAT-DLOG migration inputs; nil for regular inputs/outputs
+	Recipient  []byte // non-empty for transfer/issue outputs; nil for inputs/redeems
 }
 
-// sortedByCommitment returns results sorted lexicographically by
-// Commitment, then ValueCommitmentX, then ValueCommitmentY: a total order on
-// the hashed fields. This makes ComputeActionHash canonical regardless of
-// which order the Orchestrator's goroutines happen to complete in — two
-// runs proving the same logical action, in any goroutine completion order,
-// must produce the same hash.
-func sortedByCommitment(results []ProofResult) []ProofResult {
+func sortedProofResults(results []ProofResult) []ProofResult {
 	sorted := make([]ProofResult, len(results))
 	copy(sorted, results)
 	sort.Slice(sorted, func(i, j int) bool {
@@ -46,22 +40,16 @@ func sortedByCommitment(results []ProofResult) []ProofResult {
 		if c := bytes.Compare(a.Commitment, b.Commitment); c != 0 {
 			return c < 0
 		}
-		if c := bytes.Compare(a.ValueCommitmentX, b.ValueCommitmentX); c != 0 {
+		if c := bytes.Compare(a.ValueHash, b.ValueHash); c != 0 {
 			return c < 0
 		}
 
-		return bytes.Compare(a.ValueCommitmentY, b.ValueCommitmentY) < 0
+		return bytes.Compare(a.Recipient, b.Recipient) < 0
 	})
 
 	return sorted
 }
 
-// writeLengthPrefixed writes an 8-byte big-endian length followed by the
-// bytes. Used for actionType and tokenType, which are variable-length
-// strings — without a length prefix, concatenating two variable-length
-// strings back-to-back is ambiguous (e.g. "a"+"bc" and "ab"+"c" would hash
-// identically under naive concatenation). Fixed-length fields (commitments,
-// coordinates) don't need this.
 func writeLengthPrefixed(h hash.Hash, b []byte) {
 	var lenBuf [8]byte
 	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(b)))
@@ -69,115 +57,147 @@ func writeLengthPrefixed(h hash.Hash, b []byte) {
 	_, _ = h.Write(b)
 }
 
-// ComputeActionHash computes the canonical, deterministic message the
-// binding signature is produced over. Must be computed byte-identically by
-// the prover (when signing) and eventually the validator (when verifying) —
-// any divergence in sorting, encoding, or field ordering causes every
-// legitimate binding signature to fail verification with no useful
-// diagnostic.
-func ComputeActionHash(actionType string, typeCommitment []byte, inputs, outputs []ProofResult) []byte {
+// ComputeActionHash computes the canonical, deterministic 32-byte SHA-256
+// digest bound into ActionCircuit via public inputs ActionHashHi/ActionHashLo.
+// Must be computed byte-identically by the prover and the validator.
+func ComputeActionHash(
+	actionType string,
+	typeCommitment []byte,
+	publicValueDelta uint64,
+	inputs, outputs []ProofResult,
+) []byte {
 	h := sha256.New()
 	_, _ = h.Write([]byte(domainSeparator))
 	writeLengthPrefixed(h, []byte(actionType))
-
-	// TypeCommitment is a fixed-length field element (32 bytes), so no
-	// length prefix is needed — there is no concatenation ambiguity.
 	_, _ = h.Write(typeCommitment)
 
-	var countBuf [8]byte
-	binary.BigEndian.PutUint64(countBuf[:], uint64(len(inputs)))
-	_, _ = h.Write(countBuf[:])
-	for _, r := range sortedByCommitment(inputs) {
+	var u64Buf [8]byte
+	binary.BigEndian.PutUint64(u64Buf[:], publicValueDelta)
+	_, _ = h.Write(u64Buf[:])
+
+	binary.BigEndian.PutUint64(u64Buf[:], uint64(len(inputs)))
+	_, _ = h.Write(u64Buf[:])
+	for _, r := range sortedProofResults(inputs) {
 		writeLengthPrefixed(h, r.Commitment)
-		_, _ = h.Write(r.ValueCommitmentX)
-		_, _ = h.Write(r.ValueCommitmentY)
+		writeLengthPrefixed(h, r.ValueHash)
 	}
 
-	binary.BigEndian.PutUint64(countBuf[:], uint64(len(outputs)))
-	_, _ = h.Write(countBuf[:])
-	for _, r := range sortedByCommitment(outputs) {
+	binary.BigEndian.PutUint64(u64Buf[:], uint64(len(outputs)))
+	_, _ = h.Write(u64Buf[:])
+	for _, r := range sortedProofResults(outputs) {
 		writeLengthPrefixed(h, r.Commitment)
-		_, _ = h.Write(r.ValueCommitmentX)
-		_, _ = h.Write(r.ValueCommitmentY)
+		writeLengthPrefixed(h, r.Recipient)
 	}
 
 	return h.Sum(nil)
 }
 
-// ComputeBVK computes the binding verification key:
-//
-//	bvk = Σcv_in − Σcv_out + valueBalance·V
-//
-// valueBalance corrects for non-conserved value flows, following the
-// ZCash Sapling binding signature convention:
-//
-//   - Transfer (conserved values): valueBalance = 0
-//   - Issuance (no inputs):        valueBalance = Σv_out
-//
-// When values are conserved the V-terms in Σcv_in and Σcv_out cancel,
-// leaving bvk = bsk·R. For issuance the V-terms do NOT cancel;
-// adding valueBalance·V restores the equality bvk = bsk·R so the
-// Schnorr verification succeeds.
-//
-// The embedded twisted Edwards curve is selected by the pairing curve curve.
-func ComputeBVK(curve ecc.ID, inputs, outputs []ProofResult, valueBalance uint64) (edwards.Coords, error) {
-	suite, err := edwards.ForCurve(curve)
-	if err != nil {
-		return edwards.Coords{}, errors.Wrapf(err, "prover: bvk")
-	}
+// SplitActionHash splits a 32-byte SHA-256 digest into two 128-bit field
+// elements (hi, lo), preserving full 256-bit collision resistance with zero
+// modular-reduction bias.
+func SplitActionHash(digest []byte) (hi, lo *big.Int) {
+	hi = new(big.Int).SetBytes(digest[:16])
+	lo = new(big.Int).SetBytes(digest[16:32])
 
-	bvk, err := suite.BindingKey(toCoords(inputs), toCoords(outputs), valueBalance)
-	if err != nil {
-		return edwards.Coords{}, errors.Wrapf(err, "prover: bvk computation")
-	}
-
-	return bvk, nil
+	return hi, lo
 }
 
-func toCoords(rs []ProofResult) []edwards.Coords {
-	cs := make([]edwards.Coords, len(rs))
-	for i, r := range rs {
-		cs[i] = edwards.Coords{X: r.ValueCommitmentX, Y: r.ValueCommitmentY}
-	}
-
-	return cs
+// NoteWitness holds the private opening (Value, Randomness) and public
+// Commitment of one SNARK input or output note in an ActionCircuit witness.
+type NoteWitness struct {
+	Value           uint64
+	RandomnessBytes []byte
+	CommitmentBytes []byte
 }
 
-// ComputeBindingSignature computes the per-action binding signature proving
-// value conservation (Σvalue_in == Σvalue_out) over the twisted Edwards curve
-// embedded in the given pairing curve, and returns it serialized.
-//
-// bsk = Σrcv_in − Σrcv_out is the private signing key, computable only
-// because the caller collected every RCV used across this action's proofs.
-// Signing uses the curve's R generator as the base point, matching the ZCash
-// Sapling convention: bvk = Σcv_in − Σcv_out reduces to exactly bsk·R when
-// values are conserved, and to something else entirely (unreachable by the
-// prover, since nobody knows log_R(V)) when they are not.
-//
-// For issuance (empty inputs), bsk becomes −Σrcv_out. There is no
-// conservation requirement for issuance, the signature instead attests
-// that the published output value commitments are correctly formed.
-func ComputeBindingSignature(curve ecc.ID, actionType string, typeCommitment []byte, inputs, outputs []ProofResult) ([]byte, error) {
-	suite, err := edwards.ForCurve(curve)
+// MigWitness holds the private opening (Value, Salt) and public ValueHash of
+// one ZKAT-DLOG migration input in an ActionCircuit witness.
+type MigWitness struct {
+	Value     uint64
+	SaltBytes []byte
+	VHBytes   []byte
+}
+
+// BuildActionWitness constructs a variable-arity ActionCircuit assignment for
+// the given SNARK inputs, ZKAT-DLOG migration inputs, outputs, shared token
+// type / type commitment, publicValueDelta, and 32-byte canonical actionHash.
+func BuildActionWitness(
+	curve ecc.ID,
+	maxBits int,
+	tokenType string,
+	typeRandomnessBytes []byte,
+	typeCommitmentBytes []byte,
+	snarkInputs []NoteWitness,
+	migInputs []MigWitness,
+	outputs []NoteWitness,
+	publicValueDelta uint64,
+	actionHash []byte,
+) (*circuit.ActionCircuit, error) {
+	if len(snarkInputs)+len(migInputs)+len(outputs) == 0 {
+		return nil, errors.New("prover: action circuit requires at least one input or output")
+	}
+	cc, err := newCurveCtx(curve)
 	if err != nil {
-		return nil, errors.Wrapf(err, "prover: binding signature")
+		return nil, err
 	}
 
-	rcvs := func(rs []ProofResult) [][]byte {
-		out := make([][]byte, len(rs))
-		for i, r := range rs {
-			out[i] = r.RCV
+	tr, err := cc.canonical(typeRandomnessBytes)
+	if err != nil {
+		return nil, errors.Wrap(err, "prover: invalid type randomness")
+	}
+	tc, err := cc.canonical(typeCommitmentBytes)
+	if err != nil {
+		return nil, errors.Wrap(err, "prover: invalid type commitment")
+	}
+
+	assign := circuit.NewActionCircuit(len(snarkInputs), len(migInputs), len(outputs), maxBits)
+	for i, in := range snarkInputs {
+		cm, err := cc.canonical(in.CommitmentBytes)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prover: invalid input %d commitment", i)
 		}
-
-		return out
+		r, err := cc.fromBytes(in.RandomnessBytes)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prover: invalid input %d randomness", i)
+		}
+		assign.CommitmentsIn[i] = cm
+		assign.InValues[i] = new(big.Int).SetUint64(in.Value)
+		assign.InRandomness[i] = r
+	}
+	for k, m := range migInputs {
+		vh, err := cc.canonical(m.VHBytes)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prover: invalid migration input %d value hash", k)
+		}
+		s, err := cc.canonical(m.SaltBytes)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prover: invalid migration input %d salt", k)
+		}
+		assign.MigValueHashIn[k] = vh
+		assign.MigValues[k] = new(big.Int).SetUint64(m.Value)
+		assign.MigSalts[k] = s
+	}
+	for j, out := range outputs {
+		cm, err := cc.canonical(out.CommitmentBytes)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prover: invalid output %d commitment", j)
+		}
+		r, err := cc.fromBytes(out.RandomnessBytes)
+		if err != nil {
+			return nil, errors.Wrapf(err, "prover: invalid output %d randomness", j)
+		}
+		assign.CommitmentsOut[j] = cm
+		assign.OutValues[j] = new(big.Int).SetUint64(out.Value)
+		assign.OutRandomness[j] = r
 	}
 
-	actionHash := ComputeActionHash(actionType, typeCommitment, inputs, outputs)
+	hashHi, hashLo := SplitActionHash(actionHash)
+	assign.TypeCommitment = tc
+	assign.PublicValueDelta = new(big.Int).SetUint64(publicValueDelta)
+	assign.ActionHashHi = hashHi
+	assign.ActionHashLo = hashLo
+	assign.TokenType = new(big.Int).SetBytes(poseidon2.TokenTypeBytes(tokenType))
+	assign.TypeRandomness = tr
 
-	sig, err := suite.SignBinding(actionHash, rcvs(inputs), rcvs(outputs))
-	if err != nil {
-		return nil, errors.Wrapf(err, "prover: binding signature generation failed")
-	}
-
-	return sig, nil
+	return assign, nil
 }

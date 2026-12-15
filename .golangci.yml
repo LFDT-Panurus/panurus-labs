@@ -102,7 +102,6 @@ linters:
         - ^github.com/LFDT-Panurus/panurus-labs/.*driver\.[A-Z]
         # gnark interfaces that the zkatsnark driver returns from its prover and backend wrappers.
         - ^github.com/consensys/gnark/frontend\.Variable$
-        - ^github.com/consensys/gnark/backend/groth16\.(Proof|ProvingKey|VerifyingKey)$
         - ^github.com/consensys/gnark/backend/witness\.Witness$
         - ^github.com/consensys/gnark/constraint\.ConstraintSystem$
         - ^github.com/consensys/gnark/backend/plonk\.(ProvingKey|VerifyingKey)$

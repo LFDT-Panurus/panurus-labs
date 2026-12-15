@@ -18,17 +18,18 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/legacy"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 )
 
 // MigrationWitnessResult bundles a MigrationCircuit assignment with the public
-// data of the redeemed ZKAT-DLOG token it proves, and the value-commitment
-// randomness the action's binding signature needs.
+// data of the redeemed ZKAT-DLOG token it proves, and the value salt the
+// action's sum/balance proofs need.
 type MigrationWitnessResult struct {
-	Assignment       *circuit.MigrationCircuit
-	RCV              []byte // 32 bytes
-	ValueCommitmentX []byte // 32 bytes
-	ValueCommitmentY []byte // 32 bytes
+	Assignment *circuit.MigrationCircuit
+	Value      uint64
+	ValueSalt  []byte // 32 bytes
+	ValueHash  []byte // 32 bytes
 	// PedersenXY is the uncompressed Pedersen commitment X || Y of the
 	// redeemed token, 96 bytes. It stands for the input's Commitment in the
 	// action hash.
@@ -67,36 +68,46 @@ func BuildMigrationWitness(opening *snarktoken.DLogOpening, publicParams *pp.Pub
 	if err != nil {
 		return nil, errors.Wrap(err, "prover: invalid Pedersen blinding factor")
 	}
-	rcv, err := cc.suite.RandomScalar()
+	salt, err := cc.randomFieldElement()
 	if err != nil {
-		return nil, errors.Wrap(err, "prover: migration RCV generation failed")
+		return nil, errors.Wrap(err, "prover: migration value salt generation failed")
 	}
-	cv, err := cc.suite.ValueCommit(opening.Value, rcv)
+	vh, err := cc.suite.ValueHashUint64(opening.Value, salt)
 	if err != nil {
-		return nil, errors.Wrap(err, "prover: migration value commitment failed")
+		return nil, errors.Wrap(err, "prover: migration value hash failed")
 	}
 
-	g := cc.generators()
+	gens, err := setup.MigrationGenerators(publicParams)
+	if err != nil {
+		return nil, errors.Wrap(err, "prover: migration generators")
+	}
+	adjX, adjY, err := legacy.AdjustPedersenCommitmentShifted(
+		new(big.Int).SetBytes(x), new(big.Int).SetBytes(y),
+		gens.G0X, gens.G0Y,
+		snarktoken.TokenTypePed(string(opening.Type)),
+		gens.G1X, gens.G1Y,
+		publicParams.MaxBits,
+	)
+	if err != nil {
+		return nil, errors.Wrap(err, "prover: adjusting Pedersen commitment")
+	}
+
 	assignment := &circuit.MigrationCircuit{
-		CommitmentPedersenX: emulated.ValueOf[emulated.BLS12381Fp](new(big.Int).SetBytes(x)),
-		CommitmentPedersenY: emulated.ValueOf[emulated.BLS12381Fp](new(big.Int).SetBytes(y)),
-		TokenTypePed:        snarktoken.TokenTypePed(string(opening.Type)),
-		ValueCommitInX:      new(big.Int).SetBytes(cv.X),
-		ValueCommitInY:      new(big.Int).SetBytes(cv.Y),
+		AdjustedCommitmentX: emulated.ValueOf[emulated.BLS12381Fp](adjX),
+		AdjustedCommitmentY: emulated.ValueOf[emulated.BLS12381Fp](adjY),
+		ValueHashIn:         new(big.Int).SetBytes(vh),
 		Value:               new(big.Int).SetUint64(opening.Value),
 		RandomnessPed:       bf,
-		RCV:                 new(big.Int).SetBytes(rcv),
+		ValueSalt:           new(big.Int).SetBytes(salt),
 		MaxBits:             publicParams.MaxBits,
-		GenVX:               g.VX, GenVY: g.VY,
-		GenRX: g.RX, GenRY: g.RY,
 	}
 
 	return &MigrationWitnessResult{
-		Assignment:       assignment,
-		RCV:              rcv,
-		ValueCommitmentX: cv.X,
-		ValueCommitmentY: cv.Y,
-		PedersenXY:       append([]byte(nil), opening.PedersenXY...),
+		Assignment: assignment,
+		Value:      opening.Value,
+		ValueSalt:  salt,
+		ValueHash:  vh,
+		PedersenXY: append([]byte(nil), opening.PedersenXY...),
 	}, nil
 }
 

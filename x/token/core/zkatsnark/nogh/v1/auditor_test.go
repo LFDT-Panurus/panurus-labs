@@ -33,7 +33,7 @@ import (
 // idemixTestdataPath points at the idemix MSP material shared with zkatdlog/nogh/v1.
 const idemixTestdataPath = "testutils/testdata"
 
-// auditorEnv is a testutils.Env built on BN254/groth16, with real proofs and
+// auditorEnv is a testutils.Env built on BN254/plonk, with real proofs and
 // real idemix(nym) owner and x509 issuer identities and audit info.
 type auditorEnv struct {
 	configuration *testutils.SetupConfiguration

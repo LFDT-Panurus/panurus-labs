@@ -56,12 +56,6 @@ type LazerIssuerPublicKey struct {
 
 // PublicParams holds every parameter shared between the prover and the
 // validator for the zkatsnark driver.
-//
-// V and R value-commitment generators are NOT stored here (Decision H).
-// They are nothing-up-my-sleeve values, deterministically re-derivable
-// by anyone running the same code from a fixed public seed. Callers look
-// them up directly from crypto/jubjub.V/R or crypto/babyjubjub.V/R based
-// on pp.Curve.
 type PublicParams struct {
 	// ── driver.PublicParameters interface-backing fields ──────────────────
 
@@ -95,7 +89,7 @@ type PublicParams struct {
 
 	// ── Proof system and curve ─────────────────────────────────────────────
 
-	// ProofSystem selects the ZK proof system: "groth16", "plonk" or "plonkfri"
+	// ProofSystem selects the ZK proof system: "plonk" or "plonkfri"
 	// (plonkfri is transparent, needs no SRS, and supports only BN254).
 	ProofSystem string
 
@@ -107,13 +101,14 @@ type PublicParams struct {
 	// distributed to clients (out-of-band or via the TMS); verification
 	// keys are small and distributed via the network channel configuration.
 
-	PKSpend     []byte
-	PKOutput    []byte
 	PKMigration []byte
-
-	VKSpend     []byte
-	VKOutput    []byte
 	VKMigration []byte
+
+	// PlonkSRS holds the serialized canonical universal KZG SRS when
+	// ProofSystem == "plonk". Both provers and verifiers use it to compile and
+	// index variable-arity BalanceCircuits on demand without a per-circuit
+	// trusted setup ceremony. Empty for "plonkfri".
+	PlonkSRS []byte
 
 	// ── Value range ─────────────────────────────────────────────────────────
 
@@ -288,12 +283,9 @@ func (pp *PublicParams) Serialize() ([]byte, error) {
 		PrecisionValue:         pp.PrecisionValue,
 		ProofSystem:            pp.ProofSystem,
 		Curve:                  uint64(pp.Curve), // #nosec G115
-		PkSpend:                pp.PKSpend,
-		PkOutput:               pp.PKOutput,
 		PkMigration:            pp.PKMigration,
-		VkSpend:                pp.VKSpend,
-		VkOutput:               pp.VKOutput,
 		VkMigration:            pp.VKMigration,
+		PlonkSrs:               pp.PlonkSRS,
 		MaxBits:                uint32(pp.MaxBits), // #nosec G115
 		IdemixIssuerPublicKeys: idemixKeys,
 		ExtraParams:            pp.ExtraParams,
@@ -372,12 +364,9 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 		PrecisionValue:         pb.PrecisionValue,
 		ProofSystem:            pb.ProofSystem,
 		Curve:                  ecc.ID(pb.Curve), // #nosec G115
-		PKSpend:                pb.PkSpend,
-		PKOutput:               pb.PkOutput,
 		PKMigration:            pb.PkMigration,
-		VKSpend:                pb.VkSpend,
-		VKOutput:               pb.VkOutput,
 		VKMigration:            pb.VkMigration,
+		PlonkSRS:               pb.PlonkSrs,
 		MaxBits:                int(pb.MaxBits), // #nosec G115
 		IdemixIssuerPublicKeys: idemixKeys,
 		LazerIssuerPublicKeys:  lazerKeys,
@@ -419,7 +408,7 @@ func (pp *PublicParams) Validate() error {
 	if pp.SchemeVersion <= 0 {
 		return errors.Errorf("pp: SchemeVersion must be positive, got %d", pp.SchemeVersion)
 	}
-	if pp.ProofSystem != "groth16" && pp.ProofSystem != "plonk" && pp.ProofSystem != "plonkfri" {
+	if pp.ProofSystem != "plonk" && pp.ProofSystem != "plonkfri" {
 		return errors.Errorf("pp: unsupported ProofSystem %q", pp.ProofSystem)
 	}
 	if pp.Curve != ecc.BLS12_381 && pp.Curve != ecc.BN254 {

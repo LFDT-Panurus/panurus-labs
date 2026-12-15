@@ -6,8 +6,6 @@ SPDX-License-Identifier: Apache-2.0
 package token
 
 import (
-	"bytes"
-
 	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
 	snarkactions "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/protos-go/v1/actions"
@@ -22,12 +20,8 @@ import (
 // token. Everything here is safe to publish, the note secrets (value,
 // type, randomness) that this commitment opens to are never included.
 type OutputDescription struct {
-	CommitmentOut   []byte // 32 bytes: MiMC(value, type, randomness)
-	ValueCommitOutX []byte // 32 bytes: Jubjub X coordinate of cv
-	ValueCommitOutY []byte // 32 bytes: Jubjub Y coordinate of cv
-	TypeCommitment  []byte // 32 bytes: MiMC(TokenType, TypeRandomness)
-	OutputProof     []byte // 292 bytes: Groth16 proof for OutputCircuit
-	Recipient       []byte // intended recipient identity
+	CommitmentOut []byte // 32 bytes: Poseidon2 note commitment
+	Recipient     []byte // intended recipient identity
 }
 
 // ── driver.Output interface ────────────────────────────────────────────────────
@@ -45,12 +39,8 @@ func (o *OutputDescription) Serialize() ([]byte, error) {
 // toProto converts the OutputDescription to its protobuf representation.
 func (o *OutputDescription) toProto() *snarkactions.OutputDescription {
 	return &snarkactions.OutputDescription{
-		CommitmentOut:   o.CommitmentOut,
-		ValueCommitOutX: o.ValueCommitOutX,
-		ValueCommitOutY: o.ValueCommitOutY,
-		TypeCommitment:  o.TypeCommitment,
-		OutputProof:     o.OutputProof,
-		Recipient:       o.Recipient,
+		CommitmentOut: o.CommitmentOut,
+		Recipient:     o.Recipient,
 	}
 }
 
@@ -61,12 +51,8 @@ func outputDescriptionFromProto(pb *snarkactions.OutputDescription) OutputDescri
 	}
 
 	return OutputDescription{
-		CommitmentOut:   pb.CommitmentOut,
-		ValueCommitOutX: pb.ValueCommitOutX,
-		ValueCommitOutY: pb.ValueCommitOutY,
-		TypeCommitment:  pb.TypeCommitment,
-		OutputProof:     pb.OutputProof,
-		Recipient:       pb.Recipient,
+		CommitmentOut: pb.CommitmentOut,
+		Recipient:     pb.Recipient,
 	}
 }
 
@@ -110,14 +96,14 @@ func (o *OutputDescription) GetOwner() []byte {
 // It implements the driver.IssueAction interface so that the common
 // validator infrastructure can be used.
 type IssueAction struct {
-	Issuer           []byte
-	TokenType        string // cleartext label; bound to TypeCommitment on chain only for an upgrade issuance
-	TypeCommitment   []byte // 32 bytes: MiMC(TokenType, TypeRandomness), shared across all outputs
-	Outputs          []OutputDescription
-	BindingSignature []byte // 96 bytes: R.X || R.Y || S
-	TotalValue       []byte
-	limits           *putils.ResourceLimits
-	Metadata         map[string][]byte `json:"Metadata,omitempty"` // action metadata, set from the issue options
+	Issuer         []byte
+	TokenType      string // cleartext label; bound to TypeCommitment on chain only for an upgrade issuance
+	TypeCommitment []byte // 32 bytes: MiMC(TokenType, TypeRandomness), shared across all outputs
+	Outputs        []OutputDescription
+	BalanceProof   *BalanceProof
+	TotalValue     []byte
+	limits         *putils.ResourceLimits
+	Metadata       map[string][]byte `json:"Metadata,omitempty"` // action metadata, set from the issue options
 	// Inputs are the legacy fabtoken or ZKAT-DLOG outputs redeemed by an
 	// upgrade issuance, all of the same kind; empty otherwise.
 	Inputs []*IssueActionInput `json:"Inputs,omitempty"`
@@ -159,15 +145,12 @@ func (a *IssueAction) Validate() error {
 	if len(a.TotalValue) != fieldElementLen {
 		return errors.Errorf("issue action: TotalValue must be %d bytes, got %d", fieldElementLen, len(a.TotalValue))
 	}
-	if len(a.BindingSignature) != signatureLen {
-		return errors.Errorf("issue action: BindingSignature must be %d bytes, got %d", signatureLen, len(a.BindingSignature))
+	if err := a.BalanceProof.Validate(); err != nil {
+		return errors.Wrap(err, "issue action")
 	}
 	for j := range a.Outputs {
 		if err := a.Outputs[j].Validate(); err != nil {
 			return errors.Wrapf(err, "issue action: output %d", j)
-		}
-		if !bytes.Equal(a.Outputs[j].TypeCommitment, a.TypeCommitment) {
-			return errors.Errorf("issue action: output %d TypeCommitment does not match action TypeCommitment", j)
 		}
 	}
 
@@ -223,11 +206,8 @@ func (a *IssueAction) CheckUpgradeInputKinds() error {
 			return errors.Wrapf(ErrInvalidUpgradeInput, "fabtoken input [%d] carries a migration proof", i)
 		}
 		if in.Migration != nil {
-			if len(in.Migration.ValueCommitInX) != fieldElementLen {
-				return errors.Wrapf(ErrInvalidUpgradeInput, "ZKAT-DLOG input [%d] ValueCommitInX must be %d bytes, got %d", i, fieldElementLen, len(in.Migration.ValueCommitInX))
-			}
-			if len(in.Migration.ValueCommitInY) != fieldElementLen {
-				return errors.Wrapf(ErrInvalidUpgradeInput, "ZKAT-DLOG input [%d] ValueCommitInY must be %d bytes, got %d", i, fieldElementLen, len(in.Migration.ValueCommitInY))
+			if len(in.Migration.ValueHashIn) != fieldElementLen {
+				return errors.Wrapf(ErrInvalidUpgradeInput, "ZKAT-DLOG input [%d] ValueHashIn must be %d bytes, got %d", i, fieldElementLen, len(in.Migration.ValueHashIn))
 			}
 			if len(in.Migration.MigrationProof) == 0 {
 				return errors.Wrapf(ErrInvalidUpgradeInput, "ZKAT-DLOG input [%d] MigrationProof must not be empty", i)
@@ -322,8 +302,7 @@ func (a *IssueAction) Serialize() ([]byte, error) {
 		var migration *snarkactions.MigrationDescription
 		if in.Migration != nil {
 			migration = &snarkactions.MigrationDescription{
-				ValueCommitInX: in.Migration.ValueCommitInX,
-				ValueCommitInY: in.Migration.ValueCommitInY,
+				ValueHashIn:    in.Migration.ValueHashIn,
 				MigrationProof: in.Migration.MigrationProof,
 			}
 		}
@@ -335,15 +314,15 @@ func (a *IssueAction) Serialize() ([]byte, error) {
 	}
 
 	return proto.Marshal(&snarkactions.IssueAction{
-		Issuer:           a.Issuer,
-		TokenType:        a.TokenType,
-		TypeCommitment:   a.TypeCommitment,
-		Outputs:          outputs,
-		BindingSignature: a.BindingSignature,
-		TotalValue:       a.TotalValue,
-		Metadata:         a.Metadata,
-		Inputs:           inputs,
-		TypeRandomness:   a.TypeRandomness,
+		Issuer:         a.Issuer,
+		TokenType:      a.TokenType,
+		TypeCommitment: a.TypeCommitment,
+		Outputs:        outputs,
+		BalanceProof:   a.BalanceProof.toProto(),
+		TotalValue:     a.TotalValue,
+		Metadata:       a.Metadata,
+		Inputs:         inputs,
+		TypeRandomness: a.TypeRandomness,
 	})
 }
 
@@ -357,7 +336,7 @@ func (a *IssueAction) Deserialize(raw []byte) error {
 	a.Issuer = pb.Issuer
 	a.TokenType = pb.TokenType
 	a.TypeCommitment = pb.TypeCommitment
-	a.BindingSignature = pb.BindingSignature
+	a.BalanceProof = balanceProofFromProto(pb.BalanceProof)
 	a.TotalValue = pb.TotalValue
 	a.Metadata = pb.Metadata
 
@@ -381,8 +360,7 @@ func (a *IssueAction) Deserialize(raw []byte) error {
 			}
 			if in.Migration != nil {
 				a.Inputs[i].Migration = &MigrationDescription{
-					ValueCommitInX: in.Migration.ValueCommitInX,
-					ValueCommitInY: in.Migration.ValueCommitInY,
+					ValueHashIn:    in.Migration.ValueHashIn,
 					MigrationProof: in.Migration.MigrationProof,
 				}
 			}

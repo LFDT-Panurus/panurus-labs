@@ -9,38 +9,41 @@ import (
 	"context"
 	"math"
 	"math/big"
+	"runtime"
+	"sync"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
 
-// Orchestrator drives parallel proof generation for a single action and
-// assembles the resulting wire-format Action. Construct once at driver
-// startup, holding already-loaded provers, and reuse across every
-// transaction.
+// Orchestrator drives proof generation for a single action (one unified
+// ActionCircuit proof, plus one MigrationCircuit proof per ZKAT-DLOG input
+// when migrating) and assembles the resulting wire-format Action.
 type Orchestrator struct {
-	spendProver     *SpendProver
-	outputProver    *OutputProver
+	actionProver    *ActionProver
 	migrationProver *MigrationProver // nil when migration is not configured
 }
 
 // NewOrchestrator creates a new Orchestrator over already-prepared public
-// parameters for a proving role. The spendProver and outputProver must have
-// been built from the same prepared.Prover.
-func NewOrchestrator(spendProver *SpendProver, outputProver *OutputProver) *Orchestrator {
-	return &Orchestrator{spendProver: spendProver, outputProver: outputProver}
+// parameters for a proving role.
+func NewOrchestrator(p *prepared.Prover) *Orchestrator {
+	var ap *ActionProver
+	if p != nil {
+		ap = NewActionProver(p)
+	}
+
+	return &Orchestrator{actionProver: ap}
 }
 
-// SetMigrationProver configures migration support. Call this after
-// NewOrchestrator and SetupMigration have both completed. The orchestrator
-// does not require a migration prover for non-migration actions.
+// SetMigrationProver configures migration support.
 func (o *Orchestrator) SetMigrationProver(mp *MigrationProver) {
 	o.migrationProver = mp
 }
 
-// HasMigrationProver reports whether a migration prover is configured, that
-// is, whether the orchestrator can build ZKAT-DLOG upgrade issuances.
+// HasMigrationProver reports whether a migration prover is configured.
 func (o *Orchestrator) HasMigrationProver() bool {
 	return o.migrationProver != nil
 }
@@ -64,31 +67,47 @@ type OutputRequest struct {
 	Recipient []byte
 }
 
-type spendOutcome struct {
-	index  int
-	result ProofResult
-	desc   snarktoken.SpendDescription
-	err    error
+// runParallel executes all proving jobs concurrently across up to GOMAXPROCS
+// workers and returns the first error encountered (after draining all jobs).
+func runParallel(jobs []func() error) error {
+	if len(jobs) == 0 {
+		return nil
+	}
+	workers := min(runtime.GOMAXPROCS(0), len(jobs))
+	ch := make(chan func() error, len(jobs))
+	for _, j := range jobs {
+		ch <- j
+	}
+	close(ch)
+
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	for range workers {
+		wg.Go(func() {
+			for job := range ch {
+				if err := job(); err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	return firstErr
 }
 
-type outputOutcome struct {
-	index  int
-	result ProofResult
-	desc   snarktoken.OutputDescription
-	note   *snarktoken.Note
-	err    error
-}
-
-// BuildTransferAction generates every Spend and Output proof concurrently,
-// computes the per-action binding signature, and assembles the resulting
-// TransferAction. Returns the newly created output Notes alongside the
-// action, persisting or transmitting them is the caller's responsibility.
-// All inputs and outputs must share tokenType.
-//
-// A single typeRandomness is generated per action and shared across all
-// inputs and outputs, ensuring they all produce the same TypeCommitment.
+// BuildTransferAction generates the single monolithic ActionCircuit proof
+// (plus any ZKAT-DLOG MigrationCircuit proofs concurrently) and assembles
+// the resulting TransferAction.
 func (o *Orchestrator) BuildTransferAction(
-	ctx context.Context,
+	_ context.Context,
 	inputs []SpendRequest,
 	outputs []OutputRequest,
 	tokenType string,
@@ -112,7 +131,6 @@ func (o *Orchestrator) BuildTransferAction(
 		return nil, nil, errors.New("orchestrator: migration prover not configured, call SetMigrationProver")
 	}
 
-	// Generate a single typeRandomness for the entire action.
 	cc, err := newCurveCtx(publicParams.Curve)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "orchestrator: curve context failed")
@@ -121,77 +139,138 @@ func (o *Orchestrator) BuildTransferAction(
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "orchestrator: type randomness generation failed")
 	}
-
-	// Compute the shared TypeCommitment once for the action envelope.
 	typeCommitment, err := snarktoken.ComputeTypeCommitment(tokenType, typeRandomnessBytes, publicParams.Curve)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "orchestrator: type commitment computation failed")
 	}
 
-	spendCh := make(chan spendOutcome, len(inputs))
-	outputCh := make(chan outputOutcome, len(outputs))
+	// 1. Build input descriptors and witnesses
+	inputDescs := make([]snarktoken.SpendDescription, len(inputs))
+	inputResults := make([]ProofResult, len(inputs))
+	snarkInputs := make([]NoteWitness, 0, len(inputs))
+	migInputs := make([]MigWitness, 0)
+	migAssigns := make([]*circuit.MigrationCircuit, len(inputs))
 
 	for i, req := range inputs {
 		if req.DLogOpening != nil {
-			go o.proveDLogSpend(i, req.DLogOpening, publicParams, spendCh)
-		} else {
-			go o.proveSpend(i, req, typeRandomnessBytes, publicParams, spendCh)
+			mw, err := BuildMigrationWitness(req.DLogOpening, publicParams)
+			if err != nil {
+				return nil, nil, errors.Wrapf(err, "orchestrator: migration witness %d failed", i)
+			}
+			migAssigns[i] = mw.Assignment
+			inputDescs[i] = snarktoken.SpendDescription{
+				Migration: &snarktoken.MigrationDescription{ValueHashIn: mw.ValueHash},
+			}
+			inputResults[i] = ProofResult{Commitment: mw.PedersenXY, ValueHash: mw.ValueHash}
+			migInputs = append(migInputs, MigWitness{
+				Value:     mw.Value,
+				SaltBytes: mw.ValueSalt,
+				VHBytes:   mw.ValueHash,
+			})
+
+			continue
 		}
+
+		if req.Note == nil {
+			return nil, nil, errors.Errorf("orchestrator: input %d has nil note", i)
+		}
+		if req.Note.TokenType != tokenType {
+			return nil, nil, errors.Errorf("orchestrator: input %d has type [%s], expected [%s]", i, req.Note.TokenType, tokenType)
+		}
+		cm, err := req.Note.Commitment(cc.id)
+		if err != nil {
+			return nil, nil, errors.Wrapf(err, "orchestrator: input %d commitment failed", i)
+		}
+		desc := snarktoken.SpendDescription{CommitmentIn: cm}
+		if req.Upgraded {
+			r, err := snarktoken.FieldElementFromBytes(req.Note.Randomness, publicParams.Curve)
+			if err != nil {
+				return nil, nil, errors.Wrapf(err, "orchestrator: upgrade randomness %d failed", i)
+			}
+			desc.UpgradeRandomness = r
+		}
+		inputDescs[i] = desc
+		inputResults[i] = ProofResult{Commitment: cm}
+		snarkInputs = append(snarkInputs, NoteWitness{
+			Value:           req.Note.Value,
+			RandomnessBytes: req.Note.Randomness,
+			CommitmentBytes: cm,
+		})
 	}
+
+	// 2. Build output descriptors and witnesses
+	outputDescs := make([]snarktoken.OutputDescription, len(outputs))
+	outputResults := make([]ProofResult, len(outputs))
+	outputWitnesses := make([]NoteWitness, len(outputs))
+	newNotes := make([]*snarktoken.Note, len(outputs))
 
 	for j, req := range outputs {
-		go o.proveOutput(j, req, publicParams, typeRandomnessBytes, outputCh)
-	}
-
-	spendOutcomes := make([]spendOutcome, len(inputs))
-	var firstErr error
-	for range inputs {
-		r := <-spendCh
-		if r.err != nil && firstErr == nil {
-			firstErr = errors.Wrapf(r.err, "orchestrator: spend proof %d failed", r.index)
+		if req.TokenType != tokenType {
+			return nil, nil, errors.Errorf("orchestrator: output %d has type [%s], expected [%s]", j, req.TokenType, tokenType)
 		}
-		spendOutcomes[r.index] = r
-	}
-
-	outputOutcomes := make([]outputOutcome, len(outputs))
-	for range outputs {
-		r := <-outputCh
-		if r.err != nil && firstErr == nil {
-			firstErr = errors.Wrapf(r.err, "orchestrator: output proof %d failed", r.index)
+		note, err := snarktoken.NewRandomNote(req.Value, req.TokenType, cc.id)
+		if err != nil {
+			return nil, nil, errors.Wrapf(err, "orchestrator: new output note %d failed", j)
 		}
-		outputOutcomes[r.index] = r
-	}
-	if firstErr != nil {
-		return nil, nil, firstErr
-	}
-
-	inputResults := make([]ProofResult, len(spendOutcomes))
-	inputDescs := make([]snarktoken.SpendDescription, len(spendOutcomes))
-	for i, oc := range spendOutcomes {
-		inputResults[i] = oc.result
-		inputDescs[i] = oc.desc
-	}
-
-	outputResults := make([]ProofResult, len(outputOutcomes))
-	outputDescs := make([]snarktoken.OutputDescription, len(outputOutcomes))
-	newNotes := make([]*snarktoken.Note, len(outputOutcomes))
-	for j, oc := range outputOutcomes {
-		outputResults[j] = oc.result
-		outputDescs[j] = oc.desc
-		newNotes[j] = oc.note
+		cm, err := note.Commitment(cc.id)
+		if err != nil {
+			return nil, nil, errors.Wrapf(err, "orchestrator: output %d commitment failed", j)
+		}
+		newNotes[j] = note
+		outputDescs[j] = snarktoken.OutputDescription{
+			CommitmentOut: cm,
+			Recipient:     req.Recipient,
+		}
+		outputResults[j] = ProofResult{Commitment: cm, Recipient: req.Recipient}
+		outputWitnesses[j] = NoteWitness{
+			Value:           req.Value,
+			RandomnessBytes: note.Randomness,
+			CommitmentBytes: cm,
+		}
 	}
 
-	sigBytes, err := ComputeBindingSignature(publicParams.Curve, snarktoken.ActionTypeTransfer, typeCommitment, inputResults, outputResults)
+	// 3. Build single monolithic ActionCircuit witness
+	actionHash := ComputeActionHash(snarktoken.ActionTypeTransfer, typeCommitment, 0, inputResults, outputResults)
+	actionAssign, err := BuildActionWitness(
+		publicParams.Curve, publicParams.MaxBits,
+		tokenType, typeRandomnessBytes, typeCommitment,
+		snarkInputs, migInputs, outputWitnesses,
+		0, actionHash,
+	)
 	if err != nil {
-		return nil, nil, errors.Wrap(err, "orchestrator: binding signature failed")
+		return nil, nil, errors.Wrap(err, "orchestrator: action witness failed")
+	}
+
+	balanceProof := &snarktoken.BalanceProof{}
+
+	// 4. Execute ActionCircuit proof (and any MigrationCircuit proofs) concurrently
+	jobs := make([]func() error, 0, len(migInputs)+1)
+	for i := range inputs {
+		if migAssigns[i] != nil {
+			idx := i
+			jobs = append(jobs, func() error {
+				proof, err := o.migrationProver.Prove(migAssigns[idx])
+				if err != nil {
+					return errors.Wrapf(err, "orchestrator: migration proof %d failed", idx)
+				}
+				inputDescs[idx].Migration.MigrationProof = proof
+
+				return nil
+			})
+		}
+	}
+	jobs = o.appendActionJob(jobs, actionAssign, balanceProof)
+
+	if err := runParallel(jobs); err != nil {
+		return nil, nil, err
 	}
 
 	action := &snarktoken.TransferAction{
-		TypeCommitment:   typeCommitment,
-		Inputs:           inputDescs,
-		Outputs:          outputDescs,
-		BindingSignature: sigBytes,
-		Metadata:         metadata,
+		TypeCommitment: typeCommitment,
+		Inputs:         inputDescs,
+		Outputs:        outputDescs,
+		BalanceProof:   balanceProof,
+		Metadata:       metadata,
 	}
 	if hasDLog {
 		action.TokenType = tokenType
@@ -201,11 +280,10 @@ func (o *Orchestrator) BuildTransferAction(
 	return action, newNotes, nil
 }
 
-// BuildIssueAction generates proofs for a set of newly issued tokens and
-// assembles the resulting IssueAction. Structurally identical to
-// BuildTransferAction with zero inputs.
+// BuildIssueAction generates a single ActionCircuit proof for newly issued
+// tokens and assembles the resulting IssueAction.
 func (o *Orchestrator) BuildIssueAction(
-	ctx context.Context,
+	_ context.Context,
 	issuer []byte,
 	outputs []OutputRequest,
 	tokenType string,
@@ -217,15 +295,9 @@ func (o *Orchestrator) BuildIssueAction(
 	return action, notes, err
 }
 
-// BuildUpgradeIssueAction builds an upgrade issuance: an IssueAction that
-// redeems the passed legacy fabtoken outputs and mints outputs of the same
-// type and total value. The inputs are attached verbatim and the type
-// randomness is revealed, so that the validator can bind the minted type and
-// value to the redeemed ones (see validator.IssueUpgradeInputsValidate).
-// Checking that the inputs are upgradable and that the outputs match them is
-// the caller's responsibility; the validator enforces it on the ledger.
+// BuildUpgradeIssueAction builds an upgrade issuance redeeming legacy fabtoken outputs.
 func (o *Orchestrator) BuildUpgradeIssueAction(
-	ctx context.Context,
+	_ context.Context,
 	issuer []byte,
 	inputs []*snarktoken.IssueActionInput,
 	outputs []OutputRequest,
@@ -257,7 +329,6 @@ func (o *Orchestrator) buildIssueAction(
 		return nil, nil, nil, errors.New("orchestrator: issue action requires at least one output")
 	}
 
-	// Generate a single typeRandomness for the entire action.
 	cc, err := newCurveCtx(publicParams.Curve)
 	if err != nil {
 		return nil, nil, nil, errors.Wrap(err, "orchestrator: curve context failed")
@@ -266,171 +337,94 @@ func (o *Orchestrator) buildIssueAction(
 	if err != nil {
 		return nil, nil, nil, errors.Wrap(err, "orchestrator: type randomness generation failed")
 	}
-
-	// Compute the shared TypeCommitment once for the action envelope.
 	typeCommitment, err := snarktoken.ComputeTypeCommitment(tokenType, typeRandomnessBytes, publicParams.Curve)
 	if err != nil {
 		return nil, nil, nil, errors.Wrap(err, "orchestrator: type commitment computation failed")
 	}
 
 	var totalValue uint64
-	for _, req := range outputs {
+	for j, req := range outputs {
+		if req.TokenType != tokenType {
+			return nil, nil, nil, errors.Errorf("orchestrator: output %d has type [%s], expected [%s]", j, req.TokenType, tokenType)
+		}
 		if req.Value > math.MaxUint64-totalValue {
 			return nil, nil, nil, errors.New("orchestrator: total output value overflows uint64")
 		}
 		totalValue += req.Value
 	}
 
-	outputCh := make(chan outputOutcome, len(outputs))
+	outputDescs := make([]snarktoken.OutputDescription, len(outputs))
+	outputResults := make([]ProofResult, len(outputs))
+	outputWitnesses := make([]NoteWitness, len(outputs))
+	newNotes := make([]*snarktoken.Note, len(outputs))
+
 	for j, req := range outputs {
-		go o.proveOutput(j, req, publicParams, typeRandomnessBytes, outputCh)
-	}
-
-	outputOutcomes := make([]outputOutcome, len(outputs))
-	for range outputs {
-		r := <-outputCh
-		if r.err != nil {
-			return nil, nil, nil, errors.Wrapf(r.err, "orchestrator: output proof %d failed", r.index)
+		note, err := snarktoken.NewRandomNote(req.Value, req.TokenType, cc.id)
+		if err != nil {
+			return nil, nil, nil, errors.Wrapf(err, "orchestrator: new output note %d failed", j)
 		}
-		outputOutcomes[r.index] = r
+		cm, err := note.Commitment(cc.id)
+		if err != nil {
+			return nil, nil, nil, errors.Wrapf(err, "orchestrator: output %d commitment failed", j)
+		}
+		newNotes[j] = note
+		outputDescs[j] = snarktoken.OutputDescription{
+			CommitmentOut: cm,
+			Recipient:     req.Recipient,
+		}
+		outputResults[j] = ProofResult{Commitment: cm, Recipient: req.Recipient}
+		outputWitnesses[j] = NoteWitness{
+			Value:           req.Value,
+			RandomnessBytes: note.Randomness,
+			CommitmentBytes: cm,
+		}
 	}
 
-	outputResults := make([]ProofResult, len(outputOutcomes))
-	outputDescs := make([]snarktoken.OutputDescription, len(outputOutcomes))
-	newNotes := make([]*snarktoken.Note, len(outputOutcomes))
-	for j, oc := range outputOutcomes {
-		outputResults[j] = oc.result
-		outputDescs[j] = oc.desc
-		newNotes[j] = oc.note
-	}
-
-	sigBytes, err := ComputeBindingSignature(publicParams.Curve, snarktoken.ActionTypeIssue, typeCommitment, nil, outputResults)
+	actionHash := ComputeActionHash(snarktoken.ActionTypeIssue, typeCommitment, totalValue, nil, outputResults)
+	actionAssign, err := BuildActionWitness(
+		publicParams.Curve, publicParams.MaxBits,
+		tokenType, typeRandomnessBytes, typeCommitment,
+		nil, nil, outputWitnesses,
+		totalValue, actionHash,
+	)
 	if err != nil {
-		return nil, nil, nil, errors.Wrap(err, "orchestrator: binding signature failed")
+		return nil, nil, nil, errors.Wrap(err, "orchestrator: action witness failed")
+	}
+
+	proof, err := o.actionProver.Prove(actionAssign)
+	if err != nil {
+		return nil, nil, nil, errors.Wrap(err, "orchestrator: action proof failed")
 	}
 
 	totalValueBytes := new(big.Int).SetUint64(totalValue).FillBytes(make([]byte, (cc.modulus.BitLen()+7)/8))
 
 	action := &snarktoken.IssueAction{
-		Issuer:           issuer,
-		TokenType:        tokenType,
-		TypeCommitment:   typeCommitment,
-		Outputs:          outputDescs,
-		BindingSignature: sigBytes,
-		TotalValue:       totalValueBytes,
-		Metadata:         metadata,
+		Issuer:         issuer,
+		TokenType:      tokenType,
+		TypeCommitment: typeCommitment,
+		Outputs:        outputDescs,
+		BalanceProof:   &snarktoken.BalanceProof{Proof: proof},
+		TotalValue:     totalValueBytes,
+		Metadata:       metadata,
 	}
 
 	return action, newNotes, typeRandomnessBytes, nil
 }
 
-func (o *Orchestrator) proveSpend(index int, req SpendRequest, typeRandomness []byte, publicParams *pp.PublicParams, out chan<- spendOutcome) {
-	witnessRes, err := BuildSpendWitness(req.Note, typeRandomness, publicParams)
-	if err != nil {
-		out <- spendOutcome{index: index, err: err}
-
-		return
-	}
-
-	proofBytes, err := o.spendProver.Prove(witnessRes.Assignment)
-	if err != nil {
-		out <- spendOutcome{index: index, err: err}
-
-		return
-	}
-
-	outcome := spendOutcome{
-		index: index,
-		result: ProofResult{
-			Commitment:       witnessRes.Commitment,
-			ValueCommitmentX: witnessRes.ValueCommitmentX,
-			ValueCommitmentY: witnessRes.ValueCommitmentY,
-			RCV:              witnessRes.RCV,
-		},
-		desc: snarktoken.SpendDescription{
-			CommitmentIn:   witnessRes.Commitment,
-			ValueCommitInX: witnessRes.ValueCommitmentX,
-			ValueCommitInY: witnessRes.ValueCommitmentY,
-			TypeCommitment: witnessRes.TypeCommitment,
-			SpendProof:     proofBytes,
-		},
-	}
-	if req.Upgraded {
-		r, err := snarktoken.FieldElementFromBytes(req.Note.Randomness, publicParams.Curve)
+func (o *Orchestrator) appendActionJob(
+	jobs []func() error,
+	assign *circuit.ActionCircuit,
+	target *snarktoken.BalanceProof,
+) []func() error {
+	jobs = append(jobs, func() error {
+		proof, err := o.actionProver.Prove(assign)
 		if err != nil {
-			out <- spendOutcome{index: index, err: err}
-
-			return
+			return errors.Wrap(err, "orchestrator: action proof failed")
 		}
-		outcome.desc.UpgradeRandomness = r
-	}
-	out <- outcome
-}
+		target.Proof = proof
 
-func (o *Orchestrator) proveDLogSpend(index int, opening *snarktoken.DLogOpening, publicParams *pp.PublicParams, out chan<- spendOutcome) {
-	w, err := BuildMigrationWitness(opening, publicParams)
-	if err != nil {
-		out <- spendOutcome{index: index, err: err}
+		return nil
+	})
 
-		return
-	}
-
-	proofBytes, err := o.migrationProver.Prove(w.Assignment)
-	if err != nil {
-		out <- spendOutcome{index: index, err: err}
-
-		return
-	}
-
-	out <- spendOutcome{
-		index: index,
-		result: ProofResult{
-			Commitment:       opening.PedersenXY,
-			ValueCommitmentX: w.ValueCommitmentX,
-			ValueCommitmentY: w.ValueCommitmentY,
-			RCV:              w.RCV,
-		},
-		desc: snarktoken.SpendDescription{
-			Migration: &snarktoken.MigrationDescription{
-				ValueCommitInX: w.ValueCommitmentX,
-				ValueCommitInY: w.ValueCommitmentY,
-				MigrationProof: proofBytes,
-			},
-		},
-	}
-}
-
-func (o *Orchestrator) proveOutput(index int, req OutputRequest, publicParams *pp.PublicParams, typeRandomness []byte, out chan<- outputOutcome) {
-	witnessRes, err := BuildOutputWitness(req.Value, req.TokenType, publicParams, typeRandomness)
-	if err != nil {
-		out <- outputOutcome{index: index, err: err}
-
-		return
-	}
-
-	proofBytes, err := o.outputProver.Prove(witnessRes.Assignment)
-	if err != nil {
-		out <- outputOutcome{index: index, err: err}
-
-		return
-	}
-
-	out <- outputOutcome{
-		index: index,
-		result: ProofResult{
-			Commitment:       witnessRes.Commitment,
-			ValueCommitmentX: witnessRes.ValueCommitmentX,
-			ValueCommitmentY: witnessRes.ValueCommitmentY,
-			RCV:              witnessRes.RCV,
-		},
-		desc: snarktoken.OutputDescription{
-			CommitmentOut:   witnessRes.Commitment,
-			ValueCommitOutX: witnessRes.ValueCommitmentX,
-			ValueCommitOutY: witnessRes.ValueCommitmentY,
-			TypeCommitment:  witnessRes.TypeCommitment,
-			OutputProof:     proofBytes,
-			Recipient:       req.Recipient,
-		},
-		note: witnessRes.Note,
-	}
+	return jobs
 }

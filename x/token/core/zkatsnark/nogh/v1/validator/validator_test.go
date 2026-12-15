@@ -45,8 +45,6 @@ func (c e2eConfig) name() string { return c.proofSystem + "/" + c.curve.String()
 
 // e2eConfigs lists every supported proof system x curve combination.
 var e2eConfigs = []e2eConfig{
-	{"groth16", ecc.BLS12_381},
-	{"groth16", ecc.BN254},
 	{"plonk", ecc.BLS12_381},
 	{"plonk", ecc.BN254},
 	{"plonkfri", ecc.BN254}, // plonkfri exists only for bn254
@@ -118,10 +116,7 @@ func buildFixture(cfg e2eConfig) (*e2eFixture, error) {
 		return nil, err
 	}
 
-	orch := prover.NewOrchestrator(
-		prover.NewSpendProver(proverParams),
-		prover.NewOutputProver(proverParams),
-	)
+	orch := prover.NewOrchestrator(proverParams)
 	val, err := validator.NewValidator(verifierParams, nil, putils.ResourceLimits{}.WithDefaults())
 	if err != nil {
 		return nil, err
@@ -278,7 +273,7 @@ func TestValidateTransfer_RejectsCorruptedBindingSignature(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		action.BindingSignature[0] ^= 0xFF
+		action.BalanceProof.Proof[0] ^= 0xFF
 
 		err = f.val.ValidateTransfer(action)
 		require.Error(t, err, "a corrupted binding signature must be rejected")
@@ -342,7 +337,7 @@ func TestValidateIssue_RejectsCorruptedBindingSignature(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		action.BindingSignature[0] ^= 0xFF
+		action.BalanceProof.Proof[0] ^= 0xFF
 
 		err = f.val.ValidateIssue(action)
 		require.Error(t, err, "a corrupted binding signature on an issue action must be rejected")
@@ -481,7 +476,7 @@ func TestTransferZKValidate_TamperedProof(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		action.Inputs[0].SpendProof[0] ^= 0xFF
+		action.BalanceProof.Proof[0] ^= 0xFF
 
 		ctx := &validator.Context{
 			PP:             f.pp,
@@ -550,7 +545,7 @@ func TestIssueZKValidate_TamperedBinding(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		action.BindingSignature[0] ^= 0xFF
+		action.BalanceProof.Proof[0] ^= 0xFF
 
 		ctx := &validator.Context{
 			PP:          f.pp,
@@ -1172,7 +1167,7 @@ const idemixTestdataPath = "../testutils/testdata"
 
 // testutilsConfigurations builds the testutils setup configurations for the
 // curves selected by the benchmark cases (shared -curves flag) and the proof
-// system selected via -proof_system (default groth16).
+// system selected via -proof_system (default plonk).
 func testutilsConfigurations(cases []benchmark2.TestCase) (*testutils.SetupConfigurations, error) {
 	proofSystem, err := benchmarkProofSystem()
 	if err != nil {

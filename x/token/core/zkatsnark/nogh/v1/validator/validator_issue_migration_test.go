@@ -195,24 +195,22 @@ func TestDLogUpgrade_Rejections(t *testing.T) {
 		rejectBoth(t, a, validator.ErrInvalidProof)
 	})
 	t.Run("value inflation", func(t *testing.T) {
-		// the migration proofs are honest, but the outputs mint more than they
-		// redeem: only the binding signature can catch it
+		// BalanceCircuit enforces value conservation at prove time, so an
+		// inflated DLOG upgrade cannot even be proved.
 		cfg := f.Configuration
-		inflated, _, err := cfg.Orchestrator.BuildDLogUpgradeIssueAction(t.Context(), honest.Issuer, dlogInputs(t, f),
-			[]prover.OutputRequest{{Value: 42, TokenType: testutils.UpgradeTokenType, Recipient: f.Recipient.ID}}, testutils.UpgradeTokenType, cfg.PP, nil)
+		_, _, err := cfg.Orchestrator.BuildDLogUpgradeIssueAction(t.Context(), honest.Issuer, dlogInputs(t, f),
+			[]prover.OutputRequest{{Value: 43, TokenType: testutils.UpgradeTokenType, Recipient: f.Recipient.ID}}, testutils.UpgradeTokenType, cfg.PP, nil)
+		require.Error(t, err, "inflated DLOG upgrade must fail BalanceCircuit proving")
+
+		// Splicing valid outputs from a separate honest issuance into this
+		// action must be rejected by the validator's BalanceProof check.
+		inflated, _, err := cfg.Orchestrator.BuildIssueAction(t.Context(), honest.Issuer,
+			[]prover.OutputRequest{{Value: 43, TokenType: testutils.UpgradeTokenType, Recipient: f.Recipient.ID}}, testutils.UpgradeTokenType, cfg.PP, nil)
 		require.NoError(t, err)
 		a := cloneIssue(t, honest)
 		a.Outputs = inflated.Outputs
-		a.TypeCommitment, a.TypeRandomness = inflated.TypeCommitment, inflated.TypeRandomness
-		rejectBoth(t, a, validator.ErrInvalidBindingSignature)
-
-		extra, _, err := cfg.Orchestrator.BuildDLogUpgradeIssueAction(t.Context(), honest.Issuer, dlogInputs(t, f),
-			[]prover.OutputRequest{
-				{Value: 42, TokenType: testutils.UpgradeTokenType, Recipient: f.Recipient.ID},
-				{Value: 1, TokenType: testutils.UpgradeTokenType, Recipient: f.Recipient.ID},
-			}, testutils.UpgradeTokenType, cfg.PP, nil)
-		require.NoError(t, err)
-		rejectBoth(t, extra, validator.ErrInvalidBindingSignature)
+		a.TypeCommitment = inflated.TypeCommitment
+		rejectBoth(t, a, validator.ErrInvalidBalanceProof)
 	})
 	t.Run("nonzero TotalValue", func(t *testing.T) {
 		a := cloneIssue(t, honest)
@@ -242,10 +240,13 @@ func TestDLogUpgrade_Rejections(t *testing.T) {
 		a.Inputs[1].Migration.MigrationProof = nil
 		rejectBoth(t, a, validator.ErrMalformedAction)
 	})
-	t.Run("value commitment off curve", func(t *testing.T) {
+	t.Run("non-canonical value hash", func(t *testing.T) {
 		a := cloneIssue(t, honest)
-		a.Inputs[1].Migration.ValueCommitInY = append([]byte(nil), a.Inputs[1].Migration.ValueCommitInY...)
-		a.Inputs[1].Migration.ValueCommitInY[31] ^= 1
+		nonCanonical := make([]byte, 32)
+		for i := range nonCanonical {
+			nonCanonical[i] = 0xFF
+		}
+		a.Inputs[1].Migration.ValueHashIn = nonCanonical
 		rejectBoth(t, a, validator.ErrInvalidEncoding)
 	})
 	t.Run("fabtoken input carrying a migration proof", func(t *testing.T) {
@@ -465,9 +466,12 @@ func TestDLogUpgrade_Auditor(t *testing.T) {
 	})
 	t.Run("output values do not sum to the inputs", func(t *testing.T) {
 		cfg := f.Configuration
-		action, notes, err := cfg.Orchestrator.BuildDLogUpgradeIssueAction(t.Context(), f.Action.Issuer, dlogInputs(t, f),
+		shortIssue, notes, err := cfg.Orchestrator.BuildIssueAction(t.Context(), f.Action.Issuer,
 			[]prover.OutputRequest{{Value: 41, TokenType: testutils.UpgradeTokenType, Recipient: f.Recipient.ID}}, testutils.UpgradeTokenType, cfg.PP, nil)
 		require.NoError(t, err)
+		action := cloneIssue(t, f.Action)
+		action.Outputs = shortIssue.Outputs
+		action.TypeCommitment = shortIssue.TypeCommitment
 		rawAction, err := action.Serialize()
 		require.NoError(t, err)
 		rawNote, err := notes[0].Serialize()

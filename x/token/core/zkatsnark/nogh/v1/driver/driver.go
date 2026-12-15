@@ -187,9 +187,7 @@ func (d *Driver) NewTokenService(tmsID driver.TMSID, publicParams []byte) (drive
 		return nil, errors.Wrap(err, "failed to instantiate validator")
 	}
 
-	spendProver := prover.NewSpendProver(proverParams)
-	outputProver := prover.NewOutputProver(proverParams)
-	orchestrator := prover.NewOrchestrator(spendProver, outputProver)
+	orchestrator := prover.NewOrchestrator(proverParams)
 	if migrationProver, err := newMigrationProver(ppp, proverParams); err != nil {
 		return nil, errors.WithMessagef(err, "failed to initialize ZKAT-DLOG upgrades")
 	} else if migrationProver != nil {

@@ -100,8 +100,8 @@ func Update(args *UpdateArgs) error {
 	if err != nil {
 		return errors.Wrapf(err, "failed to unmarshal pp from [%s]", args.InputFile)
 	}
-	if len(p.PKSpend) == 0 || len(p.PKOutput) == 0 || len(p.VKSpend) == 0 || len(p.VKOutput) == 0 {
-		return errors.Errorf("invalid public parameters in [%s]: circuit proving/verification keys are missing, generate them with tokengen gen %s", args.InputFile, DriverIdentifier)
+	if p.ProofSystem == "plonk" && len(p.PlonkSRS) == 0 {
+		return errors.Errorf("invalid public parameters in [%s]: universal PLONK SRS is missing, generate it with tokengen gen %s", args.InputFile, DriverIdentifier)
 	}
 
 	// issuers and auditors

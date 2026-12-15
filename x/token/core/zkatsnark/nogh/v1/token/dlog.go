@@ -33,15 +33,12 @@ import (
 const PedersenXYLen = 2 * legacy.PedersenCoordinateSize
 
 // MigrationDescription proves that a redeemed ZKAT-DLOG commitment opens to
-// the issue action's token type and to the value committed in
-// (ValueCommitInX, ValueCommitInY). It never carries the commitment: the
-// validator reads it from the ledger bytes of the redeemed token.
+// the action's token type and to the value committed in ValueHashIn. It never
+// carries the commitment: the validator reads it from the ledger bytes of the
+// redeemed token.
 type MigrationDescription struct {
-	// ValueCommitInX is the X coordinate of the value commitment of the
-	// redeemed token, 32 bytes.
-	ValueCommitInX []byte
-	// ValueCommitInY is the Y coordinate of that value commitment, 32 bytes.
-	ValueCommitInY []byte
+	// ValueHashIn is the salted MiMC value hash of the redeemed token, 32 bytes.
+	ValueHashIn []byte
 	// MigrationProof is the proof for circuit.MigrationCircuit.
 	MigrationProof []byte
 }

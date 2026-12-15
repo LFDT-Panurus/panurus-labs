@@ -49,19 +49,11 @@ func TestActionLimits(t *testing.T) {
 	validTC := make([]byte, 32)
 	validProof := make([]byte, 292)
 	out := token.OutputDescription{
-		CommitmentOut:   make([]byte, 32),
-		ValueCommitOutX: make([]byte, 32),
-		ValueCommitOutY: make([]byte, 32),
-		TypeCommitment:  validTC,
-		OutputProof:     validProof,
-		Recipient:       []byte("alice"),
+		CommitmentOut: make([]byte, 32),
+		Recipient:     []byte("alice"),
 	}
 	in := token.SpendDescription{
-		CommitmentIn:   make([]byte, 32),
-		ValueCommitInX: make([]byte, 32),
-		ValueCommitInY: make([]byte, 32),
-		TypeCommitment: validTC,
-		SpendProof:     validProof,
+		CommitmentIn: make([]byte, 32),
 	}
 
 	tests := []struct {
@@ -83,13 +75,13 @@ func TestActionLimits(t *testing.T) {
 			t.Parallel()
 
 			ta := &token.TransferAction{
-				TypeCommitment:   validTC,
-				BindingSignature: make([]byte, 96),
-				InputIDs:         make([]*token2.ID, len(tc.in)),
-				InputTokens:      make([][]byte, len(tc.in)),
-				Inputs:           tc.in,
-				Outputs:          tc.outs,
-				Metadata:         tc.md,
+				TypeCommitment: validTC,
+				BalanceProof:   &token.BalanceProof{Proof: validProof},
+				InputIDs:       make([]*token2.ID, len(tc.in)),
+				InputTokens:    make([][]byte, len(tc.in)),
+				Inputs:         tc.in,
+				Outputs:        tc.outs,
+				Metadata:       tc.md,
 			}
 			ta.SetLimits(limits)
 			check(t, tc.target, ta.Validate())
@@ -103,13 +95,13 @@ func TestActionLimits(t *testing.T) {
 				return // issue actions have no inputs
 			}
 			ia := &token.IssueAction{
-				Issuer:           []byte("issuer"),
-				TokenType:        "USD",
-				TypeCommitment:   validTC,
-				TotalValue:       make([]byte, 32),
-				BindingSignature: make([]byte, 96),
-				Outputs:          tc.outs,
-				Metadata:         tc.md,
+				Issuer:         []byte("issuer"),
+				TokenType:      "USD",
+				TypeCommitment: validTC,
+				TotalValue:     make([]byte, 32),
+				BalanceProof:   &token.BalanceProof{Proof: validProof},
+				Outputs:        tc.outs,
+				Metadata:       tc.md,
 			}
 			ia.SetLimits(limits)
 			check(t, tc.target, ia.Validate())
@@ -169,21 +161,16 @@ func TestIssueActionValidate_MigrationFieldsAndTypeRandomnessLength(t *testing.T
 			TokenType:      "USD",
 			TypeCommitment: f32,
 			Outputs: []token.OutputDescription{{
-				CommitmentOut:   f32,
-				ValueCommitOutX: f32,
-				ValueCommitOutY: f32,
-				TypeCommitment:  f32,
-				OutputProof:     []byte{1},
-				Recipient:       []byte("bob"),
+				CommitmentOut: f32,
+				Recipient:     []byte("bob"),
 			}},
-			BindingSignature: make([]byte, 96),
-			TotalValue:       make([]byte, 32),
+			BalanceProof: &token.BalanceProof{Proof: []byte{1}},
+			TotalValue:   make([]byte, 32),
 			Inputs: []*token.IssueActionInput{{
 				ID:    token2.ID{TxId: "tx1", Index: 0},
 				Token: dlogRaw,
 				Migration: &token.MigrationDescription{
-					ValueCommitInX: f32,
-					ValueCommitInY: f32,
+					ValueHashIn:    f32,
 					MigrationProof: []byte{1},
 				},
 			}},
@@ -197,13 +184,13 @@ func TestIssueActionValidate_MigrationFieldsAndTypeRandomnessLength(t *testing.T
 	badTR.TypeRandomness = []byte{0x01}
 	require.Error(t, badTR.Validate())
 
-	badX := baseAction()
-	badX.Inputs[0].Migration.ValueCommitInX = nil
-	require.ErrorIs(t, badX.Validate(), token.ErrInvalidUpgradeInput)
+	badVH := baseAction()
+	badVH.Inputs[0].Migration.ValueHashIn = nil
+	require.ErrorIs(t, badVH.Validate(), token.ErrInvalidUpgradeInput)
 
-	badY := baseAction()
-	badY.Inputs[0].Migration.ValueCommitInY = []byte{1, 2}
-	require.ErrorIs(t, badY.Validate(), token.ErrInvalidUpgradeInput)
+	badVHShort := baseAction()
+	badVHShort.Inputs[0].Migration.ValueHashIn = []byte{1, 2}
+	require.ErrorIs(t, badVHShort.Validate(), token.ErrInvalidUpgradeInput)
 
 	badProof := baseAction()
 	badProof.Inputs[0].Migration.MigrationProof = nil

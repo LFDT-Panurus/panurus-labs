@@ -153,14 +153,10 @@ func TestTransferService_VerifyTransferMissingMetadata(t *testing.T) {
 		return &snarktoken.TransferAction{
 			TypeCommitment: tc,
 			Outputs: []snarktoken.OutputDescription{{
-				CommitmentOut:   make([]byte, 32),
-				ValueCommitOutX: make([]byte, 32),
-				ValueCommitOutY: make([]byte, 32),
-				TypeCommitment:  tc,
-				OutputProof:     make([]byte, 292),
-				Recipient:       recipient,
+				CommitmentOut: make([]byte, 32),
+				Recipient:     recipient,
 			}},
-			BindingSignature: make([]byte, 96),
+			BalanceProof: &snarktoken.BalanceProof{Proof: make([]byte, 32)},
 		}
 	}
 

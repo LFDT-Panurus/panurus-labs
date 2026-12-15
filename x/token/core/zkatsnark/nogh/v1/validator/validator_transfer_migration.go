@@ -58,11 +58,10 @@ func (v *Validator) validateDLogTransfer(a *snarktoken.TransferAction) error {
 		return err
 	}
 
-	allDecodedInputs := make([]decodedSpend, len(a.Inputs))
 	var (
-		regularSpendDescs []snarktoken.SpendDescription
-		regularSpends     []decodedSpend
-		dlogSpends        []decodedMigration
+		regularSpends []decodedSpend
+		migSpends     []decodedSpend
+		dlogSpends    []decodedMigration
 	)
 	for i, s := range a.Inputs {
 		if s.Migration == nil {
@@ -70,8 +69,6 @@ func (v *Validator) validateDLogTransfer(a *snarktoken.TransferAction) error {
 			if err != nil {
 				return err
 			}
-			allDecodedInputs[i] = ds
-			regularSpendDescs = append(regularSpendDescs, s)
 			regularSpends = append(regularSpends, ds)
 
 			continue
@@ -81,26 +78,19 @@ func (v *Validator) validateDLogTransfer(a *snarktoken.TransferAction) error {
 		if err != nil {
 			return err
 		}
-		allDecodedInputs[i] = dm.spend
+		migSpends = append(migSpends, dm.spend)
 		dlogSpends = append(dlogSpends, dm)
 	}
 
-	if err := checkTypeCommitmentHomogeneity(actionTC, regularSpends, decodedOutputs); err != nil {
-		return err
-	}
-
-	if err := verifyAllProofs(v.prepared, regularSpendDescs, regularSpends, a.Outputs, decodedOutputs); err != nil {
-		return err
-	}
 	if err := v.verifyMigrationProofs(dlogSpends, a.TokenType); err != nil {
 		return err
 	}
 
-	return verifyBindingSignature(
-		v.pp.Curve,
-		snarktoken.ActionTypeTransfer, a.TypeCommitment,
-		allDecodedInputs, decodedOutputs,
-		a.BindingSignature, 0,
+	return verifyActionProof(
+		v.prepared,
+		snarktoken.ActionTypeTransfer, actionTC, a.TypeCommitment,
+		regularSpends, migSpends, decodedOutputs,
+		a.BalanceProof, 0,
 	)
 }
 
@@ -110,15 +100,10 @@ func (v *Validator) decodeTransferMigrationSpend(i int, rawToken []byte, m *snar
 		return decodedMigration{}, errors.WithMessagef(errors.Join(ErrMalformedAction, err), "input %d: %s", i, err.Error())
 	}
 	d := decodedMigration{proof: m.MigrationProof}
-	d.spend.ValueCommitXBytes = m.ValueCommitInX
-	d.spend.ValueCommitYBytes = m.ValueCommitInY
+	d.spend.ValueHashBytes = m.ValueHashIn
 	if err := decodeFields(v.pp.Curve,
-		namedField{"ValueCommitInX", m.ValueCommitInX, &d.spend.ValueCommitX},
-		namedField{"ValueCommitInY", m.ValueCommitInY, &d.spend.ValueCommitY},
+		namedField{"ValueHashIn", m.ValueHashIn, &d.spend.ValueHash},
 	); err != nil {
-		return decodedMigration{}, errors.Wrapf(err, "input %d", i)
-	}
-	if err := checkValueCommitPoint(v.pp.Curve, m.ValueCommitInX, m.ValueCommitInY); err != nil {
 		return decodedMigration{}, errors.Wrapf(err, "input %d", i)
 	}
 	xy := parsed.PedersenXY

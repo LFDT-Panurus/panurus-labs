@@ -199,7 +199,7 @@ func TestPlonkFRI_RejectsForeignKeysAndConstraintSystems(t *testing.T) {
 	require.Error(t, err)
 	require.Error(t, f.b.Verify(nil, []byte("x"), pubW))
 
-	// an R1CS (groth16-shaped) constraint system
+	// an R1CS constraint system (not SparseR1CS)
 	r1csCS, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &trivialCircuit{})
 	require.NoError(t, err)
 	_, _, err = f.b.Setup(r1csCS)
@@ -246,22 +246,15 @@ func TestTrailingBytesRejected(t *testing.T) {
 	cases := []struct {
 		system string
 		curve  ecc.ID
-		sparse bool // scs (plonk, plonkfri) vs r1cs (groth16)
 	}{
-		{"groth16", ecc.BN254, false},
-		{"plonk", ecc.BN254, true},
-		{"plonkfri", ecc.BN254, true},
+		{"plonk", ecc.BN254},
+		{"plonkfri", ecc.BN254},
 	}
 	for _, tc := range cases {
 		t.Run(tc.system, func(t *testing.T) {
 			b, err := backend.NewProofSystemBackend(tc.system, tc.curve)
 			require.NoError(t, err)
-			var cs constraint.ConstraintSystem
-			if tc.sparse {
-				cs, err = frontend.Compile(tc.curve.ScalarField(), scs.NewBuilder, &trivialCircuit{})
-			} else {
-				cs, err = frontend.Compile(tc.curve.ScalarField(), r1cs.NewBuilder, &trivialCircuit{})
-			}
+			cs, err := frontend.Compile(tc.curve.ScalarField(), scs.NewBuilder, &trivialCircuit{})
 			require.NoError(t, err)
 			pkBytes, vkBytes, err := b.Setup(cs)
 			require.NoError(t, err)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/legacy"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 )
 
@@ -69,22 +70,17 @@ func (v *Validator) decodeMigrationInputs(a *snarktoken.IssueAction) ([]decodedM
 		if m == nil {
 			return nil, errors.Wrapf(ErrMalformedAction, "ZKAT-DLOG input %d has no migration proof", i)
 		}
-		if len(m.ValueCommitInX) != fieldElementLen || len(m.ValueCommitInY) != fieldElementLen {
-			return nil, errors.Wrapf(ErrMalformedAction, "ZKAT-DLOG input %d: value commitment coordinates must be %d bytes", i, fieldElementLen)
+		if len(m.ValueHashIn) != fieldElementLen {
+			return nil, errors.Wrapf(ErrMalformedAction, "ZKAT-DLOG input %d: ValueHashIn must be %d bytes", i, fieldElementLen)
 		}
 		if len(m.MigrationProof) == 0 {
 			return nil, errors.Wrapf(ErrMalformedAction, "ZKAT-DLOG input %d: MigrationProof must not be empty", i)
 		}
 		d := decodedMigration{proof: m.MigrationProof}
-		d.spend.ValueCommitXBytes = m.ValueCommitInX
-		d.spend.ValueCommitYBytes = m.ValueCommitInY
+		d.spend.ValueHashBytes = m.ValueHashIn
 		if err := decodeFields(v.pp.Curve,
-			namedField{"ValueCommitInX", m.ValueCommitInX, &d.spend.ValueCommitX},
-			namedField{"ValueCommitInY", m.ValueCommitInY, &d.spend.ValueCommitY},
+			namedField{"ValueHashIn", m.ValueHashIn, &d.spend.ValueHash},
 		); err != nil {
-			return nil, errors.Wrapf(err, "ZKAT-DLOG input %d", i)
-		}
-		if err := checkValueCommitPoint(v.pp.Curve, m.ValueCommitInX, m.ValueCommitInY); err != nil {
 			return nil, errors.Wrapf(err, "ZKAT-DLOG input %d", i)
 		}
 		xy := parsed[i].PedersenXY
@@ -98,17 +94,27 @@ func (v *Validator) decodeMigrationInputs(a *snarktoken.IssueAction) ([]decodedM
 }
 
 // publicWitnessForMigration builds the public-only witness of
-// circuit.MigrationCircuit. Every public input is set by the validator: the
-// Pedersen point comes from the ledger bytes and tokenTypePed from the
-// action's cleartext token type, so a proof only verifies if the redeemed
-// commitment opens to that type.
-func publicWitnessForMigration(d decodedMigration, tokenTypePed *big.Int, curve ecc.ID) (witness.Witness, error) {
+// circuit.MigrationCircuit, precomputing
+// AdjustedCommitment = C - TokenTypePed·G0 + 2^MaxBits·G1 natively on BLS12-381 G1.
+func publicWitnessForMigration(
+	d decodedMigration,
+	gens setup.PedersenGeneratorCoords,
+	tokenTypePed *big.Int,
+	maxBits int,
+	curve ecc.ID,
+) (witness.Witness, error) {
+	adjX, adjY, err := legacy.AdjustPedersenCommitmentShifted(
+		d.PedersenX, d.PedersenY,
+		gens.G0X, gens.G0Y, tokenTypePed,
+		gens.G1X, gens.G1Y, maxBits,
+	)
+	if err != nil {
+		return nil, errors.Wrapf(ErrInvalidProof, "validator: adjusting migration Pedersen commitment: %s", err)
+	}
 	assignment := &circuit.MigrationCircuit{
-		CommitmentPedersenX: emulated.ValueOf[emulated.BLS12381Fp](d.PedersenX),
-		CommitmentPedersenY: emulated.ValueOf[emulated.BLS12381Fp](d.PedersenY),
-		TokenTypePed:        tokenTypePed,
-		ValueCommitInX:      d.spend.ValueCommitX,
-		ValueCommitInY:      d.spend.ValueCommitY,
+		AdjustedCommitmentX: emulated.ValueOf[emulated.BLS12381Fp](adjX),
+		AdjustedCommitmentY: emulated.ValueOf[emulated.BLS12381Fp](adjY),
+		ValueHashIn:         d.spend.ValueHash,
 	}
 	w, err := frontend.NewWitness(assignment, curve.ScalarField(), frontend.PublicOnly())
 	if err != nil {
@@ -124,11 +130,15 @@ func (v *Validator) verifyMigrationProofs(decoded []decodedMigration, tokenType 
 	if err := v.migrationConfigured(); err != nil {
 		return err
 	}
+	gens, err := setup.PedersenGeneratorCoordsFromDLog(v.legacy.PP)
+	if err != nil {
+		return errors.Wrap(err, "validator: reading ZKAT-DLOG Pedersen generators")
+	}
 	tokenTypePed := snarktoken.TokenTypePed(tokenType)
 	jobs := make([]func() error, len(decoded))
 	for i := range decoded {
 		jobs[i] = func() error {
-			pw, err := publicWitnessForMigration(decoded[i], tokenTypePed, v.pp.Curve)
+			pw, err := publicWitnessForMigration(decoded[i], gens, tokenTypePed, v.pp.MaxBits, v.pp.Curve)
 			if err != nil {
 				return err
 			}
@@ -143,13 +153,7 @@ func (v *Validator) verifyMigrationProofs(decoded []decodedMigration, tokenType 
 	return runUntilFirstError(runtime.GOMAXPROCS(0), jobs)
 }
 
-// verifyDLogUpgradeCrypto runs the cryptographic checks specific to an upgrade
-// issuance of ZKAT-DLOG outputs, after the outputs have been decoded: cheap
-// structural/config checks first (non-empty TokenType, migration configured,
-// decoded migration inputs, TotalValue == 0), then output and migration SNARK
-// proofs, and finally a binding signature under ActionTypeIssueMigration that
-// conserves value between the migration value commitments and the outputs.
-func (v *Validator) verifyDLogUpgradeCrypto(a *snarktoken.IssueAction, decodedOutputs []decodedOutput) error {
+func (v *Validator) verifyDLogUpgradeCrypto(a *snarktoken.IssueAction, actionTC *big.Int, decodedOutputs []decodedOutput) error {
 	if len(a.TokenType) == 0 {
 		return errors.Wrap(ErrMalformedAction, "ZKAT-DLOG upgrade without a token type")
 	}
@@ -161,22 +165,19 @@ func (v *Validator) verifyDLogUpgradeCrypto(a *snarktoken.IssueAction, decodedOu
 	if !bytes.Equal(a.TotalValue, zeroField[:]) {
 		return errors.Wrap(ErrMalformedAction, "ZKAT-DLOG upgrade must have a zero TotalValue")
 	}
-	if err := verifyAllProofs(v.prepared, nil, nil, a.Outputs, decodedOutputs); err != nil {
-		return err
-	}
 	if err := v.verifyMigrationProofs(decoded, a.TokenType); err != nil {
 		return err
 	}
-	inputs := make([]decodedSpend, len(decoded))
+	migInputs := make([]decodedSpend, len(decoded))
 	for i := range decoded {
-		inputs[i] = decoded[i].spend
+		migInputs[i] = decoded[i].spend
 	}
 
-	return verifyBindingSignature(
-		v.pp.Curve,
-		snarktoken.ActionTypeIssueMigration, a.TypeCommitment,
-		inputs, decodedOutputs,
-		a.BindingSignature, 0,
+	return verifyActionProof(
+		v.prepared,
+		snarktoken.ActionTypeIssueMigration, actionTC, a.TypeCommitment,
+		nil, migInputs, decodedOutputs,
+		a.BalanceProof, 0,
 	)
 }
 

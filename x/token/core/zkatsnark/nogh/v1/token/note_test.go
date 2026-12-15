@@ -13,7 +13,7 @@ import (
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/stretchr/testify/require"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/mimc"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/poseidon2"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 )
 
@@ -61,7 +61,7 @@ func TestNoteCommitmentDeterminism_WideRandomness(t *testing.T) {
 func TestEncodeTokenType_Generic(t *testing.T) {
 	for _, curve := range supportedCurves {
 		t.Run(curve.String(), func(t *testing.T) {
-			want := new(big.Int).SetBytes(mimc.TokenTypeBytes("USD"))
+			want := new(big.Int).SetBytes(poseidon2.TokenTypeBytes("USD"))
 
 			got, err := snarktoken.EncodeTokenTypeBytes("USD", curve)
 			require.NoError(t, err)

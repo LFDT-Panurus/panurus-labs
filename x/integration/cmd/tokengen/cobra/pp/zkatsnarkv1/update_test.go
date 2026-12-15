@@ -48,10 +48,9 @@ func readPP(t *testing.T, path string) *pp.PublicParams {
 // assertCircuitPreserved checks that update did not touch anything circuit-related.
 func assertCircuitPreserved(t *testing.T, want, got *pp.PublicParams) {
 	t.Helper()
-	assert.Equal(t, want.PKSpend, got.PKSpend)
-	assert.Equal(t, want.PKOutput, got.PKOutput)
-	assert.Equal(t, want.VKSpend, got.VKSpend)
-	assert.Equal(t, want.VKOutput, got.VKOutput)
+	assert.Equal(t, want.PlonkSRS, got.PlonkSRS)
+	assert.Equal(t, want.PKMigration, got.PKMigration)
+	assert.Equal(t, want.VKMigration, got.VKMigration)
 	assert.Equal(t, want.Curve, got.Curve)
 	assert.Equal(t, want.ProofSystem, got.ProofSystem)
 	assert.Equal(t, want.MaxBits, got.MaxBits)
@@ -154,7 +153,7 @@ func TestUpdate(t *testing.T) {
 		require.NoError(t, os.WriteFile(f, raw, 0600))
 		err = Update(&UpdateArgs{InputFile: f, OutputDir: t.TempDir()})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "circuit proving/verification keys are missing")
+		assert.Contains(t, err.Error(), "universal PLONK SRS is missing")
 	})
 
 	t.Run("bad_issuer", func(t *testing.T) {

@@ -64,9 +64,8 @@ func (c config) Name() string {
 // configs is the vector matrix. Keep it in sync with goldenConfigs in
 // regression/golden_test.go.
 var configs = []config{
-	{ProofSystem: "groth16", Curve: ecc.BN254, MaxBits: 16, Full: true},
-	{ProofSystem: "groth16", Curve: ecc.BLS12_381, MaxBits: 64, Full: true},
-	{ProofSystem: "plonk", Curve: ecc.BLS12_381, MaxBits: 16, Full: true},
+	{ProofSystem: "plonk", Curve: ecc.BN254, MaxBits: 16, Full: true},
+	{ProofSystem: "plonk", Curve: ecc.BLS12_381, MaxBits: 64, Full: true},
 	{ProofSystem: "plonkfri", Curve: ecc.BN254, MaxBits: 16, Full: false},
 }
 
@@ -118,7 +117,7 @@ func generate(c config, idemixPath, dir string) error {
 
 	// strip the proving keys: validation needs only the verifying keys
 	stripped := *configuration.PP
-	stripped.PKSpend, stripped.PKOutput, stripped.PKMigration = nil, nil, nil
+	stripped.PKMigration = nil
 	ppRaw, err := stripped.Serialize()
 	if err != nil {
 		return errors.Wrap(err, "serializing public parameters")
