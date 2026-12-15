@@ -8,27 +8,28 @@ package zkatsnark_test
 
 import (
 	"context"
+	"flag"
 	"strconv"
-	"sync"
 	"testing"
 
-	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
+	mathlib "github.com/IBM/mathlib"
+	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	zkatsnark "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
+	zkatsnarkdriver "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/driver"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
-	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/driver/mock"
 	benchmark2 "github.com/LFDT-Panurus/panurus/token/services/benchmark"
+	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/LFDT-Panurus/panurus/token/token"
-	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // MockTokenLoader is a mock implementation of the zkatsnark.TokenLoader interface.
@@ -40,71 +41,98 @@ func (m *MockTokenLoader) LoadTokens(ctx context.Context, ids []*token.ID) ([]co
 	return m.LoadTokensStub(ctx, ids)
 }
 
-// testPP and testOrchestrator are built once via setupOrchestrator: a real
-// trusted setup (SetupAll) is relatively expensive (seconds), so it is run
-// a single time and shared across every benchmark case and iteration.
 var (
-	testPP           *pp.PublicParams
-	testOrchestrator *prover.Orchestrator
-	testValidator    *validator.Validator
-	orchestratorOnce sync.Once
-	orchestratorErr  error
+	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk or plonkfri (default plonk)")
+	benchCommitmentScheme = flag.String("commitment_scheme", "", "commitment scheme to benchmark: poseidon2, mimc, sha256, sha3, keccak256 or pedersen (default poseidon2)")
 )
 
-func setupOrchestrator(tb testing.TB) (*pp.PublicParams, *prover.Orchestrator, *validator.Validator) {
-	tb.Helper()
-	orchestratorOnce.Do(func() {
-		p := pp.DefaultPublicParams()
+func benchmarkProofSystem() (string, error) {
+	str := *benchProofSystem
+	if len(str) == 0 {
+		return setup.ProofSystemPlonk, nil
+	}
 
-		p, err := setup.SetupAll(p)
+	return setup.ParseProofSystem(str)
+}
+
+func benchmarkCommitmentScheme() (string, error) {
+	str := *benchCommitmentScheme
+	if len(str) == 0 {
+		return setup.CommitmentPoseidon2, nil
+	}
+
+	return setup.ParseCommitmentScheme(str)
+}
+
+func curveFromCaseID(id mathlib.CurveID) (ecc.ID, error) {
+	switch id {
+	case mathlib.BN254:
+		return ecc.BN254, nil
+	case mathlib.BLS12_381, mathlib.BLS12_381_GURVY, mathlib.BLS12_381_BBS, mathlib.BLS12_381_BBS_GURVY:
+		return ecc.BLS12_381, nil
+	default:
+		return 0, errors.Errorf("unsupported curve ID [%d] for zkatsnark benchmarks: want BN254 or a BLS12_381 variant", id)
+	}
+}
+
+// transferBenchmarkConfigurations builds one testutils.SetupConfigurations per
+// distinct bit width selected by the benchmark cases (-bits, -curves,
+// -proof_system, and -commitment_scheme).
+func transferBenchmarkConfigurations(cases []benchmark2.TestCase) (map[uint64]*testutils.SetupConfigurations, error) {
+	proofSystem, err := benchmarkProofSystem()
+	if err != nil {
+		return nil, err
+	}
+	hashFunction, err := benchmarkCommitmentScheme()
+	if err != nil {
+		return nil, err
+	}
+
+	curvesByBits := map[uint64][]ecc.ID{}
+	seen := map[uint64]map[ecc.ID]struct{}{}
+	for _, tc := range cases {
+		curve, err := curveFromCaseID(tc.BenchmarkCase.CurveID)
 		if err != nil {
-			orchestratorErr = err
-
-			return
+			return nil, err
 		}
+		bits := tc.BenchmarkCase.Bits
+		if bits == 0 || bits > 64 {
+			return nil, errors.Errorf("unsupported bit width [%d]: want 1..64", bits)
+		}
+		if seen[bits] == nil {
+			seen[bits] = map[ecc.ID]struct{}{}
+		}
+		if _, ok := seen[bits][curve]; ok {
+			continue
+		}
+		seen[bits][curve] = struct{}{}
+		curvesByBits[bits] = append(curvesByBits[bits], curve)
+	}
 
-		base, err := prepared.NewParams(p)
+	configs := make(map[uint64]*testutils.SetupConfigurations, len(curvesByBits))
+	for bits, curves := range curvesByBits {
+		cfg, err := testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
+			IdemixTestdataPath: idemixTestdataPath,
+			CurveIDs:           curves,
+			OwnerIdentityType:  idemixnym.IdentityType,
+			ProofSystem:        proofSystem,
+			CommitmentScheme:   hashFunction,
+			MaxBits:            int(bits), // #nosec G115 -- bounded to 1..64 above
+		})
 		if err != nil {
-			orchestratorErr = err
-
-			return
+			return nil, err
 		}
+		configs[bits] = cfg
+	}
 
-		proverParams, err := prepared.NewProverFrom(base)
-		if err != nil {
-			orchestratorErr = err
-
-			return
-		}
-
-		verifierParams, err := prepared.NewVerifierFrom(base)
-		if err != nil {
-			orchestratorErr = err
-
-			return
-		}
-
-		val, err := validator.NewValidator(verifierParams, nil, putils.ResourceLimits{}.WithDefaults())
-		if err != nil {
-			orchestratorErr = err
-
-			return
-		}
-
-		testPP = p
-		testOrchestrator = prover.NewOrchestrator(proverParams)
-		testValidator = val
-	})
-	require.NoError(tb, orchestratorErr)
-
-	return testPP, testOrchestrator, testValidator
+	return configs, nil
 }
 
 // BenchmarkTransferServiceTransfer benchmarks the Transfer method of the zkatsnark TransferService.
 func BenchmarkTransferServiceTransfer(b *testing.B) {
-	publicParams, orchestrator, val := setupOrchestrator(b)
-
 	_, _, cases, err := benchmark2.GenerateCasesWithDefaults()
+	require.NoError(b, err)
+	configurations, err := transferBenchmarkConfigurations(cases)
 	require.NoError(b, err)
 
 	for _, tc := range cases {
@@ -113,7 +141,7 @@ func BenchmarkTransferServiceTransfer(b *testing.B) {
 			if n == 0 {
 				n = min(b.N, 1000)
 			}
-			env, err := newBenchmarkTransferEnv(n, tc.BenchmarkCase, publicParams, orchestrator, val)
+			env, err := newBenchmarkTransferEnv(n, tc.BenchmarkCase, configurations)
 			require.NoError(b, err)
 
 			b.ResetTimer()
@@ -138,15 +166,15 @@ func BenchmarkTransferServiceTransfer(b *testing.B) {
 
 // TestParallelBenchmarkTransferServiceTransfer runs the transfer benchmark in parallel.
 func TestParallelBenchmarkTransferServiceTransfer(t *testing.T) {
-	publicParams, orchestrator, val := setupOrchestrator(t)
-
 	_, _, cases, err := benchmark2.GenerateCasesWithDefaults()
+	require.NoError(t, err)
+	configurations, err := transferBenchmarkConfigurations(cases)
 	require.NoError(t, err)
 
 	test := benchmark2.NewTest[*benchmarkTransferEnv](cases)
 	test.RunBenchmark(t,
 		func(c *benchmark2.Case) (*benchmarkTransferEnv, error) {
-			return newBenchmarkTransferEnv(1, c, publicParams, orchestrator, val)
+			return newBenchmarkTransferEnv(1, c, configurations)
 		},
 		func(ctx context.Context, env *benchmarkTransferEnv) error {
 			action, _, err := env.Envs[0].ts.Transfer(
@@ -167,6 +195,50 @@ func TestParallelBenchmarkTransferServiceTransfer(t *testing.T) {
 	)
 }
 
+// TestBenchmarkTransferServiceEnvMatchesCase verifies that the TransferService
+// benchmark harness honors CurveID, Bits, NumInputs, and NumOutputs (including
+// asymmetric arities) and produces a verifiable TransferAction with valid
+// on-ledger input OutputDescriptions.
+func TestBenchmarkTransferServiceEnvMatchesCase(t *testing.T) {
+	tc := benchmark2.TestCase{
+		Name: "32bits/BN254/2in/3out",
+		BenchmarkCase: &benchmark2.Case{
+			Bits:       32,
+			CurveID:    mathlib.BN254,
+			NumInputs:  2,
+			NumOutputs: 3,
+			Workers:    1,
+		},
+	}
+	configurations, err := transferBenchmarkConfigurations([]benchmark2.TestCase{tc})
+	require.NoError(t, err)
+
+	env, err := newTransferEnv(tc.BenchmarkCase, configurations)
+	require.NoError(t, err)
+	require.Equal(t, ecc.BN254, env.ts.PublicParametersManager.PublicParams().Curve)
+	require.Equal(t, 32, env.ts.PublicParametersManager.PublicParams().MaxBits)
+
+	action, meta, err := env.ts.Transfer(t.Context(), "an_anchor", nil, env.ids, env.outputs, nil)
+	require.NoError(t, err)
+	require.NotNil(t, action)
+
+	ta, ok := action.(*snarktoken.TransferAction)
+	require.True(t, ok)
+	require.Len(t, ta.Inputs, 2)
+	require.Len(t, ta.InputIDs, 2)
+	require.Len(t, ta.InputTokens, 2)
+	require.Len(t, ta.Outputs, 3)
+
+	for i, rawIn := range ta.InputTokens {
+		inDesc, err := snarktoken.DeserializeOutputDescription(rawIn)
+		require.NoError(t, err)
+		require.Equal(t, ta.Inputs[i].CommitmentIn, inDesc.CommitmentOut)
+		require.NotEmpty(t, inDesc.Recipient)
+	}
+
+	require.NoError(t, env.ts.VerifyTransfer(t.Context(), action, meta.Outputs))
+}
+
 // transferEnv holds the environment for testing transfers, including the service, outputs, and IDs.
 type transferEnv struct {
 	ts      *zkatsnark.TransferService
@@ -175,7 +247,32 @@ type transferEnv struct {
 }
 
 // newTransferEnv creates a new transfer environment for a given benchmark case.
-func newTransferEnv(benchmarkCase *benchmark2.Case, publicParams *pp.PublicParams, orchestrator *prover.Orchestrator, val *validator.Validator) (*transferEnv, error) {
+func newTransferEnv(benchmarkCase *benchmark2.Case, configurations map[uint64]*testutils.SetupConfigurations) (*transferEnv, error) {
+	if benchmarkCase.NumInputs <= 0 {
+		return nil, errors.Errorf("invalid number of inputs [%d]", benchmarkCase.NumInputs)
+	}
+	if benchmarkCase.NumOutputs <= 0 {
+		return nil, errors.Errorf("invalid number of outputs [%d]", benchmarkCase.NumOutputs)
+	}
+
+	proofSystem, err := benchmarkProofSystem()
+	if err != nil {
+		return nil, err
+	}
+	curve, err := curveFromCaseID(benchmarkCase.CurveID)
+	if err != nil {
+		return nil, err
+	}
+	byBits, ok := configurations[benchmarkCase.Bits]
+	if !ok {
+		return nil, errors.Errorf("setup configuration not found for [%d] bits", benchmarkCase.Bits)
+	}
+	configuration, err := byBits.GetSetupConfigurationFor(curve, proofSystem)
+	if err != nil {
+		return nil, err
+	}
+
+	publicParams := configuration.PP
 	logger := logging.MustGetLogger("test")
 
 	ppm, err := common.NewPublicParamsManagerFromParams(publicParams)
@@ -183,19 +280,48 @@ func newTransferEnv(benchmarkCase *benchmark2.Case, publicParams *pp.PublicParam
 		return nil, err
 	}
 
+	deserializer, err := zkatsnarkdriver.NewDeserializer(publicParams)
+	if err != nil {
+		return nil, err
+	}
+
+	val, err := validator.NewValidator(configuration.Verifier, deserializer, testutils.ResourceLimitsFor(configuration.ProofSystem))
+	if err != nil {
+		return nil, err
+	}
+
 	ws := &mock.WalletService{}
-	des := &mock.Deserializer{}
-	des.GetAuditInfoReturns([]byte("audit"), nil)
-	des.RecipientsReturns([]driver.Identity{[]byte("owner2")}, nil)
+	ws.GetAuditInfoReturns(configuration.OwnerIdentity.AuditInfo, nil)
 	tokensService := &mock.TokensService{}
 	tl := &MockTokenLoader{}
 
+	baseValue := uint64(max(500, benchmarkCase.NumOutputs))
+	inValues := make([]uint64, benchmarkCase.NumInputs)
+	var sumInputs uint64
+	for i := range inValues {
+		v := uint64(i*10) + baseValue
+		inValues[i] = v
+		sumInputs += v
+	}
+
+	outputValue := sumInputs / uint64(benchmarkCase.NumOutputs)
+	outValues := make([]uint64, benchmarkCase.NumOutputs)
+	var sumOutputs uint64
+	for i := range outValues {
+		outValues[i] = outputValue
+		sumOutputs += outputValue
+	}
+	if delta := sumInputs - sumOutputs; delta > 0 {
+		outValues[0] += delta
+	}
+
+	ownerID := configuration.OwnerIdentity.ID
 	outputs := make([]*token.Token, benchmarkCase.NumOutputs)
 	for i := range outputs {
 		outputs[i] = &token.Token{
-			Owner:    []byte("owner2"),
+			Owner:    ownerID,
 			Type:     "ABC",
-			Quantity: token.NewQuantityFromUInt64(uint64(i)*10 + 10).Hex(),
+			Quantity: token.NewQuantityFromUInt64(outValues[i]).Hex(),
 		}
 	}
 
@@ -204,7 +330,7 @@ func newTransferEnv(benchmarkCase *benchmark2.Case, publicParams *pp.PublicParam
 	for i := range ids {
 		ids[i] = &token.ID{TxId: strconv.Itoa(i), Index: 0}
 
-		note, err := snarktoken.NewRandomNote(uint64(i)*10+10, "ABC", publicParams.Curve)
+		note, err := snarktoken.NewRandomNote(inValues[i], "ABC", publicParams.Curve)
 		if err != nil {
 			return nil, err
 		}
@@ -212,8 +338,15 @@ func newTransferEnv(benchmarkCase *benchmark2.Case, publicParams *pp.PublicParam
 		if err != nil {
 			return nil, err
 		}
+		cm, err := note.Commitment(publicParams.Curve, publicParams.CommitmentScheme)
+		if err != nil {
+			return nil, err
+		}
 
-		outputDesc := &snarktoken.OutputDescription{Recipient: []byte("owner1")}
+		outputDesc := &snarktoken.OutputDescription{
+			CommitmentOut: cm,
+			Recipient:     ownerID,
+		}
 		outputBytes, err := outputDesc.Serialize()
 		if err != nil {
 			return nil, err
@@ -234,10 +367,10 @@ func newTransferEnv(benchmarkCase *benchmark2.Case, publicParams *pp.PublicParam
 		ppm,
 		ws,
 		tl,
-		des,
+		deserializer,
 		noop.NewTracerProvider(),
 		tokensService,
-		orchestrator,
+		configuration.Orchestrator,
 		val,
 	)
 
@@ -254,10 +387,10 @@ type benchmarkTransferEnv struct {
 }
 
 // newBenchmarkTransferEnv creates a new benchmark transfer environment with 'n' transfer environments.
-func newBenchmarkTransferEnv(n int, benchmarkCase *benchmark2.Case, publicParams *pp.PublicParams, orchestrator *prover.Orchestrator, val *validator.Validator) (*benchmarkTransferEnv, error) {
+func newBenchmarkTransferEnv(n int, benchmarkCase *benchmark2.Case, configurations map[uint64]*testutils.SetupConfigurations) (*benchmarkTransferEnv, error) {
 	envs := make([]*transferEnv, n)
 	for i := range n {
-		env, err := newTransferEnv(benchmarkCase, publicParams, orchestrator, val)
+		env, err := newTransferEnv(benchmarkCase, configurations)
 		if err != nil {
 			return nil, err
 		}

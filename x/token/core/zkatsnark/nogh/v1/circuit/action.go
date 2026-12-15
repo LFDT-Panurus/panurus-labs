@@ -62,23 +62,33 @@ type ActionCircuit struct {
 	// MaxBits is the bit-width of the value range constraint. Zero selects
 	// params.DefaultMaxBits.
 	MaxBits int
+	// CommitmentScheme selects the in-circuit hash function for note, value, and
+	// type commitments. Empty selects params.DefaultCommitmentScheme ("poseidon2").
+	CommitmentScheme string
 }
 
 // NewActionCircuit returns an empty ActionCircuit sized for snarkInArity
 // normal SNARK inputs, migInArity ZKAT-DLOG migration inputs, outArity
-// outputs, and the given MaxBits range-check width.
-func NewActionCircuit(snarkInArity, migInArity, outArity, maxBits int) *ActionCircuit {
+// outputs, the given MaxBits range-check width, and an optional hash function
+// (defaulting to params.DefaultCommitmentScheme when omitted or empty).
+func NewActionCircuit(snarkInArity, migInArity, outArity, maxBits int, hashFunc ...string) *ActionCircuit {
+	hf := params.DefaultCommitmentScheme
+	if len(hashFunc) > 0 && hashFunc[0] != "" {
+		hf = hashFunc[0]
+	}
+
 	return &ActionCircuit{
-		CommitmentsIn:  make([]frontend.Variable, snarkInArity),
-		MigValueHashIn: make([]frontend.Variable, migInArity),
-		CommitmentsOut: make([]frontend.Variable, outArity),
-		InValues:       make([]frontend.Variable, snarkInArity),
-		InRandomness:   make([]frontend.Variable, snarkInArity),
-		MigValues:      make([]frontend.Variable, migInArity),
-		MigSalts:       make([]frontend.Variable, migInArity),
-		OutValues:      make([]frontend.Variable, outArity),
-		OutRandomness:  make([]frontend.Variable, outArity),
-		MaxBits:        maxBits,
+		CommitmentsIn:    make([]frontend.Variable, snarkInArity),
+		MigValueHashIn:   make([]frontend.Variable, migInArity),
+		CommitmentsOut:   make([]frontend.Variable, outArity),
+		InValues:         make([]frontend.Variable, snarkInArity),
+		InRandomness:     make([]frontend.Variable, snarkInArity),
+		MigValues:        make([]frontend.Variable, migInArity),
+		MigSalts:         make([]frontend.Variable, migInArity),
+		OutValues:        make([]frontend.Variable, outArity),
+		OutRandomness:    make([]frontend.Variable, outArity),
+		MaxBits:          maxBits,
+		CommitmentScheme: hf,
 	}
 }
 
@@ -107,7 +117,7 @@ func (c *ActionCircuit) Define(api frontend.API) error {
 
 	var sumIn frontend.Variable = 0
 	for i := range snarkIn {
-		cm, err := gadgets.NoteCommitmentCircuit(api, c.InValues[i], c.TokenType, c.InRandomness[i])
+		cm, err := gadgets.NoteCommitmentWithHash(api, c.CommitmentScheme, c.InValues[i], c.TokenType, c.InRandomness[i])
 		if err != nil {
 			return err
 		}
@@ -117,7 +127,7 @@ func (c *ActionCircuit) Define(api frontend.API) error {
 	}
 
 	for k := range migIn {
-		vh, err := gadgets.ValueHashCircuit(api, c.MigValues[k], c.MigSalts[k])
+		vh, err := gadgets.ValueHashWithHash(api, c.CommitmentScheme, c.MigValues[k], c.MigSalts[k])
 		if err != nil {
 			return err
 		}
@@ -127,7 +137,7 @@ func (c *ActionCircuit) Define(api frontend.API) error {
 
 	var sumOut frontend.Variable = 0
 	for j := range outArity {
-		cm, err := gadgets.NoteCommitmentCircuit(api, c.OutValues[j], c.TokenType, c.OutRandomness[j])
+		cm, err := gadgets.NoteCommitmentWithHash(api, c.CommitmentScheme, c.OutValues[j], c.TokenType, c.OutRandomness[j])
 		if err != nil {
 			return err
 		}
@@ -142,7 +152,7 @@ func (c *ActionCircuit) Define(api frontend.API) error {
 
 	// Single shared TypeCommitment proves type homogeneity across all SNARK
 	// inputs and all outputs.
-	tc, err := gadgets.TypeCommitmentCircuit(api, c.TokenType, c.TypeRandomness)
+	tc, err := gadgets.TypeCommitmentWithHash(api, c.CommitmentScheme, c.TokenType, c.TypeRandomness)
 	if err != nil {
 		return err
 	}

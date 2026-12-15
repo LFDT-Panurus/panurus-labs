@@ -111,6 +111,7 @@ func TestGen(t *testing.T) {
 		out := t.TempDir()
 		args := fastArgs(out)
 		args.Aries = true
+		args.CommitmentScheme = "mimc"
 		args.IdemixMSPDirs = []string{idemixDir, idemixDir}
 		args.Version = 2
 		args.Precision = 6
@@ -121,6 +122,7 @@ func TestGen(t *testing.T) {
 		p, err := pp.DeserializePublicParams(raw)
 		require.NoError(t, err)
 		assert.Equal(t, driver.TokenDriverVersion(2), p.SchemeVersion)
+		assert.Equal(t, "mimc", p.CommitmentScheme)
 		assert.Equal(t, uint64(6), p.PrecisionValue)
 		require.Len(t, p.IdemixIssuerPublicKeys, 2)
 		for _, k := range p.IdemixIssuerPublicKeys {
@@ -129,6 +131,17 @@ func TestGen(t *testing.T) {
 		f1, err := os.ReadFile(filepath.Join(extrasDir, "f1.txt"))
 		require.NoError(t, err)
 		assert.Equal(t, f1, p.Extras()["f1"])
+	})
+
+	t.Run("success_pedersen_commitment_scheme", func(t *testing.T) {
+		out := t.TempDir()
+		args := fastArgs(out)
+		args.CommitmentScheme = "pedersen"
+		raw, err := Gen(args)
+		require.NoError(t, err)
+		p, err := pp.DeserializePublicParams(raw)
+		require.NoError(t, err)
+		assert.Equal(t, "pedersen", p.CommitmentScheme)
 	})
 
 	t.Run("open_policy_warning", func(t *testing.T) {
@@ -153,6 +166,7 @@ func TestGen(t *testing.T) {
 		{"invalid_curve", func(a *GeneratorArgs) { a.Curve = "foo" }, "invalid curve"},
 		{"unsupported_curve", func(a *GeneratorArgs) { a.Curve = "bls12_377" }, "unsupported curve"},
 		{"invalid_proof_system", func(a *GeneratorArgs) { a.ProofSystem = "foo" }, "unsupported proof system"},
+		{"invalid_commitment_scheme", func(a *GeneratorArgs) { a.CommitmentScheme = "md5" }, "unsupported commitment scheme"},
 		{"plonkfri_bls12_381", func(a *GeneratorArgs) { a.ProofSystem = "plonkfri"; a.Curve = "bls12_381" }, "supports only Curve"},
 		{"zero_bits", func(a *GeneratorArgs) { a.MaxBits = 0 }, "invalid bits"},
 		{"too_many_bits", func(a *GeneratorArgs) { a.MaxBits = 65 }, "invalid bits"},

@@ -8,9 +8,9 @@ package prover
 import (
 	"context"
 
+	"github.com/consensys/gnark/frontend"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
@@ -65,7 +65,7 @@ func (o *Orchestrator) BuildDLogUpgradeIssueAction(
 		}
 	}
 
-	cc, err := newCurveCtx(publicParams.Curve)
+	cc, err := newCurveCtx(publicParams.Curve, publicParams.CommitmentScheme)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "orchestrator: curve context failed")
 	}
@@ -73,7 +73,7 @@ func (o *Orchestrator) BuildDLogUpgradeIssueAction(
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "orchestrator: type randomness generation failed")
 	}
-	typeCommitment, err := snarktoken.ComputeTypeCommitment(tokenType, typeRandomness, publicParams.Curve)
+	typeCommitment, err := snarktoken.ComputeTypeCommitment(tokenType, typeRandomness, publicParams.Curve, publicParams.CommitmentScheme)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "orchestrator: type commitment computation failed")
 	}
@@ -82,7 +82,7 @@ func (o *Orchestrator) BuildDLogUpgradeIssueAction(
 	actionInputs := make([]*snarktoken.IssueActionInput, len(inputs))
 	inputResults := make([]ProofResult, len(inputs))
 	migWitnesses := make([]MigWitness, len(inputs))
-	migAssigns := make([]*circuit.MigrationCircuit, len(inputs))
+	migAssigns := make([]frontend.Circuit, len(inputs))
 
 	for i, in := range inputs {
 		mw, err := BuildMigrationWitness(in.Opening, publicParams)
@@ -113,7 +113,7 @@ func (o *Orchestrator) BuildDLogUpgradeIssueAction(
 		if err != nil {
 			return nil, nil, errors.Wrapf(err, "orchestrator: new output note %d failed", j)
 		}
-		cm, err := note.Commitment(cc.id)
+		cm, err := note.Commitment(cc.id, cc.hashFunction)
 		if err != nil {
 			return nil, nil, errors.Wrapf(err, "orchestrator: output %d commitment failed", j)
 		}
@@ -132,8 +132,8 @@ func (o *Orchestrator) BuildDLogUpgradeIssueAction(
 
 	// 2. Build single monolithic ActionCircuit witness
 	actionHash := ComputeActionHash(snarktoken.ActionTypeIssueMigration, typeCommitment, 0, inputResults, outputResults)
-	actionAssign, err := BuildActionWitness(
-		publicParams.Curve, publicParams.MaxBits,
+	actionAssign, err := buildActionCircuitWitness(
+		publicParams,
 		tokenType, typeRandomness, typeCommitment,
 		nil, migWitnesses, outputWitnesses,
 		0, actionHash,

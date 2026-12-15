@@ -14,20 +14,26 @@ import (
 // package stays free of import cycles.
 const (
 	fieldElementLen = 32 // one Fr element, canonical encoding (BLS12-381 / BN254)
+	pedersenLen     = 64 // uncompressed twisted Edwards point X || Y
 )
 
+func isValidCommitmentLen(n int) bool {
+	return n == fieldElementLen || n == pedersenLen
+}
+
 // Validate performs a structural self-check on the OutputDescription.
-// It verifies that CommitmentOut is exactly 32 bytes.
+// It verifies that CommitmentOut is 32 bytes (hash commitment) or 64 bytes
+// (twisted Edwards Pedersen commitment X || Y).
 func (o *OutputDescription) Validate() error {
-	if len(o.CommitmentOut) != fieldElementLen {
-		return errors.Errorf("CommitmentOut must be %d bytes, got %d", fieldElementLen, len(o.CommitmentOut))
+	if !isValidCommitmentLen(len(o.CommitmentOut)) {
+		return errors.Errorf("CommitmentOut must be %d or %d bytes, got %d", fieldElementLen, pedersenLen, len(o.CommitmentOut))
 	}
 
 	return nil
 }
 
 // Validate performs a structural self-check on the SpendDescription.
-// For a regular spend, CommitmentIn must be 32 bytes.
+// For a regular spend, CommitmentIn must be 32 or 64 bytes.
 // For an in-place ZKAT-DLOG migration spend (Migration != nil), the regular
 // spend fields must be empty and the MigrationDescription fields must be valid.
 func (s *SpendDescription) Validate() error {
@@ -35,8 +41,8 @@ func (s *SpendDescription) Validate() error {
 		if len(s.CommitmentIn) != 0 || len(s.UpgradeRandomness) != 0 {
 			return errors.New("migration spend must not set regular spend fields")
 		}
-		if len(s.Migration.ValueHashIn) != fieldElementLen {
-			return errors.Errorf("Migration.ValueHashIn must be %d bytes, got %d", fieldElementLen, len(s.Migration.ValueHashIn))
+		if !isValidCommitmentLen(len(s.Migration.ValueHashIn)) {
+			return errors.Errorf("Migration.ValueHashIn must be %d or %d bytes, got %d", fieldElementLen, pedersenLen, len(s.Migration.ValueHashIn))
 		}
 		if len(s.Migration.MigrationProof) == 0 {
 			return errors.New("Migration.MigrationProof must not be empty")
@@ -44,8 +50,8 @@ func (s *SpendDescription) Validate() error {
 
 		return nil
 	}
-	if len(s.CommitmentIn) != fieldElementLen {
-		return errors.Errorf("CommitmentIn must be %d bytes, got %d", fieldElementLen, len(s.CommitmentIn))
+	if !isValidCommitmentLen(len(s.CommitmentIn)) {
+		return errors.Errorf("CommitmentIn must be %d or %d bytes, got %d", fieldElementLen, pedersenLen, len(s.CommitmentIn))
 	}
 
 	return nil

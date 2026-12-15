@@ -74,4 +74,8 @@ message PublicParameters {
   // plonk_srs is the serialized canonical universal KZG SRS used by PLONK to
   // compile and index variable-arity action circuits on demand
   bytes plonk_srs = 17;
+  // commitment_scheme selects the commitment scheme for note, value, and type
+  // commitments: "poseidon2" (default, omitted on the wire when default),
+  // "mimc", "sha256", "sha3", "keccak256", or "pedersen"
+  string commitment_scheme = 18;
 }

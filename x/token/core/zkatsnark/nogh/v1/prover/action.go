@@ -24,18 +24,29 @@ func NewActionProver(p *prepared.Prover) *ActionProver {
 	return &ActionProver{prepared: p}
 }
 
-// Prove generates a proof for the given ActionCircuit assignment.
-// The circuit and proving key for (len(CommitmentsIn), len(MigValueHashIn), len(CommitmentsOut))
-// are compiled/indexed on demand and cached in prepared.Prover.
-func (p *ActionProver) Prove(assignment *circuit.ActionCircuit) ([]byte, error) {
+// Prove generates a proof for the given ActionCircuit or PedersenActionCircuit
+// assignment. The circuit and proving key for (snarkIn, migIn, out) are
+// compiled/indexed on demand and cached in prepared.Prover.
+func (p *ActionProver) Prove(assignment frontend.Circuit) ([]byte, error) {
 	if p == nil || p.prepared == nil {
 		return nil, errors.New("action prover: prepared prover is nil")
 	}
-	cs, pk, err := p.prepared.ActionCircuitAndKey(
-		len(assignment.CommitmentsIn),
-		len(assignment.MigValueHashIn),
-		len(assignment.CommitmentsOut),
-	)
+	var snarkIn, migIn, out int
+	switch a := assignment.(type) {
+	case *circuit.ActionCircuit:
+		if a == nil {
+			return nil, errors.New("action prover: nil ActionCircuit assignment")
+		}
+		snarkIn, migIn, out = len(a.CommitmentsIn), len(a.MigValueHashIn), len(a.CommitmentsOut)
+	case *circuit.PedersenActionCircuit:
+		if a == nil {
+			return nil, errors.New("action prover: nil PedersenActionCircuit assignment")
+		}
+		snarkIn, migIn, out = len(a.CommitmentsInX), len(a.MigValueCommitInX), len(a.CommitmentsOutX)
+	default:
+		return nil, errors.Errorf("action prover: unsupported assignment type %T", assignment)
+	}
+	cs, pk, err := p.prepared.ActionCircuitAndKey(snarkIn, migIn, out)
 	if err != nil {
 		return nil, errors.Wrapf(err, "action prover: preparing circuit/key failed")
 	}

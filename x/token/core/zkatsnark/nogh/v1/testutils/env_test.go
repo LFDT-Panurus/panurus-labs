@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
@@ -177,4 +178,48 @@ func TestLazerSignatureSizeVsLimits(t *testing.T) {
 	require.Greater(t, len(sig), putils.DefaultResourceLimits().MaxSignatureBytes)
 	require.LessOrEqual(t, len(sig), LazerMaxSignatureBytes)
 	require.LessOrEqual(t, 4*len(sig), LazerMaxRequestBytes)
+}
+
+func TestNewTransferEnv(t *testing.T) {
+	configurations, err := NewSetupConfigurations(idemixTestdataPath, []ecc.ID{ecc.BN254}, idemixnym.IdentityType)
+	require.NoError(t, err)
+	configuration, err := configurations.GetSetupConfiguration(ecc.BN254)
+	require.NoError(t, err)
+
+	_, err = NewTransferEnv(configuration, 0, 1)
+	require.Error(t, err)
+	_, err = NewTransferEnv(configuration, 1, 0)
+	require.Error(t, err)
+
+	env, err := NewTransferEnv(configuration, 2, 3)
+	require.NoError(t, err)
+	require.NotNil(t, env)
+
+	actions, _, err := env.Engine.VerifyTokenRequestFromRaw(
+		t.Context(),
+		env.Ledger.GetState,
+		driver.TokenRequestAnchor(env.TRWithTransferTxID),
+		env.TRWithTransferRaw,
+	)
+	require.NoError(t, err)
+	require.Len(t, actions, 1)
+
+	ta, ok := actions[0].(*snarktoken.TransferAction)
+	require.True(t, ok)
+	require.Len(t, ta.Inputs, 2)
+	require.Len(t, ta.InputIDs, 2)
+	require.Len(t, ta.InputTokens, 2)
+	require.Len(t, ta.Outputs, 3)
+
+	var auditorSigs, actionSigs int
+	for _, sig := range env.TRWithTransfer.Signatures {
+		if sig.Auditor != nil {
+			auditorSigs++
+		}
+		if sig.Action != nil {
+			actionSigs++
+		}
+	}
+	assert.Equal(t, 1, auditorSigs)
+	assert.Equal(t, 2, actionSigs)
 }

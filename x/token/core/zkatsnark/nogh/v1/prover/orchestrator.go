@@ -12,7 +12,8 @@ import (
 	"runtime"
 	"sync"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
+	"github.com/consensys/gnark/frontend"
+
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
@@ -131,7 +132,7 @@ func (o *Orchestrator) BuildTransferAction(
 		return nil, nil, errors.New("orchestrator: migration prover not configured, call SetMigrationProver")
 	}
 
-	cc, err := newCurveCtx(publicParams.Curve)
+	cc, err := newCurveCtx(publicParams.Curve, publicParams.CommitmentScheme)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "orchestrator: curve context failed")
 	}
@@ -139,7 +140,7 @@ func (o *Orchestrator) BuildTransferAction(
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "orchestrator: type randomness generation failed")
 	}
-	typeCommitment, err := snarktoken.ComputeTypeCommitment(tokenType, typeRandomnessBytes, publicParams.Curve)
+	typeCommitment, err := snarktoken.ComputeTypeCommitment(tokenType, typeRandomnessBytes, publicParams.Curve, publicParams.CommitmentScheme)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "orchestrator: type commitment computation failed")
 	}
@@ -149,7 +150,7 @@ func (o *Orchestrator) BuildTransferAction(
 	inputResults := make([]ProofResult, len(inputs))
 	snarkInputs := make([]NoteWitness, 0, len(inputs))
 	migInputs := make([]MigWitness, 0)
-	migAssigns := make([]*circuit.MigrationCircuit, len(inputs))
+	migAssigns := make([]frontend.Circuit, len(inputs))
 
 	for i, req := range inputs {
 		if req.DLogOpening != nil {
@@ -177,7 +178,7 @@ func (o *Orchestrator) BuildTransferAction(
 		if req.Note.TokenType != tokenType {
 			return nil, nil, errors.Errorf("orchestrator: input %d has type [%s], expected [%s]", i, req.Note.TokenType, tokenType)
 		}
-		cm, err := req.Note.Commitment(cc.id)
+		cm, err := req.Note.Commitment(cc.id, cc.hashFunction)
 		if err != nil {
 			return nil, nil, errors.Wrapf(err, "orchestrator: input %d commitment failed", i)
 		}
@@ -212,7 +213,7 @@ func (o *Orchestrator) BuildTransferAction(
 		if err != nil {
 			return nil, nil, errors.Wrapf(err, "orchestrator: new output note %d failed", j)
 		}
-		cm, err := note.Commitment(cc.id)
+		cm, err := note.Commitment(cc.id, cc.hashFunction)
 		if err != nil {
 			return nil, nil, errors.Wrapf(err, "orchestrator: output %d commitment failed", j)
 		}
@@ -231,8 +232,8 @@ func (o *Orchestrator) BuildTransferAction(
 
 	// 3. Build single monolithic ActionCircuit witness
 	actionHash := ComputeActionHash(snarktoken.ActionTypeTransfer, typeCommitment, 0, inputResults, outputResults)
-	actionAssign, err := BuildActionWitness(
-		publicParams.Curve, publicParams.MaxBits,
+	actionAssign, err := buildActionCircuitWitness(
+		publicParams,
 		tokenType, typeRandomnessBytes, typeCommitment,
 		snarkInputs, migInputs, outputWitnesses,
 		0, actionHash,
@@ -329,7 +330,7 @@ func (o *Orchestrator) buildIssueAction(
 		return nil, nil, nil, errors.New("orchestrator: issue action requires at least one output")
 	}
 
-	cc, err := newCurveCtx(publicParams.Curve)
+	cc, err := newCurveCtx(publicParams.Curve, publicParams.CommitmentScheme)
 	if err != nil {
 		return nil, nil, nil, errors.Wrap(err, "orchestrator: curve context failed")
 	}
@@ -337,7 +338,7 @@ func (o *Orchestrator) buildIssueAction(
 	if err != nil {
 		return nil, nil, nil, errors.Wrap(err, "orchestrator: type randomness generation failed")
 	}
-	typeCommitment, err := snarktoken.ComputeTypeCommitment(tokenType, typeRandomnessBytes, publicParams.Curve)
+	typeCommitment, err := snarktoken.ComputeTypeCommitment(tokenType, typeRandomnessBytes, publicParams.Curve, publicParams.CommitmentScheme)
 	if err != nil {
 		return nil, nil, nil, errors.Wrap(err, "orchestrator: type commitment computation failed")
 	}
@@ -363,7 +364,7 @@ func (o *Orchestrator) buildIssueAction(
 		if err != nil {
 			return nil, nil, nil, errors.Wrapf(err, "orchestrator: new output note %d failed", j)
 		}
-		cm, err := note.Commitment(cc.id)
+		cm, err := note.Commitment(cc.id, cc.hashFunction)
 		if err != nil {
 			return nil, nil, nil, errors.Wrapf(err, "orchestrator: output %d commitment failed", j)
 		}
@@ -381,8 +382,8 @@ func (o *Orchestrator) buildIssueAction(
 	}
 
 	actionHash := ComputeActionHash(snarktoken.ActionTypeIssue, typeCommitment, totalValue, nil, outputResults)
-	actionAssign, err := BuildActionWitness(
-		publicParams.Curve, publicParams.MaxBits,
+	actionAssign, err := buildActionCircuitWitness(
+		publicParams,
 		tokenType, typeRandomnessBytes, typeCommitment,
 		nil, nil, outputWitnesses,
 		totalValue, actionHash,
@@ -413,7 +414,7 @@ func (o *Orchestrator) buildIssueAction(
 
 func (o *Orchestrator) appendActionJob(
 	jobs []func() error,
-	assign *circuit.ActionCircuit,
+	assign frontend.Circuit,
 	target *snarktoken.BalanceProof,
 ) []func() error {
 	jobs = append(jobs, func() error {

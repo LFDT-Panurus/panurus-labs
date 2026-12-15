@@ -24,6 +24,7 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
 
+	mathlib "github.com/IBM/mathlib"
 	"github.com/consensys/gnark-crypto/ecc"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
@@ -1165,39 +1166,62 @@ func TestIssueSignatureValidate_IssuerNotAuthorized(t *testing.T) {
 // zkatdlog/nogh/v1 (generic idemix fixtures, nothing zkatdlog-specific).
 const idemixTestdataPath = "../testutils/testdata"
 
-// testutilsConfigurations builds the testutils setup configurations for the
-// curves selected by the benchmark cases (shared -curves flag) and the proof
-// system selected via -proof_system (default plonk).
-func testutilsConfigurations(cases []benchmark2.TestCase) (*testutils.SetupConfigurations, error) {
+// testutilsConfigurations builds one testutils.SetupConfigurations per distinct
+// bit width selected by the benchmark cases (shared -bits and -curves flags)
+// and the proof system selected via -proof_system (default plonk).
+func testutilsConfigurations(cases []benchmark2.TestCase) (map[uint64]*testutils.SetupConfigurations, error) {
 	proofSystem, err := benchmarkProofSystem()
 	if err != nil {
 		return nil, err
 	}
+	hashFunction, err := benchmarkCommitmentScheme()
+	if err != nil {
+		return nil, err
+	}
 
-	var curves []ecc.ID
-	seen := map[ecc.ID]struct{}{}
+	curvesByBits := map[uint64][]ecc.ID{}
+	seen := map[uint64]map[ecc.ID]struct{}{}
 	for _, tc := range cases {
 		curve, err := curveFromCaseID(tc.BenchmarkCase.CurveID)
 		if err != nil {
 			return nil, err
 		}
-		if _, ok := seen[curve]; ok {
+		bits := tc.BenchmarkCase.Bits
+		if bits == 0 || bits > 64 {
+			return nil, errors.Errorf("unsupported bit width [%d]: want 1..64", bits)
+		}
+		if seen[bits] == nil {
+			seen[bits] = map[ecc.ID]struct{}{}
+		}
+		if _, ok := seen[bits][curve]; ok {
 			continue
 		}
-		seen[curve] = struct{}{}
-		curves = append(curves, curve)
+		seen[bits][curve] = struct{}{}
+		curvesByBits[bits] = append(curvesByBits[bits], curve)
 	}
 
-	return testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
-		IdemixTestdataPath: idemixTestdataPath,
-		CurveIDs:           curves,
-		OwnerIdentityType:  idemixnym.IdentityType,
-		ProofSystem:        proofSystem,
-	})
+	configs := make(map[uint64]*testutils.SetupConfigurations, len(curvesByBits))
+	for bits, curves := range curvesByBits {
+		cfg, err := testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
+			IdemixTestdataPath: idemixTestdataPath,
+			CurveIDs:           curves,
+			OwnerIdentityType:  idemixnym.IdentityType,
+			ProofSystem:        proofSystem,
+			CommitmentScheme:   hashFunction,
+			MaxBits:            int(bits), // #nosec G115 -- bounded to 1..64 above
+		})
+		if err != nil {
+			return nil, err
+		}
+		configs[bits] = cfg
+	}
+
+	return configs, nil
 }
 
-// newTestutilsEnv builds the testutils.Env matching the given benchmark case.
-func newTestutilsEnv(configurations *testutils.SetupConfigurations, c *benchmark2.Case) (*testutils.Env, error) {
+// newTestutilsEnv builds a transfer testutils.Env matching the given benchmark
+// case's curve, bit width, input arity, and output arity.
+func newTestutilsEnv(configurations map[uint64]*testutils.SetupConfigurations, c *benchmark2.Case) (*testutils.Env, error) {
 	proofSystem, err := benchmarkProofSystem()
 	if err != nil {
 		return nil, err
@@ -1206,12 +1230,16 @@ func newTestutilsEnv(configurations *testutils.SetupConfigurations, c *benchmark
 	if err != nil {
 		return nil, err
 	}
-	configuration, err := configurations.GetSetupConfigurationFor(curve, proofSystem)
+	byBits, ok := configurations[c.Bits]
+	if !ok {
+		return nil, errors.Errorf("setup configuration not found for [%d] bits", c.Bits)
+	}
+	configuration, err := byBits.GetSetupConfigurationFor(curve, proofSystem)
 	if err != nil {
 		return nil, err
 	}
 
-	return testutils.NewEnv(configuration)
+	return testutils.NewTransferEnv(configuration, c.NumInputs, c.NumOutputs)
 }
 
 // BenchmarkValidatorTransfer benchmarks VerifyTokenRequestFromRaw on a
@@ -1254,6 +1282,55 @@ func TestParallelBenchmarkValidatorTransfer(t *testing.T) {
 			return err
 		},
 	)
+}
+
+// TestBenchmarkTransferEnvMatchesCase verifies that the benchmark harness
+// builds a transfer TokenRequest whose arity, signatures, and MaxBits match
+// the benchmark2.Case parameters.
+func TestBenchmarkTransferEnvMatchesCase(t *testing.T) {
+	tc := benchmark2.TestCase{
+		Name: "32bits/BN254/2in/3out",
+		BenchmarkCase: &benchmark2.Case{
+			Bits:       32,
+			CurveID:    mathlib.BN254,
+			NumInputs:  2,
+			NumOutputs: 3,
+			Workers:    1,
+		},
+	}
+	configurations, err := testutilsConfigurations([]benchmark2.TestCase{tc})
+	require.NoError(t, err)
+
+	env, err := newTestutilsEnv(configurations, tc.BenchmarkCase)
+	require.NoError(t, err)
+
+	require.Equal(t, 32, env.Engine.PublicParams.MaxBits)
+
+	actions, _, err := env.Engine.VerifyTokenRequestFromRaw(
+		t.Context(),
+		env.Ledger.GetState,
+		driver.TokenRequestAnchor(env.TRWithTransferTxID),
+		env.TRWithTransferRaw,
+	)
+	require.NoError(t, err)
+	require.Len(t, actions, 1)
+
+	ta, ok := actions[0].(*snarktoken.TransferAction)
+	require.True(t, ok)
+	require.Len(t, ta.Inputs, 2)
+	require.Len(t, ta.Outputs, 3)
+
+	var auditorSigs, actionSigs int
+	for _, sig := range env.TRWithTransfer.Signatures {
+		if sig.Auditor != nil {
+			auditorSigs++
+		}
+		if sig.Action != nil {
+			actionSigs++
+		}
+	}
+	require.Equal(t, 1, auditorSigs)
+	require.Equal(t, 2, actionSigs)
 }
 
 // TestValidator re-validates every positive testutils fixture through the

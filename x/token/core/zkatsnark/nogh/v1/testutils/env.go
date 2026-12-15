@@ -317,6 +317,54 @@ func NewEnv(configuration *SetupConfiguration) (*Env, error) {
 	}, nil
 }
 
+// NewTransferEnv builds a minimal Env containing only the validator, ledger,
+// and a transfer fixture with the requested number of inputs and outputs.
+// Benchmarks use it to match benchmark.Case arity without paying the setup
+// cost of building unrelated issue/redeem/swap/negative fixtures.
+func NewTransferEnv(configuration *SetupConfiguration, numInputs, numOutputs int) (*Env, error) {
+	if numInputs <= 0 {
+		return nil, errors.Errorf("invalid number of inputs [%d]", numInputs)
+	}
+	if numOutputs <= 0 {
+		return nil, errors.Errorf("invalid number of outputs [%d]", numOutputs)
+	}
+
+	deserializer, err := zkatsnarkdriver.NewDeserializer(configuration.PP)
+	if err != nil {
+		return nil, err
+	}
+
+	engine, err := validator.NewValidator(configuration.Verifier, deserializer, resourceLimitsFor(configuration))
+	if err != nil {
+		return nil, err
+	}
+
+	l := newLedger()
+	owners := make([][]byte, numOutputs)
+	for i := range owners {
+		owners[i] = configuration.OwnerIdentity.ID
+	}
+
+	tr, trMetadata, trInputs, err := prepareTransferWithOpts(configuration, l, numInputs, numOutputs, owners, configuration.AuditorSigner, nil)
+	if err != nil {
+		return nil, err
+	}
+	transferRaw, err := tr.Bytes()
+	if err != nil {
+		return nil, err
+	}
+
+	return &Env{
+		Engine:                 engine,
+		Ledger:                 l,
+		TRWithTransferTxID:     "1",
+		TRWithTransfer:         tr,
+		TRWithTransferRaw:      transferRaw,
+		TRWithTransferMetadata: trMetadata,
+		TRWithTransferInputs:   trInputs,
+	}, nil
+}
+
 // SaveTransferToFile writes TRWithTransferTxID, TRWithTransferRaw, TRWithTransferMetadata,
 // and TRWithTransferInputs into the provided path as JSON.
 func (e *Env) SaveTransferToFile(path string) error {
@@ -781,6 +829,9 @@ func prepareTransferWithOpts(
 	auditorSigner *Signer,
 	attrs map[string]any,
 ) (*driver.TokenRequest, *driver.TokenRequestMetadata, map[string]*token2.Token, error) {
+	if numInputs <= 0 {
+		return nil, nil, nil, errors.Errorf("invalid number of inputs [%d]", numInputs)
+	}
 	if numOutputs <= 0 || len(owners) != numOutputs {
 		return nil, nil, nil, errors.Errorf("invalid number of outputs [%d]", numOutputs)
 	}
@@ -788,8 +839,9 @@ func prepareTransferWithOpts(
 	// Issue real input notes.
 	inValues := make([]uint64, numInputs)
 	sumInputs := uint64(0)
+	baseValue := uint64(max(500, numOutputs))
 	for i := range inValues {
-		v := uint64(i*10 + 500)
+		v := uint64(i*10) + baseValue
 		inValues[i] = v
 		sumInputs += v
 	}

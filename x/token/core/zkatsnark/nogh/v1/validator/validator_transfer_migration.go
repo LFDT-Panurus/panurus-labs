@@ -38,14 +38,14 @@ func (v *Validator) validateDLogTransfer(a *snarktoken.TransferAction) error {
 		return errors.Wrapf(ErrMalformedAction, "ZKAT-DLOG in-place transfer has %d InputTokens for %d inputs", len(a.InputTokens), len(a.Inputs))
 	}
 
-	actionTC, err := decodeScalar(v.pp.Curve, a.TypeCommitment)
+	actionTC, _, err := decodeCommitment(v.pp.Curve, v.pp.CommitmentScheme, a.TypeCommitment)
 	if err != nil {
 		return errors.Wrapf(err, "validator: TypeCommitment")
 	}
 	if _, err := decodeScalar(v.pp.Curve, a.TypeRandomness); err != nil {
 		return errors.Wrapf(err, "validator: TypeRandomness")
 	}
-	expectedTC, err := snarktoken.ComputeTypeCommitment(a.TokenType, a.TypeRandomness, v.pp.Curve)
+	expectedTC, err := snarktoken.ComputeTypeCommitment(a.TokenType, a.TypeRandomness, v.pp.Curve, v.pp.CommitmentScheme)
 	if err != nil {
 		return errors.Wrap(err, "validator: computing TypeCommitment")
 	}
@@ -53,7 +53,7 @@ func (v *Validator) validateDLogTransfer(a *snarktoken.TransferAction) error {
 		return errors.Wrap(ErrTypeMismatch, "TypeCommitment does not open to TokenType with TypeRandomness")
 	}
 
-	decodedOutputs, err := decodeAllOutputs(a.Outputs, v.pp.Curve)
+	decodedOutputs, err := decodeAllOutputs(a.Outputs, v.pp.Curve, v.pp.CommitmentScheme)
 	if err != nil {
 		return err
 	}
@@ -65,7 +65,7 @@ func (v *Validator) validateDLogTransfer(a *snarktoken.TransferAction) error {
 	)
 	for i, s := range a.Inputs {
 		if s.Migration == nil {
-			ds, err := decodeSpendDescription(i, s, v.pp.Curve)
+			ds, err := decodeSpendDescription(i, s, v.pp.Curve, v.pp.CommitmentScheme)
 			if err != nil {
 				return err
 			}
@@ -101,11 +101,12 @@ func (v *Validator) decodeTransferMigrationSpend(i int, rawToken []byte, m *snar
 	}
 	d := decodedMigration{proof: m.MigrationProof}
 	d.spend.ValueHashBytes = m.ValueHashIn
-	if err := decodeFields(v.pp.Curve,
-		namedField{"ValueHashIn", m.ValueHashIn, &d.spend.ValueHash},
-	); err != nil {
-		return decodedMigration{}, errors.Wrapf(err, "input %d", i)
+	vhX, vhY, err := decodeCommitment(v.pp.Curve, v.pp.CommitmentScheme, m.ValueHashIn)
+	if err != nil {
+		return decodedMigration{}, errors.Wrapf(err, "input %d: ValueHashIn", i)
 	}
+	d.spend.ValueHash = vhX
+	d.spend.ValueHashY = vhY
 	xy := parsed.PedersenXY
 	d.spend.CommitmentBytes = xy
 	d.PedersenX = new(big.Int).SetBytes(xy[:legacy.PedersenCoordinateSize])

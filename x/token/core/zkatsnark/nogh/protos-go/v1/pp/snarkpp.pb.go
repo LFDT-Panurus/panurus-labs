@@ -176,9 +176,13 @@ type PublicParameters struct {
 	LazerIssuerPublicKeys []*LazerIssuerPublicKey `protobuf:"bytes,16,rep,name=lazer_issuer_public_keys,json=lazerIssuerPublicKeys,proto3" json:"lazer_issuer_public_keys,omitempty"`
 	// plonk_srs is the serialized canonical universal KZG SRS used by PLONK to
 	// compile and index variable-arity action circuits on demand
-	PlonkSrs      []byte `protobuf:"bytes,17,opt,name=plonk_srs,json=plonkSrs,proto3" json:"plonk_srs,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PlonkSrs []byte `protobuf:"bytes,17,opt,name=plonk_srs,json=plonkSrs,proto3" json:"plonk_srs,omitempty"`
+	// commitment_scheme selects the commitment scheme for note, value, and type
+	// commitments: "poseidon2" (default, omitted on the wire when default),
+	// "mimc", "sha256", "sha3", "keccak256", or "pedersen"
+	CommitmentScheme string `protobuf:"bytes,18,opt,name=commitment_scheme,json=commitmentScheme,proto3" json:"commitment_scheme,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *PublicParameters) Reset() {
@@ -330,6 +334,13 @@ func (x *PublicParameters) GetPlonkSrs() []byte {
 	return nil
 }
 
+func (x *PublicParameters) GetCommitmentScheme() string {
+	if x != nil {
+		return x.CommitmentScheme
+	}
+	return ""
+}
+
 var File_snarkpp_proto protoreflect.FileDescriptor
 
 const file_snarkpp_proto_rawDesc = "" +
@@ -341,7 +352,7 @@ const file_snarkpp_proto_rawDesc = "" +
 	"\bcurve_id\x18\x02 \x01(\x04R\acurveId\"5\n" +
 	"\x14LazerIssuerPublicKey\x12\x1d\n" +
 	"\n" +
-	"public_key\x18\x01 \x01(\fR\tpublicKey\"\xf7\a\n" +
+	"public_key\x18\x01 \x01(\fR\tpublicKey\"\xa4\b\n" +
 	"\x10PublicParameters\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12%\n" +
 	"\x0escheme_version\x18\x02 \x01(\rR\rschemeVersion\x120\n" +
@@ -360,7 +371,8 @@ const file_snarkpp_proto_rawDesc = "" +
 	"\fextra_params\x18\x0e \x03(\v2F.fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntryR\vextraParams\x129\n" +
 	"\x19legacy_dlog_public_params\x18\x0f \x01(\fR\x16legacyDlogPublicParams\x12r\n" +
 	"\x18lazer_issuer_public_keys\x18\x10 \x03(\v29.fabric_token_sdk.token.zkatsnark.v1.LazerIssuerPublicKeyR\x15lazerIssuerPublicKeys\x12\x1b\n" +
-	"\tplonk_srs\x18\x11 \x01(\fR\bplonkSrs\x1a>\n" +
+	"\tplonk_srs\x18\x11 \x01(\fR\bplonkSrs\x12+\n" +
+	"\x11commitment_scheme\x18\x12 \x01(\tR\x10commitmentScheme\x1a>\n" +
 	"\x10ExtraParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01BRZPgithub.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/protos-go/v1/ppb\x06proto3"

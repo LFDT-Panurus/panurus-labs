@@ -224,7 +224,7 @@ func ledgerInputOwner(ctx *Context, i int, id token2.ID, raw []byte, spend snark
 		return nil, errors.Wrapf(err, "input [%d]: UpgradeRandomness", i)
 	}
 	note := &snarktoken.Note{Value: fab.Value, TokenType: string(fab.Type), Randomness: spend.UpgradeRandomness}
-	cm, err := note.Commitment(ctx.PP.Curve)
+	cm, err := note.Commitment(ctx.PP.Curve, ctx.PP.CommitmentScheme)
 	if err != nil {
 		return nil, errors.Wrapf(err, "input [%d]: recomputing upgraded commitment", i)
 	}

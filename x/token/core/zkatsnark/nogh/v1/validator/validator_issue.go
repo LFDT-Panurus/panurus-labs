@@ -56,7 +56,7 @@ func (v *Validator) verifyIssueCrypto(action *snarktoken.IssueAction) error {
 	if action == nil {
 		return errors.Wrap(ErrMalformedAction, "nil issue action")
 	}
-	if err := validateIssueActionShape(action); err != nil {
+	if err := validateIssueActionShape(action, v.pp.CommitmentScheme); err != nil {
 		return err
 	}
 	// a single kind of upgrade input, so that IsDLogUpgrade selects the right
@@ -65,13 +65,13 @@ func (v *Validator) verifyIssueCrypto(action *snarktoken.IssueAction) error {
 		return errors.WithMessagef(errors.Join(ErrMalformedAction, err), "%s", err.Error())
 	}
 
-	decodedOutputs, err := decodeAllOutputs(action.Outputs, v.pp.Curve)
+	decodedOutputs, err := decodeAllOutputs(action.Outputs, v.pp.Curve, v.pp.CommitmentScheme)
 	if err != nil {
 		return err
 	}
 
 	// Decode the action-level TypeCommitment.
-	actionTC, err := decodeScalar(v.pp.Curve, action.TypeCommitment)
+	actionTC, _, err := decodeCommitment(v.pp.Curve, v.pp.CommitmentScheme, action.TypeCommitment)
 	if err != nil {
 		return errors.Wrapf(err, "validator: TypeCommitment")
 	}

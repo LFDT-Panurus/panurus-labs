@@ -127,8 +127,8 @@ func (a *TransferAction) Validate() error {
 	if err := a.checkLimits(); err != nil {
 		return err
 	}
-	if len(a.TypeCommitment) != fieldElementLen {
-		return errors.Errorf("transfer action: TypeCommitment must be %d bytes, got %d", fieldElementLen, len(a.TypeCommitment))
+	if !isValidCommitmentLen(len(a.TypeCommitment)) {
+		return errors.Errorf("transfer action: TypeCommitment must be %d or %d bytes, got %d", fieldElementLen, pedersenLen, len(a.TypeCommitment))
 	}
 	if err := a.BalanceProof.Validate(); err != nil {
 		return errors.Wrap(err, "transfer action")

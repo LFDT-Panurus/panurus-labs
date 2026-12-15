@@ -332,7 +332,8 @@ func (s *TransferService) VerifyTransfer(ctx context.Context, transferAction dri
 		if err != nil {
 			return errors.Wrap(err, "failed unmarshalling metadata")
 		}
-		cm, err := note.Commitment(s.PublicParametersManager.PublicParams().Curve)
+		pp := s.PublicParametersManager.PublicParams()
+		cm, err := note.Commitment(pp.Curve, pp.CommitmentScheme)
 		if err != nil {
 			return errors.Wrap(err, "failed computing commitment from metadata")
 		}

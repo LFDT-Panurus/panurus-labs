@@ -105,59 +105,88 @@ type MigrationCircuit struct {
 	// PedG2X, PedG2Y are the coordinates of the third Pedersen
 	// generator (blinding factor scalar).
 	PedG2X, PedG2Y *big.Int
+
+	// CommitmentScheme selects the in-circuit hash function for ValueHashIn.
+	// Empty selects params.DefaultCommitmentScheme ("poseidon2").
+	CommitmentScheme string
 }
 
 // Define encodes the MigrationCircuit constraints into the constraint system.
 // Called exactly once during frontend.Compile; not called at prove time.
 func (c *MigrationCircuit) Define(api frontend.API) error {
-	maxBits := c.MaxBits
+	if _, err := defineLegacyPedersenOpening(
+		api,
+		&c.AdjustedCommitmentX, &c.AdjustedCommitmentY,
+		c.Value, c.RandomnessPed,
+		c.MaxBits,
+		c.PedG1X, c.PedG1Y, c.PedG2X, c.PedG2Y,
+	); err != nil {
+		return err
+	}
+
+	// ── Constraint Group 2: Salted Value Hash Integrity ─────────────────
+	vh, err := gadgets.ValueHashWithHash(api, c.CommitmentScheme, c.Value, c.ValueSalt)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(vh, c.ValueHashIn)
+
+	return nil
+}
+
+// defineLegacyPedersenOpening enforces the BLS12-381 G1 Pedersen opening
+// AdjustedCommitment == (Value + 2^maxBits)·G[1] + RandomnessPed·G[2] and the
+// range check Value ∈ [1, 2^maxBits), returning the little-endian bit
+// decomposition of Value for reuse by callers.
+func defineLegacyPedersenOpening(
+	api frontend.API,
+	adjX, adjY *emulated.Element[emulated.BLS12381Fp],
+	value, randomnessPed frontend.Variable,
+	maxBits int,
+	pedG1X, pedG1Y, pedG2X, pedG2Y *big.Int,
+) ([]frontend.Variable, error) {
 	if maxBits <= 0 {
 		maxBits = params.DefaultMaxBits
 	}
-	if c.PedG1X == nil || c.PedG1Y == nil || c.PedG2X == nil || c.PedG2Y == nil {
-		return errors.New("migration circuit: missing Pedersen generator coordinates")
+	if pedG1X == nil || pedG1Y == nil || pedG2X == nil || pedG2Y == nil {
+		return nil, errors.New("migration circuit: missing Pedersen generator coordinates")
 	}
 
 	var g1Aff, g2Aff bls12381.G1Affine
-	g1Aff.X.SetBigInt(c.PedG1X)
-	g1Aff.Y.SetBigInt(c.PedG1Y)
+	g1Aff.X.SetBigInt(pedG1X)
+	g1Aff.Y.SetBigInt(pedG1Y)
 	if g1Aff.IsInfinity() || !g1Aff.IsOnCurve() || !g1Aff.IsInSubGroup() {
-		return errors.New("migration circuit: invalid PedG1 generator")
+		return nil, errors.New("migration circuit: invalid PedG1 generator")
 	}
-	g2Aff.X.SetBigInt(c.PedG2X)
-	g2Aff.Y.SetBigInt(c.PedG2Y)
+	g2Aff.X.SetBigInt(pedG2X)
+	g2Aff.Y.SetBigInt(pedG2Y)
 	if g2Aff.IsInfinity() || !g2Aff.IsOnCurve() || !g2Aff.IsInSubGroup() {
-		return errors.New("migration circuit: invalid PedG2 generator")
+		return nil, errors.New("migration circuit: invalid PedG2 generator")
 	}
 
 	baseApi, err := emulated.NewField[emulated.BLS12381Fp](api)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	g1Curve, err := sw_emulated.New[emulated.BLS12381Fp, emulated.BLS12381Fr](
 		api, sw_emulated.GetBLS12381Params(),
 	)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	rc := rangecheck.New(api)
 
 	// ── Constraint Group 1 & 3: Pedersen Opening & Range Check ──────────
-	// Decompose Value to maxBits once: enforces 0 <= Value < 2^maxBits and
-	// drives the maxBits-bit signed-digit fixed-base comb for (Value + 2^maxBits)·G[1].
-	vBits := api.ToBinary(c.Value, maxBits)
-	api.AssertIsDifferent(c.Value, 0)
+	vBits := api.ToBinary(value, maxBits)
+	api.AssertIsDifferent(value, 0)
 
 	xT1, yT1 := buildShiftedValueWindows(api, baseApi, rc, &g1Aff, vBits, min(migrationCombWindow, maxBits))
 
-	// Recode native BLS12-381 Fr scalar RandomnessPed into 255 signed-digit bits
-	// and build the fixed-base comb windows for RandomnessPed·G[2].
-	xT2, yT2, nbUnified2, err := buildScalarCombWindows(api, baseApi, rc, &g2Aff, c.RandomnessPed, migrationCombWindow)
+	xT2, yT2, nbUnified2, err := buildScalarCombWindows(api, baseApi, rc, &g2Aff, randomnessPed, migrationCombWindow)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	// Compute term2 = [RandomnessPed]G[2] via implicit-y chain + AddUnified top window(s).
 	nw2 := len(xT2)
 	x2, l2, xt2, yt2 := migChainImplicit(baseApi, xT2, yT2, nw2-1-nbUnified2)
 	var term2 *sw_emulated.AffinePoint[emulated.BLS12381Fp]
@@ -171,29 +200,22 @@ func (c *MigrationCircuit) Define(api frontend.API) error {
 		term2 = g1Curve.AddUnified(term2, &sw_emulated.AffinePoint[emulated.BLS12381Fp]{X: *xT2[t], Y: *yT2[t]})
 	}
 
-	// Compute term1 = [Value + 2^maxBits]G[1] purely in implicit-y form (the +2^maxBits
-	// shift guarantees every top-window multiple strictly dominates all lower partial sums,
-	// so no x-coordinate collision can occur in any window).
 	nw1 := len(xT1)
 	x1, l1, xt1, yt1 := migChainImplicit(baseApi, xT1, yT1, nw1-1)
 
-	// Guard RandomnessPed == 0 (term2 == O): substitute G[2] as a non-colliding dummy
-	// for the final chord step and select term1 directly when RandomnessPed == 0.
-	isRZero := api.IsZero(c.RandomnessPed)
+	isRZero := api.IsZero(randomnessPed)
 	dummyPt := &sw_emulated.AffinePoint[emulated.BLS12381Fp]{
-		X: emulated.ValueOf[emulated.BLS12381Fp](c.PedG2X),
-		Y: emulated.ValueOf[emulated.BLS12381Fp](c.PedG2Y),
+		X: emulated.ValueOf[emulated.BLS12381Fp](pedG2X),
+		Y: emulated.ValueOf[emulated.BLS12381Fp](pedG2Y),
 	}
 	term2Safe := g1Curve.Select(isRZero, dummyPt, term2)
 
-	// Unconditional soundness guard: explicitly forbid term2Safe.X == x1 so the
-	// incomplete chord equation below cannot be satisfied trivially by 0 == 0.
 	dxEnd := baseApi.Sub(&term2Safe.X, x1)
 	api.AssertIsEqual(baseApi.IsZero(dxEnd), 0)
 
 	lams, err := baseApi.NewHint(migCombChainLambdaHint, 1, l1, x1, xt1, yt1, &term2Safe.X, &term2Safe.Y)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	lamEnd := lams[0]
 	baseApi.AssertEvalIsZero(
@@ -212,25 +234,17 @@ func (c *MigrationCircuit) Define(api frontend.API) error {
 	xtFin := baseApi.Select(isRZero, xt1, &term2Safe.X)
 	ytFin := baseApi.Select(isRZero, yt1, &term2Safe.Y)
 
-	// Assert final point == AdjustedCommitment directly in implicit-y form.
-	baseApi.AssertIsEqual(xFin, &c.AdjustedCommitmentX)
+	baseApi.AssertIsEqual(xFin, adjX)
 	baseApi.AssertEvalIsZero(
 		[][]*emulated.Element[emulated.BLS12381Fp]{
-			{lFin, baseApi.Sub(xtFin, &c.AdjustedCommitmentX)},
+			{lFin, baseApi.Sub(xtFin, adjX)},
 			{ytFin},
-			{&c.AdjustedCommitmentY},
+			{adjY},
 		},
 		[]int{1, -1, -1},
 	)
 
-	// ── Constraint Group 2: Salted Value Hash Integrity ─────────────────
-	vh, err := gadgets.ValueHashCircuit(api, c.Value, c.ValueSalt)
-	if err != nil {
-		return err
-	}
-	api.AssertIsEqual(vh, c.ValueHashIn)
-
-	return nil
+	return vBits, nil
 }
 
 // buildShiftedValueWindows builds the signed-digit fixed-base comb window points

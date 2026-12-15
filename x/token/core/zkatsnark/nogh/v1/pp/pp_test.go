@@ -344,3 +344,40 @@ func TestPublicParams_Hash_ChangesWithMutation(t *testing.T) {
 
 	require.False(t, bytes.Equal(h1[:], h2[:]), "Hash must differ after mutating Label")
 }
+
+func TestPublicParams_CommitmentScheme_ValidateAndRoundTrip(t *testing.T) {
+	for _, hf := range []string{"poseidon2", "mimc", "sha256", "sha3", "keccak256", "pedersen"} {
+		t.Run(hf, func(t *testing.T) {
+			p := defaultValidPP()
+			p.CommitmentScheme = hf
+			require.NoError(t, p.Validate())
+
+			raw, err := p.Serialize()
+			require.NoError(t, err)
+
+			// Verify wire backward compatibility: default poseidon2 is omitted on the wire.
+			container, err := pp3.Unmarshal(raw)
+			require.NoError(t, err)
+			pb := &snarkpp.PublicParameters{}
+			require.NoError(t, proto.Unmarshal(container.Raw, pb))
+			if hf == "poseidon2" {
+				require.Empty(t, pb.CommitmentScheme)
+			} else {
+				require.Equal(t, hf, pb.CommitmentScheme)
+			}
+
+			got, err := pp.DeserializePublicParams(raw)
+			require.NoError(t, err)
+			require.Equal(t, hf, got.CommitmentScheme)
+			require.Contains(t, got.String(), "commitmentScheme="+hf)
+		})
+	}
+
+	for _, bad := range []string{"", "md5", "POSEIDON2", "blake2b"} {
+		t.Run("invalid_"+bad, func(t *testing.T) {
+			p := defaultValidPP()
+			p.CommitmentScheme = bad
+			require.Error(t, p.Validate())
+		})
+	}
+}

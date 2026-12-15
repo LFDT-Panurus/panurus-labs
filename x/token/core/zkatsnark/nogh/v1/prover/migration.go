@@ -15,7 +15,9 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/legacy"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
@@ -26,10 +28,10 @@ import (
 // data of the redeemed ZKAT-DLOG token it proves, and the value salt the
 // action's sum/balance proofs need.
 type MigrationWitnessResult struct {
-	Assignment *circuit.MigrationCircuit
+	Assignment frontend.Circuit
 	Value      uint64
 	ValueSalt  []byte // 32 bytes
-	ValueHash  []byte // 32 bytes
+	ValueHash  []byte // 32 bytes (hash) or 64 bytes (pedersen X || Y)
 	// PedersenXY is the uncompressed Pedersen commitment X || Y of the
 	// redeemed token, 96 bytes. It stands for the input's Commitment in the
 	// action hash.
@@ -60,7 +62,7 @@ func BuildMigrationWitness(opening *snarktoken.DLogOpening, publicParams *pp.Pub
 		return nil, errors.Wrap(err, "prover: invalid ZKAT-DLOG commitment")
 	}
 
-	cc, err := newCurveCtx(publicParams.Curve)
+	cc, err := newCurveCtx(publicParams.Curve, publicParams.CommitmentScheme)
 	if err != nil {
 		return nil, err
 	}
@@ -92,14 +94,36 @@ func BuildMigrationWitness(opening *snarktoken.DLogOpening, publicParams *pp.Pub
 		return nil, errors.Wrap(err, "prover: adjusting Pedersen commitment")
 	}
 
-	assignment := &circuit.MigrationCircuit{
-		AdjustedCommitmentX: emulated.ValueOf[emulated.BLS12381Fp](adjX),
-		AdjustedCommitmentY: emulated.ValueOf[emulated.BLS12381Fp](adjY),
-		ValueHashIn:         new(big.Int).SetBytes(vh),
-		Value:               new(big.Int).SetUint64(opening.Value),
-		RandomnessPed:       bf,
-		ValueSalt:           new(big.Int).SetBytes(salt),
-		MaxBits:             publicParams.MaxBits,
+	var assignment frontend.Circuit
+	if params.IsPedersen(publicParams.CommitmentScheme) {
+		es, err := edwards.ForCurve(publicParams.Curve)
+		if err != nil {
+			return nil, errors.Wrap(err, "prover: edwards curve for migration")
+		}
+		vcX, vcY, err := es.CheckPointBytes(vh)
+		if err != nil {
+			return nil, errors.Wrap(err, "prover: invalid migration pedersen value commitment")
+		}
+		assignment = &circuit.PedersenMigrationCircuit{
+			AdjustedCommitmentX: emulated.ValueOf[emulated.BLS12381Fp](adjX),
+			AdjustedCommitmentY: emulated.ValueOf[emulated.BLS12381Fp](adjY),
+			ValueCommitInX:      vcX,
+			ValueCommitInY:      vcY,
+			Value:               new(big.Int).SetUint64(opening.Value),
+			RandomnessPed:       bf,
+			ValueSalt:           new(big.Int).SetBytes(salt),
+			MaxBits:             publicParams.MaxBits,
+		}
+	} else {
+		assignment = &circuit.MigrationCircuit{
+			AdjustedCommitmentX: emulated.ValueOf[emulated.BLS12381Fp](adjX),
+			AdjustedCommitmentY: emulated.ValueOf[emulated.BLS12381Fp](adjY),
+			ValueHashIn:         new(big.Int).SetBytes(vh),
+			Value:               new(big.Int).SetUint64(opening.Value),
+			RandomnessPed:       bf,
+			ValueSalt:           new(big.Int).SetBytes(salt),
+			MaxBits:             publicParams.MaxBits,
+		}
 	}
 
 	return &MigrationWitnessResult{
@@ -161,8 +185,9 @@ func (p *MigrationProver) ensurePrepared() (*prepared.Prover, error) {
 	return p.prepared, nil
 }
 
-// Prove generates a proof for the given MigrationCircuit assignment.
-func (p *MigrationProver) Prove(assignment *circuit.MigrationCircuit) ([]byte, error) {
+// Prove generates a proof for the given MigrationCircuit or
+// PedersenMigrationCircuit assignment.
+func (p *MigrationProver) Prove(assignment frontend.Circuit) ([]byte, error) {
 	prep, err := p.ensurePrepared()
 	if err != nil {
 		return nil, err

@@ -14,8 +14,21 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/proto"
 
 	snarknote "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/protos-go/v1/note"
+	snarkhash "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/hash"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/poseidon2"
 )
+
+func optionalHashFunc(hashFunc []string) (string, error) {
+	if len(hashFunc) == 0 || hashFunc[0] == "" {
+		return params.DefaultCommitmentScheme, nil
+	}
+	if len(hashFunc) > 1 {
+		return "", errors.Errorf("note: expected at most one hash function, got %d", len(hashFunc))
+	}
+
+	return hashFunc[0], nil
+}
 
 // DefaultRandomnessLength is 64 bytes (512 bits), providing at least 256 bits
 // of entropy and negligible modular reduction bias (< 2^-256) across all
@@ -110,13 +123,17 @@ func NewRandomNote(value uint64, tokenType string, curve ecc.ID) (*Note, error) 
 	return &Note{Value: value, TokenType: tokenType, Randomness: rBytes, Issuer: nil}, nil
 }
 
-// ComputeTypeCommitment computes a hiding commitment to the token type:
-// MiMC(EncodeTokenType(tokenType), typeRandomness). All inputs and outputs
-// in a single action share the same typeRandomness, so they produce the
-// same TypeCommitment, letting the validator confirm type homogeneity
-// without learning the plaintext type.
-func ComputeTypeCommitment(tokenType string, typeRandomness []byte, curve ecc.ID) ([]byte, error) {
-	s, err := poseidon2.ForCurve(curve)
+// ComputeTypeCommitment computes a hiding commitment to the token type using
+// the selected hash function (defaulting to poseidon2 when hashFunc is omitted
+// or empty). All inputs and outputs in a single action share the same
+// typeRandomness, so they produce the same TypeCommitment, letting the
+// validator confirm type homogeneity without learning the plaintext type.
+func ComputeTypeCommitment(tokenType string, typeRandomness []byte, curve ecc.ID, hashFunc ...string) ([]byte, error) {
+	hf, err := optionalHashFunc(hashFunc)
+	if err != nil {
+		return nil, err
+	}
+	s, err := snarkhash.For(curve, hf)
 	if err != nil {
 		return nil, errors.Wrapf(err, "note: type commitment computation failed")
 	}
@@ -131,15 +148,18 @@ func ComputeTypeCommitment(tokenType string, typeRandomness []byte, curve ecc.ID
 	return tc, nil
 }
 
-// Commitment computes cm = MiMC(Value, TokenType, Randomness) and returns
-// the result as raw bytes.
+// Commitment computes the note commitment for (Value, TokenType, Randomness)
+// using the selected hash function (defaulting to poseidon2 when hashFunc is
+// omitted or empty) and returns the result as raw bytes.
 //
-// This must match Constraint Group 1 in circuit.SpendCircuit.Define and
-// circuit.OutputCircuit.Define exactly, same three inputs, same order.
-//
-// The curve parameter selects the MiMC variant (BLS12-381 or BN254).
-func (n *Note) Commitment(curve ecc.ID) ([]byte, error) {
-	s, err := poseidon2.ForCurve(curve)
+// This must match circuit.ActionCircuit.Define exactly: same three inputs,
+// same order, same hash function.
+func (n *Note) Commitment(curve ecc.ID, hashFunc ...string) ([]byte, error) {
+	hf, err := optionalHashFunc(hashFunc)
+	if err != nil {
+		return nil, err
+	}
+	s, err := snarkhash.For(curve, hf)
 	if err != nil {
 		return nil, errors.Wrapf(err, "note: commitment computation failed")
 	}

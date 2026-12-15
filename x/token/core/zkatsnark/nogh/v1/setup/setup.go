@@ -28,6 +28,7 @@ import (
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/backend"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	dlogsetup "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/setup"
@@ -86,10 +87,26 @@ func CompileActionCircuit(p *pp.PublicParams, snarkInArity, migInArity, outArity
 		return nil, err
 	}
 
+	var tmpl frontend.Circuit
+	if params.IsPedersen(p.CommitmentScheme) {
+		es, err := edwards.ForCurve(p.Curve)
+		if err != nil {
+			return nil, errors.Wrap(err, "setup: resolving Edwards curve for Pedersen ActionCircuit")
+		}
+		vx, vy, tx, ty, rx, ry := es.GeneratorsBigInt()
+		pc := circuit.NewPedersenActionCircuit(snarkInArity, migInArity, outArity, p.MaxBits)
+		pc.GenVX, pc.GenVY = vx, vy
+		pc.GenTX, pc.GenTY = tx, ty
+		pc.GenRX, pc.GenRY = rx, ry
+		tmpl = pc
+	} else {
+		tmpl = circuit.NewActionCircuit(snarkInArity, migInArity, outArity, p.MaxBits, p.CommitmentScheme)
+	}
+
 	cs, err := frontend.Compile(
 		p.Curve.ScalarField(),
 		builder,
-		circuit.NewActionCircuit(snarkInArity, migInArity, outArity, p.MaxBits),
+		tmpl,
 	)
 	if err != nil {
 		return nil, errors.Wrapf(err, "setup: ActionCircuit(%d, %d, %d) compilation failed", snarkInArity, migInArity, outArity)
@@ -181,14 +198,33 @@ func CompileMigrationCircuit(p *pp.PublicParams, gens PedersenGeneratorCoords) (
 		return nil, err
 	}
 
-	cs, err := frontend.Compile(
-		p.Curve.ScalarField(),
-		builder,
-		&circuit.MigrationCircuit{
+	var migTmpl frontend.Circuit
+	if params.IsPedersen(p.CommitmentScheme) {
+		es, err := edwards.ForCurve(p.Curve)
+		if err != nil {
+			return nil, errors.Wrap(err, "setup: resolving Edwards curve for Pedersen MigrationCircuit")
+		}
+		vx, vy, _, _, rx, ry := es.GeneratorsBigInt()
+		migTmpl = &circuit.PedersenMigrationCircuit{
 			MaxBits: p.MaxBits,
 			PedG1X:  gens.G1X, PedG1Y: gens.G1Y,
 			PedG2X: gens.G2X, PedG2Y: gens.G2Y,
-		},
+			GenVX: vx, GenVY: vy,
+			GenRX: rx, GenRY: ry,
+		}
+	} else {
+		migTmpl = &circuit.MigrationCircuit{
+			MaxBits: p.MaxBits,
+			PedG1X:  gens.G1X, PedG1Y: gens.G1Y,
+			PedG2X: gens.G2X, PedG2Y: gens.G2Y,
+			CommitmentScheme: p.CommitmentScheme,
+		}
+	}
+
+	cs, err := frontend.Compile(
+		p.Curve.ScalarField(),
+		builder,
+		migTmpl,
 	)
 	if err != nil {
 		return nil, errors.Wrapf(err, "setup: MigrationCircuit compilation failed")
@@ -254,7 +290,7 @@ func SetupAll(p *pp.PublicParams) (*pp.PublicParams, error) {
 	switch p.ProofSystem {
 	case ProofSystemPlonk:
 		if len(p.PlonkSRS) == 0 {
-			srsBytes, err := backend.GenerateUniversalSRS(p.Curve, params.DefaultPlonkSRSDomainSize)
+			srsBytes, err := backend.GenerateUniversalSRS(p.Curve, params.DefaultPlonkSRSDomainSizeForScheme(p.CommitmentScheme))
 			if err != nil {
 				return nil, errors.Wrapf(err, "setup: universal PLONK SRS generation failed")
 			}
