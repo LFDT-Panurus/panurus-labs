@@ -7,8 +7,8 @@ require (
 	github.com/IBM/mathlib v0.4.0
 	github.com/LFDT-Panurus/panurus v0.28.1-0.20261204154123-22ea89e5bc8c
 	github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer v0.0.0
-	github.com/consensys/gnark v0.16.4
-	github.com/consensys/gnark-crypto v0.22.0
+	github.com/consensys/gnark v0.16.5
+	github.com/consensys/gnark-crypto v0.22.1-0.20261109214502-1b28c4e97311
 	github.com/hyperledger-labs/fabric-smart-client v0.31.0
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/otel/trace v1.47.0

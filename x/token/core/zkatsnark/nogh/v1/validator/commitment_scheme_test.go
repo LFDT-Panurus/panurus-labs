@@ -264,3 +264,207 @@ func TestEndToEnd_PedersenCommitmentScheme(t *testing.T) {
 		})
 	}
 }
+
+func TestEndToEnd_HyperPlonkJohnson_SHA256_Lookups(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	p := pp.DefaultPublicParams()
+	p.ProofSystem = setup.ProofSystemHyperPlonkJohnson
+	p.Curve = ecc.BN254
+	p.CommitmentScheme = params.CommitmentSHA256
+	p.UseLookups = true
+	p.MaxBits = 16
+	p.PrecisionValue = 16
+	p, err := setup.SetupAll(p)
+	require.NoError(t, err)
+
+	// Round-trip PublicParams through serialization to exercise UseLookups on the wire.
+	raw, err := p.Serialize()
+	require.NoError(t, err)
+	p, err = pp.DeserializePublicParams(raw)
+	require.NoError(t, err)
+	require.Equal(t, params.CommitmentSHA256, p.CommitmentScheme)
+	require.True(t, p.UseLookups)
+
+	pr, err := prepared.NewProver(p)
+	require.NoError(t, err)
+	vr, err := prepared.NewVerifier(p)
+	require.NoError(t, err)
+	v, err := NewValidator(vr, nil, putils.DefaultResourceLimits())
+	require.NoError(t, err)
+	orch := prover.NewOrchestrator(pr)
+
+	// 1. Issue 100 USD to alice.
+	issueAction, issuedNotes, err := orch.BuildIssueAction(
+		ctx,
+		[]byte("issuer"),
+		[]prover.OutputRequest{{Value: 100, TokenType: "USD", Recipient: []byte("alice")}},
+		"USD",
+		p,
+		nil,
+	)
+	require.NoError(t, err)
+	require.Len(t, issuedNotes, 1)
+	require.NoError(t, v.ValidateIssue(issueAction))
+
+	// 2. Transfer 100 USD -> bob (70) + alice (30).
+	transferAction, transferNotes, err := orch.BuildTransferAction(
+		ctx,
+		[]prover.SpendRequest{{Note: issuedNotes[0]}},
+		[]prover.OutputRequest{
+			{Value: 70, TokenType: "USD", Recipient: []byte("bob")},
+			{Value: 30, TokenType: "USD", Recipient: []byte("alice")},
+		},
+		"USD",
+		p,
+		nil,
+	)
+	require.NoError(t, err)
+	require.Len(t, transferNotes, 2)
+	require.NoError(t, v.ValidateTransfer(transferAction))
+
+	// 3. Reject tampered commitment.
+	tampered := *transferAction
+	tampered.Outputs = append([]snarktoken.OutputDescription(nil), transferAction.Outputs...)
+	tampered.Outputs[0].CommitmentOut = append([]byte(nil), transferAction.Outputs[0].CommitmentOut...)
+	tampered.Outputs[0].CommitmentOut[0] ^= 0xFF
+	require.Error(t, v.ValidateTransfer(&tampered))
+}
+
+func TestEndToEnd_HyperPlonkJohnson_SHA256_NativeLookups(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	p := pp.DefaultPublicParams()
+	p.ProofSystem = setup.ProofSystemHyperPlonkJohnson
+	p.Curve = ecc.BN254
+	p.CommitmentScheme = params.CommitmentSHA256
+	p.NativeLookups = true
+	p.MaxBits = 16
+	p.PrecisionValue = 16
+	p, err := setup.SetupAll(p)
+	require.NoError(t, err)
+
+	// Round-trip PublicParams through serialization to exercise NativeLookups on the wire.
+	raw, err := p.Serialize()
+	require.NoError(t, err)
+	p, err = pp.DeserializePublicParams(raw)
+	require.NoError(t, err)
+	require.Equal(t, params.CommitmentSHA256, p.CommitmentScheme)
+	require.True(t, p.NativeLookups)
+	require.False(t, p.UseLookups)
+
+	pr, err := prepared.NewProver(p)
+	require.NoError(t, err)
+	vr, err := prepared.NewVerifier(p)
+	require.NoError(t, err)
+	v, err := NewValidator(vr, nil, putils.DefaultResourceLimits())
+	require.NoError(t, err)
+	orch := prover.NewOrchestrator(pr)
+
+	// 1. Issue 100 USD to alice.
+	issueAction, issuedNotes, err := orch.BuildIssueAction(
+		ctx,
+		[]byte("issuer"),
+		[]prover.OutputRequest{{Value: 100, TokenType: "USD", Recipient: []byte("alice")}},
+		"USD",
+		p,
+		nil,
+	)
+	require.NoError(t, err)
+	require.Len(t, issuedNotes, 1)
+	require.NoError(t, v.ValidateIssue(issueAction))
+
+	// 2. Transfer 100 USD -> bob (70) + alice (30).
+	transferAction, transferNotes, err := orch.BuildTransferAction(
+		ctx,
+		[]prover.SpendRequest{{Note: issuedNotes[0]}},
+		[]prover.OutputRequest{
+			{Value: 70, TokenType: "USD", Recipient: []byte("bob")},
+			{Value: 30, TokenType: "USD", Recipient: []byte("alice")},
+		},
+		"USD",
+		p,
+		nil,
+	)
+	require.NoError(t, err)
+	require.Len(t, transferNotes, 2)
+	require.NoError(t, v.ValidateTransfer(transferAction))
+
+	// 3. Reject tampered commitment.
+	tampered := *transferAction
+	tampered.Outputs = append([]snarktoken.OutputDescription(nil), transferAction.Outputs...)
+	tampered.Outputs[0].CommitmentOut = append([]byte(nil), transferAction.Outputs[0].CommitmentOut...)
+	tampered.Outputs[0].CommitmentOut[0] ^= 0xFF
+	require.Error(t, v.ValidateTransfer(&tampered))
+}
+
+func TestEndToEnd_HyperPlonkJohnson_SHA256Compact_NativeLookups(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	p := pp.DefaultPublicParams()
+	p.ProofSystem = setup.ProofSystemHyperPlonkJohnson
+	p.Curve = ecc.BN254
+	p.CommitmentScheme = params.CommitmentSHA256Compact
+	p.NativeLookups = true
+	p.WHIRLogInvRate = 1
+	p.MaxBits = 32
+	p.PrecisionValue = 32
+	p, err := setup.SetupAll(p)
+	require.NoError(t, err)
+
+	// Round-trip PublicParams through serialization to exercise sha256-compact + WHIRLogInvRate on the wire.
+	raw, err := p.Serialize()
+	require.NoError(t, err)
+	p, err = pp.DeserializePublicParams(raw)
+	require.NoError(t, err)
+	require.Equal(t, params.CommitmentSHA256Compact, p.CommitmentScheme)
+	require.True(t, p.NativeLookups)
+	require.Equal(t, 1, p.WHIRLogInvRate)
+
+	pr, err := prepared.NewProver(p)
+	require.NoError(t, err)
+	vr, err := prepared.NewVerifier(p)
+	require.NoError(t, err)
+	v, err := NewValidator(vr, nil, putils.DefaultResourceLimits())
+	require.NoError(t, err)
+	orch := prover.NewOrchestrator(pr)
+
+	// 1. Issue 100 USD to alice.
+	issueAction, issuedNotes, err := orch.BuildIssueAction(
+		ctx,
+		[]byte("issuer"),
+		[]prover.OutputRequest{{Value: 100, TokenType: "USD", Recipient: []byte("alice")}},
+		"USD",
+		p,
+		nil,
+	)
+	require.NoError(t, err)
+	require.Len(t, issuedNotes, 1)
+	require.NoError(t, v.ValidateIssue(issueAction))
+
+	// 2. Transfer 100 USD -> bob (70) + alice (30).
+	transferAction, transferNotes, err := orch.BuildTransferAction(
+		ctx,
+		[]prover.SpendRequest{{Note: issuedNotes[0]}},
+		[]prover.OutputRequest{
+			{Value: 70, TokenType: "USD", Recipient: []byte("bob")},
+			{Value: 30, TokenType: "USD", Recipient: []byte("alice")},
+		},
+		"USD",
+		p,
+		nil,
+	)
+	require.NoError(t, err)
+	require.Len(t, transferNotes, 2)
+	require.NoError(t, v.ValidateTransfer(transferAction))
+
+	// 3. Reject tampered commitment.
+	tampered := *transferAction
+	tampered.Outputs = append([]snarktoken.OutputDescription(nil), transferAction.Outputs...)
+	tampered.Outputs[0].CommitmentOut = append([]byte(nil), transferAction.Outputs[0].CommitmentOut...)
+	tampered.Outputs[0].CommitmentOut[0] ^= 0xFF
+	require.Error(t, v.ValidateTransfer(&tampered))
+}

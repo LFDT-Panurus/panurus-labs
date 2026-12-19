@@ -113,6 +113,16 @@ type SetupParams struct {
 	// CommitmentScheme selects the in-circuit hash function ("poseidon2", "mimc",
 	// "sha256", "sha3", or "keccak256"). Empty defaults to "poseidon2".
 	CommitmentScheme string
+	// UseLookups enables LogUp lookup tables (api.Commit / BSB22) for supported
+	// in-circuit hash functions such as SHA-256.
+	UseLookups bool
+	// NativeLookups enables protocol-level native LogUp-GKR lookup tables for
+	// supported in-circuit hash functions such as SHA-256 (hyperplonk and
+	// hyperplonk-johnson only; mutually exclusive with UseLookups).
+	NativeLookups bool
+	// WHIRLogInvRate overrides the WHIR inverse rate log2(1/ρ) on hyperplonk
+	// and hyperplonk-johnson (0 = default 3; supported: 1, 2, 3).
+	WHIRLogInvRate int
 	// MaxBits overrides the range-check bit width the circuits are compiled
 	// with (pp.PublicParams.MaxBits). Zero keeps the default.
 	MaxBits int
@@ -204,6 +214,9 @@ func newSetupConfigurationsWithParams(params SetupParams, registerIssuer bool) (
 		p.Curve = curveID
 		p.ProofSystem = proofSystem
 		p.CommitmentScheme = hashFunction
+		p.UseLookups = params.UseLookups
+		p.NativeLookups = params.NativeLookups
+		p.WHIRLogInvRate = params.WHIRLogInvRate
 		if params.MaxBits != 0 {
 			p.MaxBits = params.MaxBits
 		}

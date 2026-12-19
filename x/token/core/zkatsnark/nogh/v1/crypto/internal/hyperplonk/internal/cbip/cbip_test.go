@@ -337,3 +337,31 @@ func TestLinearizationValueCannotBeChosen(t *testing.T) {
 		t.Fatal("both constraints hold for a false product")
 	}
 }
+
+func TestInterpolate(t *testing.T) {
+	for _, first := range []int{0, 1, -3} {
+		for _, m := range []int{0, 1, 2, 5, 64, 150, 300} {
+			ys := randomVec(m)
+			coeffs := interpolate(first, ys)
+			if len(coeffs) != m {
+				t.Fatalf("first=%d m=%d: got %d coeffs, want %d", first, m, len(coeffs), m)
+			}
+			for j := range m {
+				var x fr.Element
+				x.SetInt64(int64(first + j))
+				got := evalPoly(coeffs, x)
+				if !got.Equal(&ys[j]) {
+					t.Fatalf("first=%d m=%d j=%d: eval=%v, want %v", first, m, j, got, ys[j])
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkInterpolate(b *testing.B) {
+	ys := randomVec(135)
+	b.ResetTimer()
+	for b.Loop() {
+		_ = interpolate(1, ys)
+	}
+}

@@ -12,7 +12,7 @@ require (
 	github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm v0.0.0
 	github.com/LFDT-Panurus/panurus/cmd/tokengen v0.27.1-0.20261204154123-22ea89e5bc8c
 	github.com/LFDT-Panurus/panurus/integration v0.27.1-0.20261204154123-22ea89e5bc8c
-	github.com/consensys/gnark-crypto v0.22.0
+	github.com/consensys/gnark-crypto v0.22.1-0.20261109214502-1b28c4e97311
 	github.com/hyperledger-labs/fabric-smart-client v0.31.0
 	github.com/hyperledger-labs/fabric-smart-client/integration v0.31.0
 	github.com/onsi/ginkgo/v2 v2.34.0
@@ -48,7 +48,7 @@ require (
 	github.com/cockroachdb/errors v1.14.0 // indirect
 	github.com/cockroachdb/logtags v0.0.0-20241215232642-bb51bb14a506 // indirect
 	github.com/cockroachdb/redact v1.1.8 // indirect
-	github.com/consensys/gnark v0.16.4 // indirect
+	github.com/consensys/gnark v0.16.5 // indirect
 	github.com/containerd/errdefs v1.0.0 // indirect
 	github.com/containerd/errdefs/pkg v0.3.0 // indirect
 	github.com/davidlazar/go-crypto v0.0.0-20200604182044-b73af7476f6c // indirect

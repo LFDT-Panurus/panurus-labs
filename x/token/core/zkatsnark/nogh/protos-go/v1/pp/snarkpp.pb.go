@@ -181,8 +181,20 @@ type PublicParameters struct {
 	// commitments: "poseidon2" (default, omitted on the wire when default),
 	// "mimc", "sha256", "sha3", "keccak256", or "pedersen"
 	CommitmentScheme string `protobuf:"bytes,18,opt,name=commitment_scheme,json=commitmentScheme,proto3" json:"commitment_scheme,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// use_lookups enables LogUp lookup tables (api.Commit / BSB22) for supported
+	// in-circuit hash functions such as SHA-256 (default false, omitted on the wire)
+	UseLookups bool `protobuf:"varint,19,opt,name=use_lookups,json=useLookups,proto3" json:"use_lookups,omitempty"`
+	// native_lookups enables protocol-level native LogUp-GKR lookup tables for
+	// supported in-circuit hash functions such as SHA-256 on hyperplonk and
+	// hyperplonk-johnson (default false, omitted on the wire; mutually exclusive
+	// with use_lookups)
+	NativeLookups bool `protobuf:"varint,20,opt,name=native_lookups,json=nativeLookups,proto3" json:"native_lookups,omitempty"`
+	// whir_log_inv_rate overrides the WHIR inverse rate log2(1/ρ) on hyperplonk
+	// and hyperplonk-johnson (0 = default 3 / ρ=1/8, omitted on the wire;
+	// supported non-zero values: 1, 2, 3)
+	WhirLogInvRate uint32 `protobuf:"varint,21,opt,name=whir_log_inv_rate,json=whirLogInvRate,proto3" json:"whir_log_inv_rate,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *PublicParameters) Reset() {
@@ -341,6 +353,27 @@ func (x *PublicParameters) GetCommitmentScheme() string {
 	return ""
 }
 
+func (x *PublicParameters) GetUseLookups() bool {
+	if x != nil {
+		return x.UseLookups
+	}
+	return false
+}
+
+func (x *PublicParameters) GetNativeLookups() bool {
+	if x != nil {
+		return x.NativeLookups
+	}
+	return false
+}
+
+func (x *PublicParameters) GetWhirLogInvRate() uint32 {
+	if x != nil {
+		return x.WhirLogInvRate
+	}
+	return 0
+}
+
 var File_snarkpp_proto protoreflect.FileDescriptor
 
 const file_snarkpp_proto_rawDesc = "" +
@@ -352,7 +385,7 @@ const file_snarkpp_proto_rawDesc = "" +
 	"\bcurve_id\x18\x02 \x01(\x04R\acurveId\"5\n" +
 	"\x14LazerIssuerPublicKey\x12\x1d\n" +
 	"\n" +
-	"public_key\x18\x01 \x01(\fR\tpublicKey\"\xa4\b\n" +
+	"public_key\x18\x01 \x01(\fR\tpublicKey\"\x97\t\n" +
 	"\x10PublicParameters\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12%\n" +
 	"\x0escheme_version\x18\x02 \x01(\rR\rschemeVersion\x120\n" +
@@ -372,7 +405,11 @@ const file_snarkpp_proto_rawDesc = "" +
 	"\x19legacy_dlog_public_params\x18\x0f \x01(\fR\x16legacyDlogPublicParams\x12r\n" +
 	"\x18lazer_issuer_public_keys\x18\x10 \x03(\v29.fabric_token_sdk.token.zkatsnark.v1.LazerIssuerPublicKeyR\x15lazerIssuerPublicKeys\x12\x1b\n" +
 	"\tplonk_srs\x18\x11 \x01(\fR\bplonkSrs\x12+\n" +
-	"\x11commitment_scheme\x18\x12 \x01(\tR\x10commitmentScheme\x1a>\n" +
+	"\x11commitment_scheme\x18\x12 \x01(\tR\x10commitmentScheme\x12\x1f\n" +
+	"\vuse_lookups\x18\x13 \x01(\bR\n" +
+	"useLookups\x12%\n" +
+	"\x0enative_lookups\x18\x14 \x01(\bR\rnativeLookups\x12)\n" +
+	"\x11whir_log_inv_rate\x18\x15 \x01(\rR\x0ewhirLogInvRate\x1a>\n" +
 	"\x10ExtraParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01BRZPgithub.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/protos-go/v1/ppb\x06proto3"

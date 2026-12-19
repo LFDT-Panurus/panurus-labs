@@ -245,11 +245,14 @@ func SetupWithSRS(b ProofSystemBackend, cs constraint.ConstraintSystem, srs *Uni
 			nil
 
 	case *hyperPlonkBackend:
-		spr, err := impl.sparseR1CS(cs)
+		spr, spec, err := impl.sparseR1CS(cs)
 		if err != nil {
 			return nil, nil, err
 		}
-		pk, vk, err := hyperplonk.Setup(spr, impl.regime)
+		pk, vk, err := hyperplonk.SetupWithOptions(spr, spec, hyperplonk.SetupOptions{
+			Regime:     impl.regime,
+			LogInvRate: impl.logInvRate,
+		})
 		if err != nil {
 			return nil, nil, errors.Wrapf(err, "hyperplonk backend: dynamic setup failed")
 		}

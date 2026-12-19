@@ -68,32 +68,71 @@ func drawOutside(tr sumcheck.Challenger, m int) (fr.Element, error) {
 func interpolate(first int, ys []fr.Element) []fr.Element {
 	n := len(ys)
 	coeffs := make([]fr.Element, n)
-	basis := make([]fr.Element, 0, n)
-	// Newton-free approach: accumulate ys[j]·Π_{k≠j}(X − x_k)/(x_j − x_k)
-	var xk, den, tmp fr.Element
-	for j := range n {
-		basis = basis[:1]
-		basis[0].SetOne()
-		den.SetOne()
-		for k := range n {
-			if k == j {
-				continue
-			}
-			xk.SetInt64(int64(first + k))
-			// basis *= (X − x_k)
-			basis = append(basis, fr.Element{})
-			for i := len(basis) - 1; i >= 1; i-- {
-				tmp.Mul(&basis[i], &xk)
-				basis[i].Sub(&basis[i-1], &tmp)
-			}
-			basis[0].Mul(&basis[0], &xk).Neg(&basis[0])
-			tmp.SetInt64(int64(j - k))
-			den.Mul(&den, &tmp)
+	if n == 0 {
+		return coeffs
+	}
+	if n == 1 {
+		coeffs[0] = ys[0]
+
+		return coeffs
+	}
+
+	// Build P(X) = Π_{k=0..n-1} (X − x_k) in O(n²), where x_k = first + k.
+	var prodBuf, invFactBuf [256]fr.Element
+	var prod, invFact []fr.Element
+	if n < len(prodBuf) {
+		prod = prodBuf[:n+1]
+		invFact = invFactBuf[:n]
+	} else {
+		prod = make([]fr.Element, n+1)
+		invFact = make([]fr.Element, n)
+	}
+	prod[0].SetOne()
+	var xk, tmp fr.Element
+	for k := range n {
+		xk.SetInt64(int64(first + k))
+		prod[k+1].SetOne()
+		for i := k; i >= 1; i-- {
+			tmp.Mul(&prod[i], &xk)
+			prod[i].Sub(&prod[i-1], &tmp)
 		}
-		den.Inverse(&den)
-		den.Mul(&den, &ys[j])
-		for i := range basis {
-			tmp.Mul(&basis[i], &den)
+		prod[0].Mul(&prod[0], &xk).Neg(&prod[0])
+	}
+
+	// Barycentric denominators for consecutive nodes x_j = first + j:
+	//   d_j = Π_{k≠j} (j − k) = (−1)^(n−1−j) · j! · (n−1−j)!
+	// Compute (n−1)! and invert once, then fill invFact[k] = (k!)⁻¹ in O(n).
+	var fact fr.Element
+	fact.SetOne()
+	for k := 2; k < n; k++ {
+		tmp.SetInt64(int64(k))
+		fact.Mul(&fact, &tmp)
+	}
+	invFact[n-1].Inverse(&fact)
+	for k := n - 2; k >= 0; k-- {
+		tmp.SetInt64(int64(k + 1))
+		invFact[k].Mul(&invFact[k+1], &tmp)
+	}
+
+	// Accumulate Σ_j w_j · (P(X) / (X − x_j)) via synthetic division in O(n²),
+	// where w_j = ys[j] / d_j.
+	var xj, w, q fr.Element
+	for j := range n {
+		if ys[j].IsZero() {
+			continue
+		}
+		w.Mul(&invFact[j], &invFact[n-1-j])
+		if (n-1-j)&1 != 0 {
+			w.Neg(&w)
+		}
+		w.Mul(&w, &ys[j])
+
+		xj.SetInt64(int64(first + j))
+		q.SetOne()
+		coeffs[n-1].Add(&coeffs[n-1], &w)
+		for i := n - 2; i >= 0; i-- {
+			q.Mul(&q, &xj).Add(&q, &prod[i+1])
+			tmp.Mul(&q, &w)
 			coeffs[i].Add(&coeffs[i], &tmp)
 		}
 	}
@@ -177,7 +216,7 @@ func VerifyLinearization(tr sumcheck.Challenger, tape *Tape, cs *Constraints, pr
 		return errors.New("cbip: linearization proof has the wrong length")
 	}
 	tStar := tape.Fresh()
-	var qsBuf, firstsBuf, secondsBuf, thirdsBuf [64]Affine
+	var qsBuf, firstsBuf, secondsBuf, thirdsBuf [256]Affine
 	var qs, firsts, seconds, thirds []Affine
 	if m+1 <= len(firstsBuf) {
 		qs = qsBuf[:m]
@@ -207,7 +246,7 @@ func VerifyLinearization(tr sumcheck.Challenger, tape *Tape, cs *Constraints, pr
 	}
 	firsts[m] = tStar
 
-	var l1Buf, lmBuf [64]fr.Element
+	var l1Buf, lmBuf [256]fr.Element
 	var l1, lm []fr.Element
 	if m+1 <= len(l1Buf) {
 		l1 = l1Buf[:m+1]

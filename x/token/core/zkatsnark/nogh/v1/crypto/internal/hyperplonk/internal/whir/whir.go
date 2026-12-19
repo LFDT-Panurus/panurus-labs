@@ -53,8 +53,10 @@ package whir
 import (
 	"bytes"
 	"math/bits"
+	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
@@ -236,16 +238,71 @@ type Claim struct {
 	Value fr.Element
 }
 
+// polyMeta records static sparsity bounds for public (unsalted) polynomials.
+// Salted (witness/mask) commitments never inspect polynomial values and always
+// use full-range dense metadata so prover control flow is witness-independent.
+type polyMeta struct {
+	colMask uint8 // bit c (0..3) is 1 iff some entry 4*i+c is non-zero
+	nzStart int   // first 4-aligned index with a non-zero entry
+	nzEnd   int   // one past the last 4-aligned block with a non-zero entry
+}
+
+func densePolyMeta(n int) polyMeta {
+	return polyMeta{colMask: 0x0f, nzStart: 0, nzEnd: n}
+}
+
+func computePolyMeta(t polynomial.MultiLin) polyMeta {
+	n := len(t)
+	if n < 4 || n&3 != 0 {
+		return densePolyMeta(n)
+	}
+	var colMask uint8
+	nzStart := n
+	nzEnd := 0
+	for i := 0; i < n; i += 4 {
+		rowNZ := false
+		if !t[i].IsZero() {
+			colMask |= 1
+			rowNZ = true
+		}
+		if !t[i+1].IsZero() {
+			colMask |= 2
+			rowNZ = true
+		}
+		if !t[i+2].IsZero() {
+			colMask |= 4
+			rowNZ = true
+		}
+		if !t[i+3].IsZero() {
+			colMask |= 8
+			rowNZ = true
+		}
+		if rowNZ {
+			if nzStart == n {
+				nzStart = i
+			}
+			nzEnd = i + 4
+		}
+	}
+	if nzStart == n {
+		return polyMeta{}
+	}
+
+	return polyMeta{colMask: colMask, nzStart: nzStart, nzEnd: nzEnd}
+}
+
 // Committed is the prover's side of a commitment to one or more polynomials
 // with the same number of variables, in one Merkle tree.
 type Committed struct {
-	Root      Digest
-	tables    []polynomial.MultiLin
-	codewords [][]fr.Element
-	tree      *merkleTree
-	saltBuf   []byte // SaltSize bytes per leaf in natural order, or nil
-	bitRev    bool   // true when codewords are stored in bit-reversed DIF order
-	stdForm   bool   // true when codewords are stored in canonical standard (non-Montgomery) form
+	Root       Digest
+	tables     []polynomial.MultiLin
+	meta       []polyMeta // static sparsity for unsalted commitments; dense for salted
+	codewords  [][]fr.Element
+	cwReleases []func() // optional per-codeword release (e.g. GPU zero-copy buffer)
+	tree       *merkleTree
+	saltBuf    []byte // SaltSize bytes per leaf in natural order, or nil
+	bitRev     bool   // true when codewords are stored in bit-reversed DIF order
+	stdForm    bool   // true when codewords are stored in canonical standard (non-Montgomery) form
 }
 
 // Release returns temporary prover buffers (codewords, Merkle tree slab, salt
@@ -256,10 +313,16 @@ func (c *Committed) Release() {
 		return
 	}
 	for i, cw := range c.codewords {
-		putFrSlice(cw)
+		if i < len(c.cwReleases) && c.cwReleases[i] != nil {
+			c.cwReleases[i]()
+			c.cwReleases[i] = nil
+		} else {
+			putFrSlice(cw)
+		}
 		c.codewords[i] = nil
 	}
 	c.codewords = nil
+	c.cwReleases = nil
 	if c.tree != nil && c.tree.slab != nil && len(c.tree.levels) > 0 {
 		putDigestSlab(c.tree.slab, len(c.tree.levels[0]))
 		c.tree = nil
@@ -354,7 +417,7 @@ func (p *Proof) Release() {
 		clear(a.slabs[i].pathSlices)
 		clear(a.slabs[i].saltSlices)
 	}
-	proofArenaPool.Put(a)
+	putProofArena(a)
 }
 
 var (
@@ -411,6 +474,9 @@ func CommitSalted(p Params, tables ...polynomial.MultiLin) (*Committed, error) {
 // commit builds the commitment. saltBytes, if not nil, are the salts to use
 // (SaltSize bytes per leaf); otherwise salts are drawn when salted is set.
 func commit(p Params, salted bool, saltBytes []byte, tables []polynomial.MultiLin) (*Committed, error) {
+	if len(p.Rounds) == 0 {
+		return nil, errors.New("whir: params has no rounds")
+	}
 	if len(tables) == 0 {
 		return nil, errors.New("whir: nothing to commit")
 	}
@@ -420,7 +486,15 @@ func commit(p Params, salted bool, saltBytes []byte, tables []polynomial.MultiLi
 			return nil, errors.Errorf("whir: table must have 2^%d entries", p.NumVars)
 		}
 	}
-	c := &Committed{tables: tables, codewords: make([][]fr.Element, 0, len(tables)), bitRev: true, stdForm: true}
+	meta := make([]polyMeta, len(tables))
+	for i, t := range tables {
+		if salted {
+			meta[i] = densePolyMeta(len(t))
+		} else {
+			meta[i] = computePolyMeta(t)
+		}
+	}
+	c := &Committed{tables: tables, meta: meta, codewords: make([][]fr.Element, 0, len(tables)), bitRev: true, stdForm: true}
 	nbLeaves := r0.Leaves()
 	if salted {
 		buf := saltBytes
@@ -440,7 +514,21 @@ func commit(p Params, salted bool, saltBytes []byte, tables []polynomial.MultiLi
 	if len(tables) == 1 {
 		slab := getDigestSlab(nbLeaves)
 		level := slab[:nbLeaves:nbLeaves]
-		c.codewords = append(c.codewords, encodeBitRevAndHash(tables[0], r0.LogDomain, r0.Fold, level, c.saltBuf, true))
+		var cw []fr.Element
+		var rel func()
+		if salted {
+			cw, rel = encodeBitRevAndHashWithRelease(tables[0], r0.LogDomain, r0.Fold, level, c.saltBuf, true)
+		} else {
+			// Unsalted commitments may be long-lived (e.g., proving key preprocessed
+			// commitments) and never call Release(); keep their codewords in Go-managed
+			// memory so off-heap GPU buffers are never retained indefinitely.
+			cw = encodeBitRevAndHash(tables[0], r0.LogDomain, r0.Fold, level, c.saltBuf, true)
+		}
+		c.codewords = append(c.codewords, cw)
+		if rel != nil {
+			c.cwReleases = []func(){rel}
+			runtime.AddCleanup(c, func(fn func()) { fn() }, rel)
+		}
 		c.tree = buildMerkleLevelsFromSlab(slab, nbLeaves)
 		c.Root = c.tree.root()
 
@@ -460,8 +548,11 @@ func commitOne(table polynomial.MultiLin, r Round) *Committed {
 	nbLeaves := r.Leaves()
 	slab := getDigestSlab(nbLeaves)
 	level := slab[:nbLeaves:nbLeaves]
-	cw := encodeBitRevAndHash(table, r.LogDomain, r.Fold, level, nil, true)
+	cw, rel := encodeBitRevAndHashWithRelease(table, r.LogDomain, r.Fold, level, nil, true)
 	c := &Committed{tables: []polynomial.MultiLin{table}, codewords: [][]fr.Element{cw}, bitRev: true, stdForm: true}
+	if rel != nil {
+		c.cwReleases = []func(){rel}
+	}
 	c.tree = buildMerkleLevelsFromSlab(slab, nbLeaves)
 	c.Root = c.tree.root()
 
@@ -515,22 +606,203 @@ func Evaluations(cs []*Committed, forms []Form) [][]fr.Element {
 	return vals
 }
 
+// FormWeights caches intermediate eq / weight tables computed during
+// EvaluationsWithMaskAndWeights so OpenBatchWithMaskValuesAndWeights can
+// combine them into the WHIR weight polynomial without recomputing frvec.Eq.
+// Callers MUST call Release when done (or pass to OpenBatchWithMaskValuesAndWeights).
+type FormWeights struct {
+	groups     []cachedPrefGroup
+	dense      []cachedDenseForm
+	indexForms []int
+}
+
+type cachedPrefGroup struct {
+	eq     []fr.Element
+	rowOff int
+	items  []cachedColItem
+}
+
+type cachedColItem struct {
+	formIdx  int
+	col      int
+	coef     fr.Element
+	extraIdx []Term
+}
+
+type cachedDenseForm struct {
+	formIdx int
+	w       []fr.Element
+}
+
+// Release returns all pooled weight slices held by fw. Safe to call multiple times.
+func (fw *FormWeights) Release() {
+	if fw == nil {
+		return
+	}
+	for i := range fw.groups {
+		if fw.groups[i].eq != nil {
+			putFrSlice(fw.groups[i].eq)
+			fw.groups[i].eq = nil
+		}
+	}
+	fw.groups = nil
+	for i := range fw.dense {
+		if fw.dense[i].w != nil {
+			putFrSlice(fw.dense[i].w)
+			fw.dense[i].w = nil
+		}
+	}
+	fw.dense = nil
+	fw.indexForms = nil
+}
+
+// combineCachedForms computes w = cLast*w + Σ_k scale[k]*(weight of form k) in
+// a single L1D-tiled pass over w using cached weight tables from fw, then
+// releases fw's pooled slices.
+func combineCachedForms(w polynomial.MultiLin, cLast *fr.Element, forms []Form, scale []fr.Element, fw *FormWeights) {
+	defer fw.Release()
+	type activeGroup struct {
+		eq     polynomial.MultiLin
+		lo     int // 4*rowOff
+		hi     int // 4*(rowOff + len(eq))
+		rowOff int
+		cols   [4]fr.Element
+	}
+	var groupsBuf [8]activeGroup
+	groups := groupsBuf[:0]
+	var t fr.Element
+	for i := range fw.groups {
+		g := &fw.groups[i]
+		var cols [4]fr.Element
+		var anyCol bool
+		for _, item := range g.items {
+			sc := &scale[item.formIdx]
+			t.Mul(sc, &item.coef)
+			cols[item.col].Add(&cols[item.col], &t)
+			anyCol = true
+		}
+		if anyCol {
+			groups = append(groups, activeGroup{
+				eq:     g.eq,
+				lo:     4 * g.rowOff,
+				hi:     4 * (g.rowOff + len(g.eq)),
+				rowOff: g.rowOff,
+				cols:   cols,
+			})
+		}
+	}
+	var denseBuf [8]cachedDenseForm
+	activeDense := denseBuf[:0]
+	for i := range fw.dense {
+		df := &fw.dense[i]
+		if !scale[df.formIdx].IsZero() {
+			activeDense = append(activeDense, *df)
+		}
+	}
+
+	processRange := func(start, end int) {
+		const tile = 2048 // 64 KB, L1D-resident and multiple of 4
+		for off := start; off < end; off += tile {
+			tEnd := min(off+tile, end)
+			frvec.MulByConst(w[off:tEnd], cLast)
+			for i := 0; i < len(activeDense); i += 2 {
+				if i+1 < len(activeDense) {
+					d0, d1 := activeDense[i], activeDense[i+1]
+					addScaledVec2(w[off:tEnd], d0.w[off:tEnd], &scale[d0.formIdx], d1.w[off:tEnd], &scale[d1.formIdx])
+				} else {
+					d0 := activeDense[i]
+					addScaledVec(w[off:tEnd], d0.w[off:tEnd], &scale[d0.formIdx])
+				}
+			}
+			for gi := range groups {
+				g := &groups[gi]
+				lo := max(off, g.lo)
+				hi := min(tEnd, g.hi)
+				if lo >= hi {
+					continue
+				}
+				rLo := lo/4 - g.rowOff
+				rHi := hi/4 - g.rowOff
+				for col := range 4 {
+					if !g.cols[col].IsZero() {
+						frvec.AddScaledStrided4(w[lo:hi], g.eq[rLo:rHi], &g.cols[col], col)
+					}
+				}
+			}
+		}
+	}
+	if len(w) < 2*(1<<12) || par.Workers() <= 1 || len(w)&3 != 0 {
+		processRange(0, len(w))
+	} else {
+		par.Range(len(w)/4, 1<<10, func(rowStart, rowEnd int) {
+			processRange(4*rowStart, 4*rowEnd)
+		})
+	}
+
+	for _, k := range fw.indexForms {
+		sc := &scale[k]
+		if sc.IsZero() {
+			continue
+		}
+		for _, tm := range forms[k] {
+			t.Mul(sc, &tm.Coef)
+			w[tm.Index].Add(&w[tm.Index], &t)
+		}
+	}
+	for i := range fw.groups {
+		g := &fw.groups[i]
+		for _, item := range g.items {
+			if len(item.extraIdx) > 0 {
+				sc := &scale[item.formIdx]
+				if !sc.IsZero() {
+					for _, tm := range item.extraIdx {
+						t.Mul(sc, &tm.Coef)
+						w[tm.Index].Add(&w[tm.Index], &t)
+					}
+				}
+			}
+		}
+	}
+}
+
 // EvaluationsWithMask evaluates forms on all polynomials in cs and (if mask != nil)
 // on mask in a single pass, sharing eq tables across all polynomials. Any
 // (Poly, Form) pair in known is copied directly without recomputing. Bit j of
 // sparseCol0Mask indicates that polynomial j is zero outside column 0 (4*i).
 func EvaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form, known []KnownEval, sparseCol0Mask uint64) ([][]fr.Element, []fr.Element) {
+	vals, maskVals, _ := evaluationsWithMask(cs, mask, forms, known, sparseCol0Mask, false)
+
+	return vals, maskVals
+}
+
+// EvaluationsWithMaskAndWeights is EvaluationsWithMask that also returns a
+// FormWeights cache for reuse in OpenBatchWithMaskValuesAndWeights.
+func EvaluationsWithMaskAndWeights(cs []*Committed, mask polynomial.MultiLin, forms []Form, known []KnownEval, sparseCol0Mask uint64) ([][]fr.Element, []fr.Element, *FormWeights) {
+	return evaluationsWithMask(cs, mask, forms, known, sparseCol0Mask, true)
+}
+
+func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form, known []KnownEval, sparseCol0Mask uint64, keepWeights bool) ([][]fr.Element, []fr.Element, *FormWeights) {
 	var tables []polynomial.MultiLin
+	var metas []polyMeta
 	for _, c := range cs {
 		tables = append(tables, c.tables...)
+		if len(c.meta) == len(c.tables) {
+			metas = append(metas, c.meta...)
+		} else {
+			for _, t := range c.tables {
+				metas = append(metas, densePolyMeta(len(t)))
+			}
+		}
 	}
 	nbCommitPolys := len(tables)
 	if mask != nil {
 		tables = append(tables, mask)
+		metas = append(metas, densePolyMeta(len(mask)))
 	}
 	out := make([][]fr.Element, len(tables))
+	outFlat := make([]fr.Element, len(tables)*len(forms))
 	for j := range out {
-		out[j] = make([]fr.Element, len(forms))
+		out[j] = outFlat[j*len(forms) : (j+1)*len(forms) : (j+1)*len(forms)]
 	}
 	knownMasks := make([]uint64, len(forms))
 	for _, ke := range known {
@@ -543,14 +815,16 @@ func EvaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 	}
 	size := len(tables[0])
 
-	// Group single-term forms whose point has a boolean 2-bit suffix (r, b0, b1)
-	// sharing the same prefix r: compute eq(r) of size/4 ONCE and dot only the
-	// non-zero column (4x fewer muls, 16x smaller Eq table).
+	// Group forms that have exactly 1 non-AtIndex term with a boolean 2-bit
+	// suffix (r, b0, b1) (plus optional AtIndex terms, e.g., blinded claims),
+	// sharing the same prefix r. Leading boolean coordinates of r further
+	// restrict eq(r) to a contiguous sub-range [rowOff, rowOff+rowLen).
 	handled := make([]bool, len(forms))
 	type colForm struct {
-		formIdx int
-		col     int
-		coef    fr.Element
+		formIdx  int
+		col      int
+		coef     fr.Element
+		extraIdx []Term
 	}
 	type prefGroup struct {
 		prefix []fr.Element
@@ -559,87 +833,135 @@ func EvaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 	var groups []prefGroup
 	if size >= 4 {
 		for k, f := range forms {
-			if len(f) == 1 && !f[0].AtIndex {
-				if col, ok := boolSuffix2(f[0].Point); ok {
-					pref := f[0].Point[:len(f[0].Point)-2]
-					gi := -1
-					for i := range groups {
-						if samePoint(groups[i].prefix, pref) {
-							gi = i
+			ptIdx := -1
+			valid := true
+			for ti, tm := range f {
+				if !tm.AtIndex {
+					if ptIdx >= 0 {
+						valid = false
 
-							break
+						break
+					}
+					ptIdx = ti
+				}
+			}
+			if !valid || ptIdx < 0 {
+				continue
+			}
+			if col, ok := boolSuffix2(f[ptIdx].Point); ok {
+				pref := f[ptIdx].Point[:len(f[ptIdx].Point)-2]
+				gi := -1
+				for i := range groups {
+					if samePoint(groups[i].prefix, pref) {
+						gi = i
+
+						break
+					}
+				}
+				if gi < 0 {
+					groups = append(groups, prefGroup{prefix: pref})
+					gi = len(groups) - 1
+				}
+				var extra []Term
+				if len(f) > 1 {
+					extra = make([]Term, 0, len(f)-1)
+					for ti, tm := range f {
+						if ti != ptIdx {
+							extra = append(extra, tm)
 						}
 					}
-					if gi < 0 {
-						groups = append(groups, prefGroup{prefix: pref})
-						gi = len(groups) - 1
-					}
-					groups[gi].items = append(groups[gi].items, colForm{formIdx: k, col: col, coef: f[0].Coef})
-					handled[k] = true
 				}
+				groups[gi].items = append(groups[gi].items, colForm{
+					formIdx:  k,
+					col:      col,
+					coef:     f[ptIdx].Coef,
+					extraIdx: extra,
+				})
+				handled[k] = true
 			}
 		}
 	}
+	var fw *FormWeights
+	if keepWeights {
+		fw = &FormWeights{
+			groups: make([]cachedPrefGroup, 0, len(groups)),
+		}
+	}
+	subTables := make([]polynomial.MultiLin, 0, len(tables))
+	subMetas := make([]polyMeta, 0, len(tables))
+	subIdx := make([]int, 0, len(tables))
 	for _, g := range groups {
 		n := size / 4
-		eq := polynomial.MultiLin(getFrSlice(n, true))
-		eq[0].SetOne()
-		if len(g.prefix) > 0 {
-			frvec.Eq(eq, g.prefix)
-		}
+		leadB, leadVal := boolLeadPrefix(g.prefix)
+		rowLen := n >> leadB
+		rowOff := leadVal * rowLen
+		eq := polynomial.MultiLin(getFrSlice(rowLen, true))
+		var one fr.Element
+		one.SetOne()
+		eqTable(eq, g.prefix[leadB:], one)
 		for _, item := range g.items {
 			col := item.col
+			colBit := uint8(1) << uint(col)
 			km := knownMasks[item.formIdx]
 			if col != 0 {
 				km |= sparseCol0Mask
 			}
-			var subTablesBuf [8]polynomial.MultiLin
-			var subIdxBuf [8]int
-			subTables := subTablesBuf[:0]
-			subIdx := subIdxBuf[:0]
+			subTables = subTables[:0]
+			subMetas = subMetas[:0]
+			subIdx = subIdx[:0]
 			for j, t := range tables {
 				if j < 64 && km&(uint64(1)<<uint(j)) != 0 {
 					continue
 				}
-				if len(subTables) < cap(subTables) {
-					subTables = append(subTables, t)
-					subIdx = append(subIdx, j)
+				m := metas[j]
+				if m.colMask&colBit == 0 || m.nzStart >= m.nzEnd {
+					continue
 				}
+				subTables = append(subTables, t)
+				subMetas = append(subMetas, m)
+				subIdx = append(subIdx, j)
 			}
-			nSub := len(subTables)
-			if nSub == 0 {
-				continue
-			}
-			isOne := item.coef.IsOne()
-			var dots []fr.Element
-			if len(tables) <= len(subTablesBuf) {
-				dots = innerProductStridedMulti(subTables, eq, col)
-				for m := range nSub {
+			if len(subTables) > 0 {
+				isOne := item.coef.IsOne()
+				dots := innerProductStridedMultiMetaOffset(subTables, subMetas, eq, rowOff, col)
+				for m := range subTables {
 					if !isOne {
 						dots[m].Mul(&dots[m], &item.coef)
 					}
 					out[subIdx[m]][item.formIdx] = dots[m]
 				}
-			} else {
-				dots = innerProductStridedMulti(tables, eq, col)
-				for j := range tables {
-					if j < 64 && km&(uint64(1)<<uint(j)) != 0 {
+			}
+			if len(item.extraIdx) > 0 {
+				kmRaw := knownMasks[item.formIdx]
+				var prod fr.Element
+				for j, t := range tables {
+					if j < 64 && kmRaw&(uint64(1)<<uint(j)) != 0 {
 						continue
 					}
-					if !isOne {
-						dots[j].Mul(&dots[j], &item.coef)
+					for _, tm := range item.extraIdx {
+						prod.Mul(&tm.Coef, &t[tm.Index])
+						out[j][item.formIdx].Add(&out[j][item.formIdx], &prod)
 					}
-					out[j][item.formIdx] = dots[j]
 				}
 			}
 		}
-		putFrSlice(eq)
+		if keepWeights {
+			cItems := make([]cachedColItem, len(g.items))
+			for idx, item := range g.items {
+				cItems[idx] = cachedColItem(item)
+			}
+			fw.groups = append(fw.groups, cachedPrefGroup{eq: eq, rowOff: rowOff, items: cItems})
+		} else {
+			putFrSlice(eq)
+		}
 	}
 
-	// Remaining forms: one weight table per form, fused inner product across all tables.
-	evalForm := func(k int) {
+	// Remaining forms: evaluate sequentially so each dense form's addForms and
+	// innerProductMultiMeta receive all available workers instead of starving
+	// behind already-handled forms in an outer par.Range.
+	for k := range forms {
 		if handled[k] {
-			return
+			continue
 		}
 		km := knownMasks[k]
 		onlyIndex := true
@@ -647,20 +969,30 @@ func EvaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 			onlyIndex = onlyIndex && tm.AtIndex
 		}
 		if !onlyIndex {
-			w := polynomial.MultiLin(getFrSlice(size, true))
-			var one [1]fr.Element
-			one[0].SetOne()
-			addForms(w, forms[k:k+1], one[:])
-			var subTables [8]polynomial.MultiLin
-			var subIdx [8]int
-			nSub := 0
+			var w polynomial.MultiLin
+			if len(forms[k]) == 1 && !forms[k][0].AtIndex {
+				w = polynomial.MultiLin(getFrSlice(size, false))
+				eqTable(w, forms[k][0].Point, forms[k][0].Coef)
+			} else {
+				w = polynomial.MultiLin(getFrSlice(size, true))
+				var one [1]fr.Element
+				one[0].SetOne()
+				addForms(w, forms[k:k+1], one[:])
+			}
+			subTables = subTables[:0]
+			subMetas = subMetas[:0]
+			subIdx = subIdx[:0]
 			for j, t := range tables {
 				if j < 64 && km&(uint64(1)<<uint(j)) != 0 {
 					continue
 				}
-				if j < 64 && sparseCol0Mask&(uint64(1)<<uint(j)) != 0 {
+				m := metas[j]
+				if m.nzStart >= m.nzEnd {
+					continue
+				}
+				if m.colMask == 1 || (j < 64 && sparseCol0Mask&(uint64(1)<<uint(j)) != 0) {
 					var acc, x fr.Element
-					for i := 0; i < size; i += 4 {
+					for i := m.nzStart; i < m.nzEnd; i += 4 {
 						x.Mul(&t[i], &w[i])
 						acc.Add(&acc, &x)
 					}
@@ -668,29 +1000,26 @@ func EvaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 
 					continue
 				}
-				if nSub < len(subTables) {
-					subTables[nSub] = t
-					subIdx[nSub] = j
-					nSub++
-				}
+				subTables = append(subTables, t)
+				subMetas = append(subMetas, m)
+				subIdx = append(subIdx, j)
 			}
-			if nSub > 0 && len(tables) <= len(subTables) {
-				dots := innerProductMulti(subTables[:nSub], w)
-				for m := range nSub {
+			if len(subTables) > 0 {
+				dots := innerProductMultiMeta(subTables, subMetas, w)
+				for m := range subTables {
 					out[subIdx[m]][k] = dots[m]
 				}
-			} else if len(tables) > len(subTables) {
-				dots := innerProductMulti(tables, w)
-				for j := range tables {
-					if j < 64 && (km|sparseCol0Mask)&(uint64(1)<<uint(j)) != 0 {
-						continue
-					}
-					out[j][k] = dots[j]
-				}
 			}
-			putFrSlice(w)
+			if keepWeights {
+				fw.dense = append(fw.dense, cachedDenseForm{formIdx: k, w: w})
+			} else {
+				putFrSlice(w)
+			}
 
-			return
+			continue
+		}
+		if keepWeights {
+			fw.indexForms = append(fw.indexForms, k)
 		}
 		for j, t := range tables {
 			if j < 64 && km&(uint64(1)<<uint(j)) != 0 {
@@ -700,47 +1029,63 @@ func EvaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 		}
 	}
 
-	if len(forms) < 2 || par.Workers() <= 1 {
-		for k := range forms {
-			evalForm(k)
-		}
-	} else {
-		par.Range(len(forms), 1, func(start, end int) {
-			for k := start; k < end; k++ {
-				evalForm(k)
-			}
-		})
-	}
-
 	if mask != nil {
-		return out[:nbCommitPolys], out[nbCommitPolys]
+		return out[:nbCommitPolys], out[nbCommitPolys], fw
 	}
 
-	return out, nil
+	return out, nil, fw
 }
 
-// innerProductMulti returns [Σ_i tables[j][i]·w[i]].
-func innerProductMulti(tables []polynomial.MultiLin, w []fr.Element) []fr.Element {
+// innerProductMultiMeta returns [Σ_i tables[j][i]·w[i]], skipping known-zero
+// prefix/suffix ranges of public polynomials and tiling w in L1D-resident
+// chunks so w is read from DRAM once across all tables.
+func innerProductMultiMeta(tables []polynomial.MultiLin, metas []polyMeta, w []fr.Element) []fr.Element {
 	res := make([]fr.Element, len(tables))
+	const tile = 2048
 	if len(w) < 2*(1<<12) || par.Workers() <= 1 {
-		for j, t := range tables {
-			res[j] = innerProd(t, w)
+		if len(w) <= tile || len(tables) <= 1 {
+			for j, t := range tables {
+				lo, hi := metas[j].nzStart, metas[j].nzEnd
+				if lo < hi {
+					res[j] = innerProd(t[lo:hi], w[lo:hi])
+				}
+			}
+
+			return res
+		}
+		for off := 0; off < len(w); off += tile {
+			end := min(off+tile, len(w))
+			for j, t := range tables {
+				lo := max(off, metas[j].nzStart)
+				hi := min(end, metas[j].nzEnd)
+				if lo < hi {
+					d := innerProd(t[lo:hi], w[lo:hi])
+					res[j].Add(&res[j], &d)
+				}
+			}
 		}
 
 		return res
 	}
 	var mu sync.Mutex
 	par.Range(len(w), 1<<12, func(start, end int) {
-		var accBuf [8]fr.Element
+		var accBuf [16]fr.Element
 		var acc []fr.Element
 		if len(tables) <= len(accBuf) {
 			acc = accBuf[:len(tables)]
 		} else {
 			acc = make([]fr.Element, len(tables))
 		}
-		wChunk := w[start:end]
-		for j, t := range tables {
-			acc[j] = innerProd(t[start:end], wChunk)
+		for off := start; off < end; off += tile {
+			tEnd := min(off+tile, end)
+			for j, t := range tables {
+				lo := max(off, metas[j].nzStart)
+				hi := min(tEnd, metas[j].nzEnd)
+				if lo < hi {
+					d := innerProd(t[lo:hi], w[lo:hi])
+					acc[j].Add(&acc[j], &d)
+				}
+			}
 		}
 		mu.Lock()
 		for j := range res {
@@ -752,28 +1097,80 @@ func innerProductMulti(tables []polynomial.MultiLin, w []fr.Element) []fr.Elemen
 	return res
 }
 
-// innerProductStridedMulti returns [Σ_i tables[j][4*i + col]·eq[i]].
-func innerProductStridedMulti(tables []polynomial.MultiLin, eq []fr.Element, col int) []fr.Element {
+// boolLeadPrefix returns the count and big-endian integer value of leading
+// boolean (0 or 1) coordinates in pt.
+func boolLeadPrefix(pt []fr.Element) (leadB, leadVal int) {
+	for _, x := range pt {
+		if x.IsZero() {
+			leadVal <<= 1
+			leadB++
+		} else if x.IsOne() {
+			leadVal = (leadVal << 1) | 1
+			leadB++
+		} else {
+			break
+		}
+	}
+
+	return leadB, leadVal
+}
+
+// innerProductStridedMultiMetaOffset returns [Σ_i tables[j][4*(rowOff+i) + col]·eq[i]],
+// skipping known-zero prefix/suffix ranges of public polynomials and tiling eq
+// in L1D-resident chunks.
+func innerProductStridedMultiMetaOffset(tables []polynomial.MultiLin, metas []polyMeta, eq []fr.Element, rowOff, col int) []fr.Element {
 	res := make([]fr.Element, len(tables))
-	if len(eq) < 2*(1<<12) || par.Workers() <= 1 {
-		for j, t := range tables {
-			res[j] = frvec.InnerProdStrided4(t, eq, col)
+	const tile = 2048
+	eqLen := len(eq)
+	if eqLen < 2*(1<<12) || par.Workers() <= 1 {
+		if eqLen <= tile || len(tables) <= 1 {
+			for j, t := range tables {
+				lo := max(rowOff, metas[j].nzStart>>2)
+				hi := min(rowOff+eqLen, metas[j].nzEnd>>2)
+				if lo < hi {
+					res[j] = frvec.InnerProdStrided4(t[4*lo:4*hi], eq[lo-rowOff:hi-rowOff], col)
+				}
+			}
+
+			return res
+		}
+		for off := 0; off < eqLen; off += tile {
+			end := min(off+tile, eqLen)
+			rStart := rowOff + off
+			rEnd := rowOff + end
+			for j, t := range tables {
+				lo := max(rStart, metas[j].nzStart>>2)
+				hi := min(rEnd, metas[j].nzEnd>>2)
+				if lo < hi {
+					d := frvec.InnerProdStrided4(t[4*lo:4*hi], eq[lo-rowOff:hi-rowOff], col)
+					res[j].Add(&res[j], &d)
+				}
+			}
 		}
 
 		return res
 	}
 	var mu sync.Mutex
-	par.Range(len(eq), 1<<12, func(start, end int) {
-		var accBuf [8]fr.Element
+	par.Range(eqLen, 1<<12, func(start, end int) {
+		var accBuf [16]fr.Element
 		var acc []fr.Element
 		if len(tables) <= len(accBuf) {
 			acc = accBuf[:len(tables)]
 		} else {
 			acc = make([]fr.Element, len(tables))
 		}
-		eqChunk := eq[start:end]
-		for j, t := range tables {
-			acc[j] = frvec.InnerProdStrided4(t[4*start:4*end], eqChunk, col)
+		for off := start; off < end; off += tile {
+			tEnd := min(off+tile, end)
+			rStart := rowOff + off
+			rEnd := rowOff + tEnd
+			for j, t := range tables {
+				lo := max(rStart, metas[j].nzStart>>2)
+				hi := min(rEnd, metas[j].nzEnd>>2)
+				if lo < hi {
+					d := frvec.InnerProdStrided4(t[4*lo:4*hi], eq[lo-rowOff:hi-rowOff], col)
+					acc[j].Add(&acc[j], &d)
+				}
+			}
 		}
 		mu.Lock()
 		for j := range res {
@@ -1042,8 +1439,9 @@ func splitClaims(claims []Claim) ([][]fr.Element, []fr.Element) {
 // MaskSeed is the randomness of the mask polynomial of one opening: its
 // table and the salts of its tree.
 type MaskSeed struct {
-	table polynomial.MultiLin
-	salts []byte
+	table     polynomial.MultiLin
+	salts     []byte
+	committed atomic.Bool
 }
 
 // Table returns the mask polynomial's hypercube table.
@@ -1052,6 +1450,9 @@ func (s *MaskSeed) Table() polynomial.MultiLin { return s.table }
 // SampleMask draws the randomness of a mask polynomial: a uniform table with
 // 2^p.NumVars entries and its salts.
 func SampleMask(p Params) (*MaskSeed, error) {
+	if len(p.Rounds) == 0 {
+		return nil, errors.New("whir: params has no rounds")
+	}
 	n := 1 << p.NumVars
 	nbLeaves := p.Rounds[0].Leaves()
 	s := &MaskSeed{
@@ -1075,9 +1476,10 @@ func SampleMask(p Params) (*MaskSeed, error) {
 }
 
 // Release returns the pooled mask table and salt buffers to the pool if Commit
-// was never called (e.g., on an early error path).
+// was never called (e.g., on an early error path). It is safe and idempotent to
+// call after Commit succeeds (in which case ownership transferred to *Committed).
 func (s *MaskSeed) Release(p Params) {
-	if s == nil {
+	if s == nil || !s.committed.CompareAndSwap(false, true) {
 		return
 	}
 	if s.table != nil {
@@ -1094,7 +1496,12 @@ func (s *MaskSeed) Release(p Params) {
 // depend on anything else, so a prover may run this while it does other work
 // and pass the result to OpenBatchWithMask.
 func (s *MaskSeed) Commit(p Params) (*Committed, error) {
-	return commit(p, true, s.salts, []polynomial.MultiLin{s.table})
+	cm, err := commit(p, true, s.salts, []polynomial.MultiLin{s.table})
+	if err == nil {
+		s.committed.Store(true)
+	}
+
+	return cm, err
 }
 
 // CommitMask samples a mask polynomial and commits to it.
@@ -1103,8 +1510,14 @@ func CommitMask(p Params) (*Committed, error) {
 	if err != nil {
 		return nil, err
 	}
+	cm, err := s.Commit(p)
+	if err != nil {
+		s.Release(p)
 
-	return s.Commit(p)
+		return nil, err
+	}
+
+	return cm, nil
 }
 
 // OpenBatch proves, for all polynomials j of the commitments (in order) and
@@ -1115,6 +1528,7 @@ func OpenBatch(tr Transcript, p Params, cs []*Committed, forms []Form, values []
 	if err != nil {
 		return nil, err
 	}
+	defer cm.ReleaseWithTables()
 
 	return OpenBatchWithMask(tr, p, cs, forms, values, cm)
 }
@@ -1129,14 +1543,29 @@ func OpenBatchWithMask(tr Transcript, p Params, cs []*Committed, forms []Form, v
 // maskValues for forms (when non-nil, avoids recomputing the mask evaluations).
 // Bit j of sparseCol0Mask indicates that polynomial j is zero outside column 0 (4*i).
 func OpenBatchWithMaskAndValues(tr Transcript, p Params, cs []*Committed, forms []Form, values [][]fr.Element, maskValues []fr.Element, cm *Committed, sparseCol0Mask uint64) (*Proof, error) {
+	return OpenBatchWithMaskValuesAndWeights(tr, p, cs, forms, values, maskValues, cm, sparseCol0Mask, nil)
+}
+
+// OpenBatchWithMaskValuesAndWeights is OpenBatchWithMaskAndValues accepting an
+// optional FormWeights cache from EvaluationsWithMaskAndWeights.
+func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed, forms []Form, values [][]fr.Element, maskValues []fr.Element, cm *Committed, sparseCol0Mask uint64, fw *FormWeights) (*Proof, error) {
+	defer fw.Release()
 	if cm == nil || len(cm.tables) != 1 || cm.saltBuf == nil || len(cm.tables[0]) != 1<<p.NumVars {
 		return nil, errors.New("whir: the mask must be one salted polynomial of full size")
 	}
 	mask := cm.tables[0]
 	var tablesIn []polynomial.MultiLin
+	var metasIn []polyMeta
 	roots := make([]Digest, len(cs))
 	for i, c := range cs {
 		tablesIn = append(tablesIn, c.tables...)
+		if len(c.meta) == len(c.tables) {
+			metasIn = append(metasIn, c.meta...)
+		} else {
+			for _, t := range c.tables {
+				metasIn = append(metasIn, densePolyMeta(len(t)))
+			}
+		}
 		roots[i] = c.Root
 	}
 	if err := checkShape(p, len(tablesIn), forms, values); err != nil {
@@ -1146,7 +1575,7 @@ func OpenBatchWithMaskAndValues(tr Transcript, p Params, cs []*Committed, forms 
 
 	// the mask polynomial: uniform, committed with salted leaves, with an
 	// out-of-domain sample of its own; it joins the batch as last polynomial
-	arena := proofArenaPool.Get().(*proofArena)
+	arena := getProofArena()
 	if len(arena.slabs) < len(p.Rounds) {
 		arena.slabs = make([]querySlab, len(p.Rounds))
 	}
@@ -1167,19 +1596,27 @@ func OpenBatchWithMaskAndValues(tr Transcript, p Params, cs []*Committed, forms 
 		}
 	}
 	allForOOD := append(append([]polynomial.MultiLin(nil), tablesIn...), mask)
-	oodW := polynomial.MultiLin(getFrSlice(len(mask), true))
-	var oneArr [1]fr.Element
-	oneArr[0].SetOne()
-	addForms(oodW, forms[last:last+1], oneArr[:])
+	allMetas := append(append([]polyMeta(nil), metasIn...), densePolyMeta(len(mask)))
+	oodW := polynomial.MultiLin(getFrSlice(len(mask), false))
+	var one fr.Element
+	one.SetOne()
+	eqTable(oodW, forms[last][0].Point, one)
 	proof.MaskOOD = make([]fr.Element, len(tablesIn))
-	if sparseCol0Mask != 0 && len(allForOOD) <= 8 {
-		var denseTables [8]polynomial.MultiLin
-		var denseIdx [8]int
-		nDense := 0
+	{
+		var denseTablesBuf [16]polynomial.MultiLin
+		var denseMetasBuf [16]polyMeta
+		var denseIdxBuf [16]int
+		denseTables := denseTablesBuf[:0]
+		denseMetas := denseMetasBuf[:0]
+		denseIdx := denseIdxBuf[:0]
 		for j, tab := range allForOOD {
-			if j < 64 && sparseCol0Mask&(uint64(1)<<uint(j)) != 0 {
+			m := allMetas[j]
+			if m.nzStart >= m.nzEnd {
+				continue
+			}
+			if m.colMask == 1 || (j < 64 && sparseCol0Mask&(uint64(1)<<uint(j)) != 0) {
 				var acc, x fr.Element
-				for i := 0; i < len(oodW); i += 4 {
+				for i := m.nzStart; i < m.nzEnd; i += 4 {
 					x.Mul(&tab[i], &oodW[i])
 					acc.Add(&acc, &x)
 				}
@@ -1189,14 +1626,14 @@ func OpenBatchWithMaskAndValues(tr Transcript, p Params, cs []*Committed, forms 
 					proof.MaskValues[last] = acc
 				}
 			} else {
-				denseTables[nDense] = tab
-				denseIdx[nDense] = j
-				nDense++
+				denseTables = append(denseTables, tab)
+				denseMetas = append(denseMetas, m)
+				denseIdx = append(denseIdx, j)
 			}
 		}
-		if nDense > 0 {
-			dots := innerProductMulti(denseTables[:nDense], oodW)
-			for m := range nDense {
+		if len(denseTables) > 0 {
+			dots := innerProductMultiMeta(denseTables, denseMetas, oodW)
+			for m := range denseTables {
 				j := denseIdx[m]
 				if j < len(tablesIn) {
 					proof.MaskOOD[j] = dots[m]
@@ -1205,54 +1642,70 @@ func OpenBatchWithMaskAndValues(tr Transcript, p Params, cs []*Committed, forms 
 				}
 			}
 		}
-	} else {
-		oodDots := innerProductMulti(allForOOD, oodW)
-		copy(proof.MaskOOD, oodDots[:len(tablesIn)])
-		proof.MaskValues[last] = oodDots[len(tablesIn)]
 	}
 	tr.AppendElements("whir/mask/values", proof.MaskValues...)
 	tr.AppendElements("whir/mask/ood/values", proof.MaskOOD...)
 	tablesIn = allForOOD
+	metasIn = allMetas
 	cs = append(append([]*Committed(nil), cs...), cm)
 
 	// virtual polynomial ĝ = Σ_j γ^j·f̂_j (Construction 7.4).
 	// batch[0] == 1, so start from a copy of tablesIn[0] (no zeroing or mul for j=0).
+	// Tile in L1D-resident chunks so f stays in L1D across all polynomials.
 	batch := powers(tr.Challenge("whir/batch"), len(tablesIn))
 	fBuf := getFrSlice(1<<p.NumVars, false)
 	defer putFrSlice(fBuf)
 	f := polynomial.MultiLin(fBuf)
-	copy(f, tablesIn[0])
-	if len(f) < 2*(1<<12) || par.Workers() <= 1 {
+	combineRange := func(start, end int) {
+		const tile = 2048
 		var t fr.Element
-		for j := 1; j < len(tablesIn); j++ {
-			tab := tablesIn[j]
-			bj := &batch[j]
-			if j < 64 && sparseCol0Mask&(uint64(1)<<uint(j)) != 0 {
-				for i := 0; i < len(f); i += 4 {
-					t.Mul(bj, &tab[i])
-					f[i].Add(&f[i], &t)
-				}
-			} else {
-				addScaledVec(f, tab, bj)
-			}
-		}
-	} else {
-		par.Range(len(f), 1<<12, func(start, end int) {
-			var t fr.Element
+		var pendTab polynomial.MultiLin
+		var pendCoef *fr.Element
+		for off := start; off < end; off += tile {
+			tEnd := min(off+tile, end)
+			copy(f[off:tEnd], tablesIn[0][off:tEnd])
+			pendTab = nil
+			pendCoef = nil
 			for j := 1; j < len(tablesIn); j++ {
+				m := metasIn[j]
+				lo := max(off, m.nzStart)
+				hi := min(tEnd, m.nzEnd)
+				if lo >= hi {
+					continue
+				}
 				tab := tablesIn[j]
 				bj := &batch[j]
-				if j < 64 && sparseCol0Mask&(uint64(1)<<uint(j)) != 0 {
-					iStart := (start + 3) &^ 3
-					for i := iStart; i < end; i += 4 {
+				if m.colMask == 1 || (j < 64 && sparseCol0Mask&(uint64(1)<<uint(j)) != 0) {
+					iStart := (lo + 3) &^ 3
+					for i := iStart; i < hi; i += 4 {
 						t.Mul(bj, &tab[i])
 						f[i].Add(&f[i], &t)
 					}
+
+					continue
+				}
+				if lo == off && hi == tEnd {
+					if pendTab == nil {
+						pendTab = tab
+						pendCoef = bj
+					} else {
+						addScaledVec2(f[off:tEnd], pendTab[off:tEnd], pendCoef, tab[off:tEnd], bj)
+						pendTab = nil
+						pendCoef = nil
+					}
 				} else {
-					addScaledVec(f[start:end], tab[start:end], bj)
+					addScaledVec(f[lo:hi], tab[lo:hi], bj)
 				}
 			}
-		})
+			if pendTab != nil {
+				addScaledVec(f[off:tEnd], pendTab[off:tEnd], pendCoef)
+			}
+		}
+	}
+	if len(f) < 2*(1<<12) || par.Workers() <= 1 {
+		combineRange(0, len(f))
+	} else {
+		par.Range(len(f), 1<<12, combineRange)
 	}
 
 	// combine the constraints: W = Σ_k γ₀^k · (weight of form k)
@@ -1261,27 +1714,40 @@ func OpenBatchWithMaskAndValues(tr Transcript, p Params, cs []*Committed, forms 
 	w := oodW
 	defer putFrSlice(w)
 	cLast := &combine[last]
-	if len(w) < 2*(1<<12) || par.Workers() <= 1 {
-		frvec.MulByConst(w, cLast)
+	if last > 0 && fw != nil {
+		combineCachedForms(w, cLast, forms[:last], combine[:last], fw)
 	} else {
-		par.Range(len(w), 1<<12, func(start, end int) {
-			frvec.MulByConst(w[start:end], cLast)
-		})
-	}
-	if last > 0 {
-		addForms(w, forms[:last], combine[:last])
+		if len(w) < 2*(1<<12) || par.Workers() <= 1 {
+			frvec.MulByConst(w, cLast)
+		} else {
+			par.Range(len(w), 1<<12, func(start, end int) {
+				frvec.MulByConst(w[start:end], cLast)
+			})
+		}
+		if last > 0 {
+			addForms(w, forms[:last], combine[:last])
+		}
 	}
 	tables := []polynomial.MultiLin{f, w}
 
 	proof.Initial, _ = sumcheck.ProveRounds(tr, tables, product, p.Rounds[0].Fold)
 
 	prev := cs
-	var roundCommitted []*Committed
+	var prevOne [1]*Committed
+	roundCommitted := make([]*Committed, 0, max(0, len(p.Rounds)-1))
 	defer func() {
 		for _, rc := range roundCommitted {
 			rc.Release()
 		}
 	}()
+	if len(p.Rounds) > 1 {
+		proof.Rounds = make([]RoundProof, 0, len(p.Rounds)-1)
+	}
+	var uniqIdx []int
+	var uniqCoefs []fr.Element
+	var pts [][]fr.Element
+	var coefs []fr.Element
+	var powFlat []fr.Element
 	var coef fr.Element
 	for i := 1; i < len(p.Rounds); i++ {
 		r, rPrev := p.Rounds[i], p.Rounds[i-1]
@@ -1308,8 +1774,13 @@ func OpenBatchWithMaskAndValues(tr Transcript, p Params, cs []*Committed, forms 
 		// Deduplicate repeated query indices (summing their coefficients).
 		coef = gamma
 		oodCoef := coef
-		uniqIdx := make([]int, 0, len(idx))
-		uniqCoefs := make([]fr.Element, 0, len(idx))
+		if cap(uniqIdx) < len(idx) {
+			uniqIdx = make([]int, 0, len(idx))
+			uniqCoefs = make([]fr.Element, 0, len(idx))
+		} else {
+			uniqIdx = uniqIdx[:0]
+			uniqCoefs = uniqCoefs[:0]
+		}
 		for _, ix := range idx {
 			coef.Mul(&coef, &gamma)
 			found := -1
@@ -1335,10 +1806,21 @@ func OpenBatchWithMaskAndValues(tr Transcript, p Params, cs []*Committed, forms 
 			putFrSlice(eqBuf)
 			addPowEqsFFT(tables[1], r.NumVars, logLq, uniqIdx, uniqCoefs)
 		} else {
-			pts := make([][]fr.Element, 0, len(uniqIdx)+1)
-			coefs := make([]fr.Element, 0, len(uniqIdx)+1)
+			needPts := len(uniqIdx) + 1
+			if cap(pts) < needPts {
+				pts = make([][]fr.Element, 0, needPts)
+				coefs = make([]fr.Element, 0, needPts)
+			} else {
+				pts = pts[:0]
+				coefs = coefs[:0]
+			}
 			pts, coefs = append(pts, z0pow), append(coefs, oodCoef)
-			powFlat := make([]fr.Element, len(uniqIdx)*r.NumVars)
+			needPow := len(uniqIdx) * r.NumVars
+			if cap(powFlat) < needPow {
+				powFlat = make([]fr.Element, needPow)
+			} else {
+				powFlat = powFlat[:needPow]
+			}
 			powOff := 0
 			for u, ix := range uniqIdx {
 				y := domainElement(logLq, ix)
@@ -1352,7 +1834,8 @@ func OpenBatchWithMaskAndValues(tr Transcript, p Params, cs []*Committed, forms 
 
 		rp.Sumcheck, _ = sumcheck.ProveRounds(tr, tables, product, r.Fold)
 		proof.Rounds = append(proof.Rounds, rp)
-		prev = []*Committed{cur}
+		prevOne[0] = cur
+		prev = prevOne[:]
 	}
 
 	// final polynomial in clear, then queries on f_{M−1}
@@ -1653,6 +2136,9 @@ func verifyBatch(tr Transcript, p Params, roots []Digest, nbPolys []int, salted 
 	}
 	if err := checkShape(p, total, forms, values); err != nil {
 		return err
+	}
+	if len(p.Rounds) == 0 {
+		return ErrProofShape
 	}
 	if proof == nil || len(proof.Rounds) != len(p.Rounds)-1 || len(proof.Final) != 1<<p.FinalVars || len(proof.Initial) != p.Rounds[0].Fold {
 		return ErrProofShape

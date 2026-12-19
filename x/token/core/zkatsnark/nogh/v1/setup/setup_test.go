@@ -245,6 +245,7 @@ func TestSetupAll_BN254_And_PlonkFRI(t *testing.T) {
 	_, err = setup.SetupAll(badPF)
 	require.Error(t, err)
 }
+
 // ── HyperPlonk compile/setup tests ──────────────────────────────────────────
 
 func hyperPlonkPP() *pp.PublicParams {

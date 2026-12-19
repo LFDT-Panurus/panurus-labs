@@ -70,8 +70,8 @@ func TestDifFFTLazyMatchesGnark(t *testing.T) {
 }
 
 func TestSHA256TwoPaddedMatchesStdlib(t *testing.T) {
-	if !hasARM64SHA2 {
-		t.Skip("ARM64 SHA2 not available")
+	if !hasHWSHA256 {
+		t.Skip("hardware SHA-256 not available")
 	}
 	for _, tc := range []struct {
 		msgLen int
@@ -148,6 +148,76 @@ func TestVectorKernelsMatchReference(t *testing.T) {
 	}
 	gotIP := innerProd(a, b)
 	require.Equal(t, wantIP, gotIP)
+
+	// addScaledVec2
+	var scalar2 fr.Element
+	_, err = scalar2.SetRandom()
+	require.NoError(t, err)
+	wantAdd2 := append([]fr.Element(nil), a...)
+	addScaledVec2Generic(wantAdd2, b, &scalar, a, &scalar2)
+	gotAdd2 := append([]fr.Element(nil), a...)
+	addScaledVec2(gotAdd2, b, &scalar, a, &scalar2)
+	require.Equal(t, wantAdd2, gotAdd2)
+
+	// mulVecLazy (canonicalize lazy [0, 2q) output via Add(&x, &zero))
+	var zero fr.Element
+	wantMul := make([]fr.Element, n)
+	mulVecLazyGeneric(wantMul, a, b)
+	gotMul := make([]fr.Element, n)
+	mulVecLazy(gotMul, a, b)
+	for i := range n {
+		gotMul[i].Add(&gotMul[i], &zero)
+	}
+	require.Equal(t, wantMul, gotMul)
+
+	// fromMontLazy
+	wantFM := append([]fr.Element(nil), a...)
+	fromMontLazyGeneric(wantFM)
+	gotFM := append([]fr.Element(nil), a...)
+	fromMontLazy(gotFM)
+	for i := range n {
+		gotFM[i].Add(&gotFM[i], &zero)
+	}
+	require.Equal(t, wantFM, gotFM)
+
+	// subVecInPlaceGeneric parity
+	wantSubG := append([]fr.Element(nil), a...)
+	subVecInPlaceGeneric(wantSubG, b)
+	require.Equal(t, wantSubG, gotSub)
+
+	// subBottom3Stages (requires multiple of 8)
+	sub8 := make([]fr.Element, 64)
+	for i := range sub8 {
+		_, err := sub8[i].SetRandom()
+		require.NoError(t, err)
+	}
+	wantBot := append([]fr.Element(nil), sub8...)
+	subBottom3StagesGeneric(wantBot)
+	gotBot := append([]fr.Element(nil), sub8...)
+	subBottom3Stages(gotBot)
+	require.Equal(t, wantBot, gotBot)
+
+	// difFFTLazyGeneric parity
+	dom := domain(64)
+	tw, err := dom.Twiddles()
+	require.NoError(t, err)
+	wantFFT := append([]fr.Element(nil), sub8...)
+	difFFTLazyGeneric(wantFFT, tw, 0)
+	gotFFT := append([]fr.Element(nil), sub8...)
+	difFFTLazy(gotFFT, tw, 0)
+	require.Equal(t, wantFFT, gotFFT)
+
+	// packStdLeaf16Fast
+	leaf := make([]fr.Element, 16)
+	for i := range leaf {
+		_, err := leaf[i].SetRandom()
+		require.NoError(t, err)
+		leaf[i].Mul(&leaf[i], &stdOne)
+	}
+	var wantPack, gotPack [16 * fr.Bytes]byte
+	packStdLeaf16(wantPack[:], leaf)
+	packStdLeaf16Fast(gotPack[:], leaf)
+	require.Equal(t, wantPack, gotPack)
 }
 
 func BenchmarkDifFFTLazy(b *testing.B) {

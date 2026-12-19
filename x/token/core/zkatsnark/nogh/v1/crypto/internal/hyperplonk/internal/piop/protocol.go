@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package piop
 
 import (
+	"runtime"
 	"sync"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/cbip"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/frvec"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/grandprod"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/permcheck"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/sumcheck"
 )
@@ -74,7 +76,9 @@ const (
 	msgR2
 	msgP1
 	msgP2
-	msgGateEval // + index 0..7
+	msgGateEval                               // + index 0..7
+	msgQcpEval  = msgGateEval + 8             // + index 0..MaxCommitments-1
+	msgBEval    = msgQcpEval + MaxCommitments // + index 0..MaxCommitments-1
 )
 
 type event int
@@ -92,7 +96,9 @@ const (
 
 func run(tr sumcheck.Challenger, tape *cbip.Tape, numVars int, proof *Proof, s side) error {
 	d := numVars + 2
+	tableVars := 0
 	if v, ok := s.(*verifierSide); ok {
+		tableVars = v.lookupTableVars
 		if len(proof.Gate) != numVars || len(proof.Layers) != d {
 			return ErrProofShape
 		}
@@ -103,18 +109,26 @@ func run(tr sumcheck.Challenger, tape *cbip.Tape, numVars int, proof *Proof, s s
 		}
 		v.numVars, v.size = numVars, tape.Size()
 		v.proof = proof
-		if cap(v.cs.Linear) < d+6 {
-			v.cs.Linear = make([]cbip.Affine, 0, d+6)
+		needLin := d + 6
+		needMult := 2 * d
+		needClaims := 12 + 3*len(v.bChals)
+		if tableVars > 0 {
+			needLin += numVars + tableVars + 4
+			needMult += 2 + 3*numVars + 3*tableVars
+			needClaims += 8
+		}
+		if cap(v.cs.Linear) < needLin {
+			v.cs.Linear = make([]cbip.Affine, 0, needLin)
 		} else {
 			v.cs.Linear = v.cs.Linear[:0]
 		}
-		if cap(v.cs.Mult) < 2*d {
-			v.cs.Mult = make([][3]cbip.Affine, 0, 2*d)
+		if cap(v.cs.Mult) < needMult {
+			v.cs.Mult = make([][3]cbip.Affine, 0, needMult)
 		} else {
 			v.cs.Mult = v.cs.Mult[:0]
 		}
-		if cap(v.claims) < 12 {
-			v.claims = make([]Claim, 0, 12)
+		if cap(v.claims) < needClaims {
+			v.claims = make([]Claim, 0, needClaims)
 		} else {
 			v.claims = v.claims[:0]
 		}
@@ -130,6 +144,9 @@ func run(tr sumcheck.Challenger, tape *cbip.Tape, numVars int, proof *Proof, s s
 			v.layerRBuf = make([]fr.Element, d)
 		}
 	} else {
+		if p, ok := s.(*proverSide); ok {
+			tableVars = p.idx.LookupTableVars
+		}
 		proof.Layers = make([]Layer, d)
 	}
 
@@ -156,6 +173,14 @@ func run(tr sumcheck.Challenger, tape *cbip.Tape, numVars int, proof *Proof, s s
 		s.reveal(msgGateEval+msg(i), &proof.GateEvals[i])
 	}
 	tr.AppendElements("gate/evals", proof.GateEvals[:]...)
+	if len(proof.QcpEvals) > 0 {
+		for d := range proof.QcpEvals {
+			s.reveal(msgQcpEval+msg(d), &proof.QcpEvals[d])
+			s.reveal(msgBEval+msg(d), &proof.BEvals[d])
+		}
+		tr.AppendElements("gate/qcp_evals", proof.QcpEvals...)
+		tr.AppendElements("gate/b_evals", proof.BEvals...)
+	}
 	if err := s.step(tr, tape, evGateEnd, fr.Element{}); err != nil {
 		return err
 	}
@@ -208,6 +233,19 @@ func run(tr sumcheck.Challenger, tape *cbip.Tape, numVars int, proof *Proof, s s
 		return err
 	}
 
+	// --- native LogUp-GKR lookup identity (optional)
+	if tableVars > 0 {
+		switch x := s.(type) {
+		case *proverSide:
+			err = x.runLookup(tr, tape, proof)
+		case *verifierSide:
+			err = x.runLookup(tr, tape, proof)
+		}
+		if err != nil {
+			return err
+		}
+	}
+
 	// --- linearization of the layer products
 	switch x := s.(type) {
 	case *proverSide:
@@ -245,19 +283,71 @@ type proverScratch struct {
 	pad []fr.Element
 }
 
-var proverScratchPool = sync.Pool{
-	New: func() any { return &proverScratch{} },
+var (
+	proverScratchPool = sync.Pool{
+		New: func() any { return &proverScratch{} },
+	}
+	// Retain up to 2 large proverScratch slabs (>= 32 MB) across GC cycles so
+	// consecutive large-circuit proofs do not re-allocate 400+ MB per proof.
+	largeScratchMu sync.Mutex
+	largeScratches []*proverScratch
+)
+
+const (
+	minRetainScratchLen = 1 << 20 // 32 MB
+	maxMultiScratchLen  = 2 << 20 // 64 MB: retain up to GOMAXPROCS slabs for parallel callers
+)
+
+func getProverScratch(need int) *proverScratch {
+	if need >= minRetainScratchLen {
+		largeScratchMu.Lock()
+		if n := len(largeScratches); n > 0 {
+			ps := largeScratches[n-1]
+			largeScratches[n-1] = nil
+			largeScratches = largeScratches[:n-1]
+			largeScratchMu.Unlock()
+
+			return ps
+		}
+		largeScratchMu.Unlock()
+	}
+
+	return proverScratchPool.Get().(*proverScratch)
+}
+
+func putProverScratch(ps *proverScratch) {
+	if cap(ps.buf) >= minRetainScratchLen {
+		limit := 2
+		if cap(ps.buf) <= maxMultiScratchLen {
+			limit = max(2, runtime.GOMAXPROCS(0))
+		}
+		largeScratchMu.Lock()
+		if len(largeScratches) < limit {
+			largeScratches = append(largeScratches, ps)
+			largeScratchMu.Unlock()
+
+			return
+		}
+		largeScratchMu.Unlock()
+	}
+	proverScratchPool.Put(ps)
 }
 
 type proverSide struct {
 	idx    *Index
 	w      polynomial.MultiLin
 	public []fr.Element
-	buf    []fr.Element // pooled scratch buffer of length 26*n
+	bComms []BCommitment
+	bChals []fr.Element
+	buf    []fr.Element // pooled scratch buffer of length (26+2*D)*n
 	point  []fr.Element // last challenge vector handed over by run
 
 	tables         []polynomial.MultiLin // tables of the sumcheck in progress
 	tablesBuf      [10]polynomial.MultiLin
+	tQcp           []polynomial.MultiLin
+	tB             []polynomial.MultiLin
+	tQcpBuf        [MaxCommitments]polynomial.MultiLin
+	tBBuf          [MaxCommitments]polynomial.MultiLin
 	g              sumcheck.Gate
 	gateTau        []fr.Element
 	gateGruen      bool
@@ -281,6 +371,8 @@ type proverSide struct {
 	layerBuf    []fr.Element    // reusable scratch for [eq, l1, r1, l2, r2] across layers
 	l2Scaled    bool
 	lambdaInv   fr.Element
+	root2Val    fr.Element
+	hasRoot2    bool
 
 	cheat cheat // tests only
 }
@@ -332,10 +424,23 @@ func buildEqSuffixes(out [][]fr.Element, buf []fr.Element, z []fr.Element) {
 		cur := buf[off : off+2*m : off+2*m]
 		off += 2 * m
 		zi := &z[j+1]
-		for x := range m {
-			t.Mul(&prev[x], zi)
-			cur[x].Sub(&prev[x], &t)
-			cur[x+m] = t
+		if m >= 2048 && par.Workers() > 1 {
+			par.Range(m, 1024, func(start, end int) {
+				var sub fr.Element
+				for x := start; x < end; x++ {
+					sub.Mul(&prev[x], zi)
+					cur[x].Sub(&prev[x], &sub)
+					cur[x+m] = sub
+				}
+			})
+		} else if m >= 8 {
+			frvec.EqLevelSplit(cur, prev, zi)
+		} else {
+			for x := range m {
+				t.Mul(&prev[x], zi)
+				cur[x].Sub(&prev[x], &t)
+				cur[x+m] = t
+			}
 		}
 		out[j] = cur
 	}
@@ -358,6 +463,171 @@ func (p *proverSide) sumcheck(tr sumcheck.Challenger, tape *cbip.Tape, ph phase,
 	*rounds, r = cbip.ProveRounds(tr, tape, p.tables, p.g, k)
 
 	return r, tape.Err()
+}
+
+func evalGateGruenSlow(
+	tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC []fr.Element,
+	tQcp, tBd []polynomial.MultiLin,
+	eqRem []fr.Element,
+	half int,
+	needSum0 bool,
+) (sum0, sum1, sum2, sumInf fr.Element) {
+	numComms := len(tQcp)
+	evalGateRange := func(start, end int) (l0, l1, l2, lInf fr.Element) {
+		var dQL, dQR, dQM, dQO, dQCPi, dA, dB, dC fr.Element
+		var vQL2, vQR2, vQM2, vQO2, vQCPi2, vA2, vB2, vC2 fr.Element
+		var res, tmp fr.Element
+		if numComms == 0 {
+			if !needSum0 {
+				l1, l2, lInf = frvec.GateGruenEvalRange(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem, start, end, half)
+
+				return l0, l1, l2, lInf
+			}
+			for b := start; b < end; b++ {
+				bh := b + half
+				eq := &eqRem[b]
+
+				// X = 1
+				res.Mul(&tQM[bh], &tB[bh]).Add(&res, &tQL[bh]).Mul(&res, &tA[bh])
+				tmp.Mul(&tQR[bh], &tB[bh])
+				res.Add(&res, &tmp)
+				tmp.Mul(&tQO[bh], &tC[bh])
+				res.Add(&res, &tmp).Add(&res, &tQCPi[bh]).Mul(&res, eq)
+				l1.Add(&l1, &res)
+
+				// diffs
+				dQL.Sub(&tQL[bh], &tQL[b])
+				dQR.Sub(&tQR[bh], &tQR[b])
+				dQM.Sub(&tQM[bh], &tQM[b])
+				dQO.Sub(&tQO[bh], &tQO[b])
+				dQCPi.Sub(&tQCPi[bh], &tQCPi[b])
+				dA.Sub(&tA[bh], &tA[b])
+				dB.Sub(&tB[bh], &tB[b])
+				dC.Sub(&tC[bh], &tC[b])
+
+				// X = 2
+				vQL2.Add(&tQL[bh], &dQL)
+				vQR2.Add(&tQR[bh], &dQR)
+				vQM2.Add(&tQM[bh], &dQM)
+				vQO2.Add(&tQO[bh], &dQO)
+				vQCPi2.Add(&tQCPi[bh], &dQCPi)
+				vA2.Add(&tA[bh], &dA)
+				vB2.Add(&tB[bh], &dB)
+				vC2.Add(&tC[bh], &dC)
+				res.Mul(&vQM2, &vB2).Add(&res, &vQL2).Mul(&res, &vA2)
+				tmp.Mul(&vQR2, &vB2)
+				res.Add(&res, &tmp)
+				tmp.Mul(&vQO2, &vC2)
+				res.Add(&res, &tmp).Add(&res, &vQCPi2).Mul(&res, eq)
+				l2.Add(&l2, &res)
+
+				// X = ∞ (leading X³ coeff is solely dQM * dA * dB)
+				res.Mul(&dQM, &dA).Mul(&res, &dB).Mul(&res, eq)
+				lInf.Add(&lInf, &res)
+
+				if needSum0 {
+					res.Mul(&tQM[b], &tB[b]).Add(&res, &tQL[b]).Mul(&res, &tA[b])
+					tmp.Mul(&tQR[b], &tB[b])
+					res.Add(&res, &tmp)
+					tmp.Mul(&tQO[b], &tC[b])
+					res.Add(&res, &tmp).Add(&res, &tQCPi[b]).Mul(&res, eq)
+					l0.Add(&l0, &res)
+				}
+			}
+
+			return l0, l1, l2, lInf
+		}
+
+		var dQcp, dBVal, vQcp2, vBVal2 fr.Element
+		for b := start; b < end; b++ {
+			bh := b + half
+			eq := &eqRem[b]
+
+			// X = 1
+			res.Mul(&tQM[bh], &tB[bh]).Add(&res, &tQL[bh]).Mul(&res, &tA[bh])
+			tmp.Mul(&tQR[bh], &tB[bh])
+			res.Add(&res, &tmp)
+			tmp.Mul(&tQO[bh], &tC[bh])
+			res.Add(&res, &tmp).Add(&res, &tQCPi[bh])
+			for d := range numComms {
+				tmp.Mul(&tQcp[d][bh], &tBd[d][bh])
+				res.Add(&res, &tmp)
+			}
+			res.Mul(&res, eq)
+			l1.Add(&l1, &res)
+
+			// diffs
+			dQL.Sub(&tQL[bh], &tQL[b])
+			dQR.Sub(&tQR[bh], &tQR[b])
+			dQM.Sub(&tQM[bh], &tQM[b])
+			dQO.Sub(&tQO[bh], &tQO[b])
+			dQCPi.Sub(&tQCPi[bh], &tQCPi[b])
+			dA.Sub(&tA[bh], &tA[b])
+			dB.Sub(&tB[bh], &tB[b])
+			dC.Sub(&tC[bh], &tC[b])
+
+			// X = 2
+			vQL2.Add(&tQL[bh], &dQL)
+			vQR2.Add(&tQR[bh], &dQR)
+			vQM2.Add(&tQM[bh], &dQM)
+			vQO2.Add(&tQO[bh], &dQO)
+			vQCPi2.Add(&tQCPi[bh], &dQCPi)
+			vA2.Add(&tA[bh], &dA)
+			vB2.Add(&tB[bh], &dB)
+			vC2.Add(&tC[bh], &dC)
+			res.Mul(&vQM2, &vB2).Add(&res, &vQL2).Mul(&res, &vA2)
+			tmp.Mul(&vQR2, &vB2)
+			res.Add(&res, &tmp)
+			tmp.Mul(&vQO2, &vC2)
+			res.Add(&res, &tmp).Add(&res, &vQCPi2)
+			for d := range numComms {
+				dQcp.Sub(&tQcp[d][bh], &tQcp[d][b])
+				dBVal.Sub(&tBd[d][bh], &tBd[d][b])
+				vQcp2.Add(&tQcp[d][bh], &dQcp)
+				vBVal2.Add(&tBd[d][bh], &dBVal)
+				tmp.Mul(&vQcp2, &vBVal2)
+				res.Add(&res, &tmp)
+			}
+			res.Mul(&res, eq)
+			l2.Add(&l2, &res)
+
+			// X = ∞ (q_cp,d · B_d has degree 2, so leading X³ coeff is still solely dQM * dA * dB)
+			res.Mul(&dQM, &dA).Mul(&res, &dB).Mul(&res, eq)
+			lInf.Add(&lInf, &res)
+
+			if needSum0 {
+				res.Mul(&tQM[b], &tB[b]).Add(&res, &tQL[b]).Mul(&res, &tA[b])
+				tmp.Mul(&tQR[b], &tB[b])
+				res.Add(&res, &tmp)
+				tmp.Mul(&tQO[b], &tC[b])
+				res.Add(&res, &tmp).Add(&res, &tQCPi[b])
+				for d := range numComms {
+					tmp.Mul(&tQcp[d][b], &tBd[d][b])
+					res.Add(&res, &tmp)
+				}
+				res.Mul(&res, eq)
+				l0.Add(&l0, &res)
+			}
+		}
+
+		return l0, l1, l2, lInf
+	}
+
+	if half < 2*4096 || par.Workers() <= 1 {
+		return evalGateRange(0, half)
+	}
+	var mu sync.Mutex
+	par.Range(half, 4096, func(start, end int) {
+		l0, l1, l2, lInf := evalGateRange(start, end)
+		mu.Lock()
+		sum0.Add(&sum0, &l0)
+		sum1.Add(&sum1, &l1)
+		sum2.Add(&sum2, &l2)
+		sumInf.Add(&sumInf, &lInf)
+		mu.Unlock()
+	})
+
+	return sum0, sum1, sum2, sumInf
 }
 
 // proveGateGruen runs the gate zerocheck using Gruen's trick (ePrint 2024/108):
@@ -390,6 +660,8 @@ func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k i
 
 	tQL, tQR, tQM, tQO := p.tables[0], p.tables[1], p.tables[2], p.tables[3]
 	tQCPi, tA, tB, tC := p.tables[4], p.tables[5], p.tables[6], p.tables[7]
+	tQcp, tBd := p.tQcp, p.tB
+	numComms := len(tQcp)
 
 	for j := range k {
 		half := len(tQL) / 2
@@ -400,60 +672,16 @@ func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k i
 		needSum0 := oneMinusZ.IsZero()
 
 		var sum0, sum1, sum2, sumInf fr.Element
-		var dQL, dQR, dQM, dQO, dQCPi, dA, dB, dC fr.Element
-		var vQL2, vQR2, vQM2, vQO2, vQCPi2, vA2, vB2, vC2 fr.Element
-		var res, tmp fr.Element
-
-		for b := range half {
-			bh := b + half
-			eq := &eqRem[b]
-
-			// X = 1
-			res.Mul(&tQM[bh], &tB[bh]).Add(&res, &tQL[bh]).Mul(&res, &tA[bh])
-			tmp.Mul(&tQR[bh], &tB[bh])
-			res.Add(&res, &tmp)
-			tmp.Mul(&tQO[bh], &tC[bh])
-			res.Add(&res, &tmp).Add(&res, &tQCPi[bh]).Mul(&res, eq)
-			sum1.Add(&sum1, &res)
-
-			// diffs
-			dQL.Sub(&tQL[bh], &tQL[b])
-			dQR.Sub(&tQR[bh], &tQR[b])
-			dQM.Sub(&tQM[bh], &tQM[b])
-			dQO.Sub(&tQO[bh], &tQO[b])
-			dQCPi.Sub(&tQCPi[bh], &tQCPi[b])
-			dA.Sub(&tA[bh], &tA[b])
-			dB.Sub(&tB[bh], &tB[b])
-			dC.Sub(&tC[bh], &tC[b])
-
-			// X = 2
-			vQL2.Add(&tQL[bh], &dQL)
-			vQR2.Add(&tQR[bh], &dQR)
-			vQM2.Add(&tQM[bh], &dQM)
-			vQO2.Add(&tQO[bh], &dQO)
-			vQCPi2.Add(&tQCPi[bh], &dQCPi)
-			vA2.Add(&tA[bh], &dA)
-			vB2.Add(&tB[bh], &dB)
-			vC2.Add(&tC[bh], &dC)
-			res.Mul(&vQM2, &vB2).Add(&res, &vQL2).Mul(&res, &vA2)
-			tmp.Mul(&vQR2, &vB2)
-			res.Add(&res, &tmp)
-			tmp.Mul(&vQO2, &vC2)
-			res.Add(&res, &tmp).Add(&res, &vQCPi2).Mul(&res, eq)
-			sum2.Add(&sum2, &res)
-
-			// X = ∞ (leading X³ coeff is solely dQM * dA * dB)
-			res.Mul(&dQM, &dA).Mul(&res, &dB).Mul(&res, eq)
-			sumInf.Add(&sumInf, &res)
-
-			if needSum0 {
-				res.Mul(&tQM[b], &tB[b]).Add(&res, &tQL[b]).Mul(&res, &tA[b])
-				tmp.Mul(&tQR[b], &tB[b])
-				res.Add(&res, &tmp)
-				tmp.Mul(&tQO[b], &tC[b])
-				res.Add(&res, &tmp).Add(&res, &tQCPi[b]).Mul(&res, eq)
-				sum0.Add(&sum0, &res)
+		if numComms == 0 && !needSum0 {
+			if half < 1024 || par.Workers() <= 1 {
+				sum1, sum2, sumInf = frvec.GateGruenEvalRange(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem, 0, half, half)
+			} else {
+				sum1, sum2, sumInf = gateGruenEvalPar(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem, half)
 			}
+		} else {
+			sum0, sum1, sum2, sumInf = evalGateGruenSlow(
+				tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, tQcp, tBd, eqRem, half, needSum0,
+			)
 		}
 
 		var h0, h1, h2, hInf fr.Element
@@ -523,19 +751,104 @@ func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k i
 		claim.Mul(&eqR, &hr)
 		eqScale.Mul(&eqScale, &eqR)
 
-		tQL = frvec.Fold(tQL, rj)
-		tQR = frvec.Fold(tQR, rj)
-		tQM = frvec.Fold(tQM, rj)
-		tQO = frvec.Fold(tQO, rj)
-		tQCPi = frvec.Fold(tQCPi, rj)
-		tA = frvec.Fold(tA, rj)
-		tB = frvec.Fold(tB, rj)
-		tC = frvec.Fold(tC, rj)
+		if half < 1024 || par.Workers() <= 1 {
+			tQL = frvec.FoldPublic(tQL, rj)
+			tQR = frvec.FoldPublic(tQR, rj)
+			tQM = frvec.FoldPublic(tQM, rj)
+			tQO = frvec.FoldPublic(tQO, rj)
+			tQCPi = frvec.FoldPublic(tQCPi, rj)
+			tA = frvec.Fold(tA, rj)
+			tB = frvec.Fold(tB, rj)
+			tC = frvec.Fold(tC, rj)
+			for d := range numComms {
+				tQcp[d] = frvec.FoldPublic(tQcp[d], rj)
+				tBd[d] = frvec.Fold(tBd[d], rj)
+			}
+		} else {
+			var tsBuf [8 + 2*MaxCommitments]polynomial.MultiLin
+			ts := tsBuf[:8+2*numComms]
+			ts[0], ts[1], ts[2], ts[3] = tQL, tQR, tQM, tQO
+			ts[4], ts[5], ts[6], ts[7] = tQCPi, tA, tB, tC
+			for d := range numComms {
+				ts[8+2*d] = tQcp[d]
+				ts[8+2*d+1] = tBd[d]
+			}
+			foldGateSlicePar(ts, rj)
+			tQL, tQR, tQM, tQO = ts[0], ts[1], ts[2], ts[3]
+			tQCPi, tA, tB, tC = ts[4], ts[5], ts[6], ts[7]
+			for d := range numComms {
+				tQcp[d] = ts[8+2*d]
+				tBd[d] = ts[8+2*d+1]
+			}
+		}
 	}
 	p.tables[0], p.tables[1], p.tables[2], p.tables[3] = tQL, tQR, tQM, tQO
 	p.tables[4], p.tables[5], p.tables[6], p.tables[7] = tQCPi, tA, tB, tC
+	p.tQcp, p.tB = tQcp, tBd
 
 	return rounds, point
+}
+
+func foldGateSlicePar(ts []polynomial.MultiLin, rj fr.Element) {
+	if len(ts) == 0 {
+		return
+	}
+	isPublic := func(idx int) bool {
+		return idx < 5 || (idx >= 8 && (idx-8)%2 == 0)
+	}
+	half := len(ts[0]) / 2
+	if half >= 1024 {
+		par.Range(half, 512, func(start, end int) {
+			for idx, t := range ts {
+				if isPublic(idx) {
+					frvec.FoldPublicRange(t[start:end], t[half+start:half+end], rj)
+				} else {
+					frvec.FoldRange(t[start:end], t[half+start:half+end], rj)
+				}
+			}
+		})
+		for idx := range ts {
+			ts[idx] = ts[idx][:half]
+		}
+
+		return
+	}
+	par.Range(len(ts), 1, func(start, end int) {
+		for idx := start; idx < end; idx++ {
+			if isPublic(idx) {
+				ts[idx] = frvec.FoldPublic(ts[idx], rj)
+			} else {
+				ts[idx] = frvec.Fold(ts[idx], rj)
+			}
+		}
+	})
+}
+
+func gateGruenEvalPar(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem []fr.Element, half int) (sum1, sum2, sumInf fr.Element) {
+	var mu sync.Mutex
+	par.Range(half, 512, func(start, end int) {
+		l1, l2, lInf := frvec.GateGruenEvalRange(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem, start, end, half)
+		mu.Lock()
+		sum1.Add(&sum1, &l1)
+		sum2.Add(&sum2, &l2)
+		sumInf.Add(&sumInf, &lInf)
+		mu.Unlock()
+	})
+
+	return sum1, sum2, sumInf
+}
+
+func layerGruenEvalPar(tL1, tR1, tL2, tR2, eqRem []fr.Element, half int) (sum1, sumInf fr.Element) {
+	var mu sync.Mutex
+	par.Range(half, 512, func(start, end int) {
+		l1, lInf := frvec.LayerGruenEvalRange(tL1, tR1, tL2, tR2, eqRem, start, end, half)
+		mu.Lock()
+		sum1.Add(&sum1, &l1)
+		sumInf.Add(&sumInf, &lInf)
+		mu.Unlock()
+	})
+
+	return sum1, sumInf
 }
 
 // proveLayerGruen runs a grandprod layer sumcheck using Gruen's trick:
@@ -589,7 +902,11 @@ func (p *proverSide) proveLayerGruen(tr sumcheck.Challenger, tape *cbip.Tape, k 
 
 		var sum0, sum1, sumInf fr.Element
 		if !needSum0 {
-			sum1, sumInf = frvec.LayerGruenEval(tL1, tR1, tL2, tR2, eqRem, half)
+			if half < 1024 || par.Workers() <= 1 {
+				sum1, sumInf = frvec.LayerGruenEval(tL1, tR1, tL2, tR2, eqRem, half)
+			} else {
+				sum1, sumInf = layerGruenEvalPar(tL1, tR1, tL2, tR2, eqRem, half)
+			}
 		} else {
 			var dL1, dR1, dL2, dR2, a, c fr.Element
 			for b := range half {
@@ -672,10 +989,14 @@ func (p *proverSide) proveLayerGruen(tr sumcheck.Challenger, tape *cbip.Tape, k 
 		claim.Mul(&eqR, &hr)
 		eqScale.Mul(&eqScale, &eqR)
 
-		tL1 = frvec.Fold(tL1, rj)
-		tR1 = frvec.Fold(tR1, rj)
-		tL2 = frvec.Fold(tL2, rj)
-		tR2 = frvec.Fold(tR2, rj)
+		if half < 1024 || par.Workers() <= 1 {
+			tL1 = frvec.Fold(tL1, rj)
+			tR1 = frvec.Fold(tR1, rj)
+			tL2 = frvec.Fold(tL2, rj)
+			tR2 = frvec.Fold(tR2, rj)
+		} else {
+			tL1, tR1, tL2, tR2 = fold4Par(tL1, tR1, tL2, tR2, rj, half)
+		}
 	}
 	p.tables[0], p.tables[1], p.tables[2], p.tables[3] = tL1, tR1, tL2, tR2
 
@@ -700,30 +1021,101 @@ func (p *proverSide) send(tape *cbip.Tape, id msg, slot *fr.Element) {
 
 func (p *proverSide) reveal(id msg, slot *fr.Element) {
 	switch {
+	case id >= msgBEval:
+		*slot = p.tB[int(id-msgBEval)][0]
+	case id >= msgQcpEval:
+		*slot = p.tQcp[int(id-msgQcpEval)][0]
 	case id >= msgGateEval:
 		k := int(id - msgGateEval)
 		if p.gateGruen {
-			// tables are [q_L, q_R, q_M, q_O, q_C+PI, a, b, c]
+			// tables are [q_L, q_R, q_M, q_O, q_C+PI_ext, a, b, c]
 			v := p.tables[k][0]
 			if k == 4 {
-				piAt := publicInputAt(p.public, p.point)
+				piAt := publicInputAtExt(p.public, p.idx.NbPublic, p.idx.CommitmentIndexes, p.bChals, p.point)
 				v.Sub(&v, &piAt)
 			}
 			*slot = v
 
 			return
 		}
-		// after the gate sumcheck the folded tables hold the values at r:
-		// tables are [eq-free order] q_L, q_R, q_M, q_O, q_C, PI, a, b, c, eq
-		if k >= 5 {
-			k++ // skip PI, which the verifier computes itself
-		}
-		*slot = p.tables[k][0]
+		panic("piop: gate reveal called without Gruen gate sumcheck")
 	case id == msgRoot1:
-		*slot = evalMultiLin(p.w, p.z)
+		v1, v2 := evalMultiLin2(p.w, p.idx.Sigma, p.z)
+		p.root2Val = v2
+		p.hasRoot2 = true
+		*slot = v1
 	case id == msgRoot2:
-		*slot = evalMultiLin(p.idx.Sigma, p.z)
+		if p.hasRoot2 {
+			*slot = p.root2Val
+			p.hasRoot2 = false
+		} else {
+			*slot = evalMultiLin(p.idx.Sigma, p.z)
+		}
 	}
+}
+
+// evalMultiLin2 evaluates two tables of equal length 2^m at the same point in
+// one parallel pass sharing (eqLo, eqHi).
+func evalMultiLin2(t1, t2 polynomial.MultiLin, point []fr.Element) (fr.Element, fr.Element) {
+	m := len(point)
+	if m == 0 {
+		return t1[0], t2[0]
+	}
+	mLo := m / 2
+	mHi := m - mLo
+	nLo := 1 << mLo
+	nHi := 1 << mHi
+	var eqLoBuf, eqHiBuf [512]fr.Element
+	var eqLo, eqHi polynomial.MultiLin
+	if nLo <= len(eqLoBuf) {
+		eqLo = eqLoBuf[:nLo]
+	} else {
+		eqLo = make(polynomial.MultiLin, nLo)
+	}
+	if nHi <= len(eqHiBuf) {
+		eqHi = eqHiBuf[:nHi]
+	} else {
+		eqHi = make(polynomial.MultiLin, nHi)
+	}
+	eqLo[0].SetOne()
+	frvec.Eq(eqLo, point[mHi:])
+	eqHi[0].SetOne()
+	frvec.Eq(eqHi, point[:mHi])
+
+	if len(t1) >= 1<<13 && par.Workers() > 1 {
+		var mu sync.Mutex
+		var res1, res2 fr.Element
+		par.Range(nHi, 16, func(start, end int) {
+			var l1, l2, acc, tmp fr.Element
+			for hi := start; hi < end; hi++ {
+				lo, hiEnd := hi*nLo, (hi+1)*nLo
+				acc = frvec.InnerProd(t1[lo:hiEnd], eqLo)
+				tmp.Mul(&acc, &eqHi[hi])
+				l1.Add(&l1, &tmp)
+				acc = frvec.InnerProd(t2[lo:hiEnd], eqLo)
+				tmp.Mul(&acc, &eqHi[hi])
+				l2.Add(&l2, &tmp)
+			}
+			mu.Lock()
+			res1.Add(&res1, &l1)
+			res2.Add(&res2, &l2)
+			mu.Unlock()
+		})
+
+		return res1, res2
+	}
+	var res1, res2, acc, tmp fr.Element
+	for hi := range nHi {
+		lo, hiEnd := hi*nLo, (hi+1)*nLo
+		acc = frvec.InnerProd(t1[lo:hiEnd], eqLo)
+		tmp.Mul(&acc, &eqHi[hi])
+		res1.Add(&res1, &tmp)
+		acc = frvec.InnerProd(t2[lo:hiEnd], eqLo)
+		tmp.Mul(&acc, &eqHi[hi])
+		res2.Add(&res2, &tmp)
+	}
+
+	return res1, res2
 }
 
 // evalMultiLin evaluates table (length 2^m) at point (length m) without cloning table.
@@ -769,8 +1161,10 @@ func (p *proverSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.El
 	case evGateStart:
 		// run stored τ in p.point before this event
 		n := 1 << p.idx.NumVars
-		if len(p.buf) < 26*n {
-			p.buf = make([]fr.Element, 26*n)
+		numComms := len(p.bComms)
+		need := (26 + 2*numComms) * n
+		if len(p.buf) < need {
+			p.buf = make([]fr.Element, need)
 		}
 		b := p.buf
 		ql := polynomial.MultiLin(b[0*n : 1*n : 1*n])
@@ -781,17 +1175,41 @@ func (p *proverSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.El
 		wa := polynomial.MultiLin(b[5*n : 6*n : 6*n])
 		wb := polynomial.MultiLin(b[6*n : 7*n : 7*n])
 		wc := polynomial.MultiLin(b[7*n : 8*n : 8*n])
-		copy(ql, p.idx.QL)
-		copy(qr, p.idx.QR)
-		copy(qm, p.idx.QM)
-		copy(qo, p.idx.QO)
-		copy(qcPi, p.idx.QC)
+		if n < 8192 || par.Workers() <= 1 {
+			copy(ql, p.idx.QL)
+			copy(qr, p.idx.QR)
+			copy(qm, p.idx.QM)
+			copy(qo, p.idx.QO)
+			copy(qcPi, p.idx.QC)
+			copy(wa, p.w[:n])
+			copy(wb, p.w[n:2*n])
+			copy(wc, p.w[2*n:3*n])
+		} else {
+			dsts := [8][]fr.Element{ql, qr, qm, qo, qcPi, wa, wb, wc}
+			srcs := [8][]fr.Element{p.idx.QL, p.idx.QR, p.idx.QM, p.idx.QO, p.idx.QC, p.w[:n], p.w[n : 2*n], p.w[2*n : 3*n]}
+			par.Range(8, 1, func(start, end int) {
+				for k := start; k < end; k++ {
+					copy(dsts[k], srcs[k])
+				}
+			})
+		}
 		for i := range p.public {
 			qcPi[i].Add(&qcPi[i], &p.public[i])
 		}
-		copy(wa, p.w[:n])
-		copy(wb, p.w[n:2*n])
-		copy(wc, p.w[2*n:3*n])
+		for d, ci := range p.idx.CommitmentIndexes {
+			qcPi[p.idx.NbPublic+ci].Add(&qcPi[p.idx.NbPublic+ci], &p.bChals[d])
+		}
+		// b[8*n:9*n] is reserved for buildEqSuffixes in proveGateGruen.
+		p.tQcp = p.tQcpBuf[:numComms]
+		p.tB = p.tBBuf[:numComms]
+		for d := range numComms {
+			qcpSlice := polynomial.MultiLin(b[(9+2*d)*n : (10+2*d)*n : (10+2*d)*n])
+			bSlice := polynomial.MultiLin(b[(10+2*d)*n : (11+2*d)*n : (11+2*d)*n])
+			copy(qcpSlice, p.idx.Qcp[d])
+			copy(bSlice, p.bComms[d].Table)
+			p.tQcp[d] = qcpSlice
+			p.tB[d] = bSlice
+		}
 		p.gateTau = p.point
 		p.gateGruen = true
 		p.tablesBuf[0], p.tablesBuf[1], p.tablesBuf[2], p.tablesBuf[3] = ql, qr, qm, qo
@@ -806,13 +1224,17 @@ func (p *proverSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.El
 		den := polynomial.MultiLin(b[m : 2*m : 2*m])
 		tree1Slab := b[2*m : 3*m : 3*m]
 		tree2Slab := b[3*m : 4*m : 4*m]
-		var bw, id, one fr.Element
-		one.SetOne()
-		for i := range p.w {
-			bw.Mul(&p.beta, &p.w[i]).Add(&bw, &p.gamma)
-			num[i].Add(&bw, &id)
-			den[i].Add(&bw, &p.idx.Sigma[i])
-			id.Add(&id, &one)
+		if m < 2*4096 || par.Workers() <= 1 {
+			var id fr.Element
+			frvec.WiringLeaves(num, den, p.w, p.idx.Sigma, &p.beta, &p.gamma, &id)
+		} else {
+			beta, gamma := p.beta, p.gamma
+			w, sigma := p.w, p.idx.Sigma
+			par.Range(m, 4096, func(start, end int) {
+				var id fr.Element
+				id.SetUint64(uint64(start)) //nolint:gosec // start >= 0
+				frvec.WiringLeaves(num[start:end], den[start:end], w[start:end], sigma[start:end], &beta, &gamma, &id)
+			})
 		}
 		switch p.cheat {
 		case cheatSameTree1:
@@ -831,10 +1253,14 @@ func (p *proverSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.El
 		p.layerRoundsOff = 0
 		p.layerEvalsBuf = make([]fr.Element, totalRounds*3)
 		p.layerEvalsOff = 0
-		multFlat := make([]fr.Element, 6*d)
-		p.mult[0] = multFlat[0 : 0 : 2*d]
-		p.mult[1] = multFlat[2*d : 2*d : 4*d]
-		p.mult[2] = multFlat[4*d : 4*d : 6*d]
+		multCap := 2 * d
+		if p.idx.LookupTableVars > 0 {
+			multCap += 2 + 3*p.idx.NumVars + 3*p.idx.LookupTableVars
+		}
+		multFlat := make([]fr.Element, 3*multCap)
+		p.mult[0] = multFlat[0:0:multCap]
+		p.mult[1] = multFlat[multCap : multCap : 2*multCap]
+		p.mult[2] = multFlat[2*multCap : 2*multCap : 3*multCap]
 	case evLayerStart:
 		i := p.layer
 		sz := 1 << i
@@ -910,27 +1336,25 @@ func (p *proverSide) layerValues() {
 	p.mult[2] = append(p.mult[2], p1, p2)
 }
 
-// gateTimesEq is the gate polynomial times eq, on the values
-// [q_L, q_R, q_M, q_O, q_C, PI, a, b, c, eq].
+// gateTimesEq defines the degree of the gate polynomial times eq for the
+// verifier's sumcheck round shape check; the prover uses Gruen's trick.
 var gateTimesEq = sumcheck.Gate{
 	Degree: gate.Degree + 1,
-	Eval: func(v []fr.Element) fr.Element {
-		r := gate.Eval(v[:9])
-		r.Mul(&r, &v[9])
-
-		return r
-	},
 }
 
 // ---------------------------------------------------------------------------
 // verifier
 
 type verifierSide struct {
-	public  []fr.Element
-	numVars int
-	size    int
-	proof   *Proof
-	point   []fr.Element
+	public          []fr.Element
+	nbPublic        int
+	commIndexes     []int
+	bChals          []fr.Element
+	lookupTableVars int
+	numVars         int
+	size            int
+	proof           *Proof
+	point           []fr.Element
 
 	claim  cbip.Affine // running claim of the sumcheck in progress
 	cs     cbip.Constraints
@@ -945,13 +1369,21 @@ type verifierSide struct {
 	gateRBuf    []fr.Element
 	layerRBuf   []fr.Element
 	colArena    []fr.Element
+	luQBuf      []fr.Element
+	luTBuf      []fr.Element
+	luZBuf      []fr.Element
+	luColArena  []fr.Element
 	lambda      fr.Element
 	vals        [6]cbip.Affine
 	layer       int
 }
 
-func (v *verifierSide) reset(public []fr.Element) {
+func (v *verifierSide) reset(public []fr.Element, nbPublic int, commIndexes []int, bChals []fr.Element, lookupTableVars int) {
 	v.public = public
+	v.nbPublic = nbPublic
+	v.commIndexes = commIndexes
+	v.bChals = bChals
+	v.lookupTableVars = lookupTableVars
 	v.proof = nil
 	v.point = nil
 	v.claim = cbip.Affine{}
@@ -1001,13 +1433,18 @@ func (v *verifierSide) step(_ sumcheck.Challenger, tape *cbip.Tape, id event, x 
 		v.tau = v.point
 		v.claim = v.zero() // the zerocheck claims the sum 0
 	case evGateEnd:
-		// final claim = gate(values at r)·eq(r, τ); all values are in clear
+		// final claim = gate_ext(values at r)·eq(r, τ); all values are in clear
 		r := v.point
 		var vals [9]fr.Element
 		copy(vals[:5], p.GateEvals[:5])
-		vals[5] = publicInputAt(v.public, r) // computed by the verifier, not claimed
+		vals[5] = publicInputAtExt(v.public, v.nbPublic, v.commIndexes, v.bChals, r) // computed by the verifier, not claimed
 		copy(vals[6:], p.GateEvals[5:])
 		want := gate.Eval(vals[:])
+		var term fr.Element
+		for d := range v.bChals {
+			term.Mul(&p.QcpEvals[d], &p.BEvals[d])
+			want.Add(&want, &term)
+		}
 		eq := fr.One()
 		if len(r) > 0 {
 			eq = polynomial.EvalEq(r, v.tau)
@@ -1031,16 +1468,23 @@ func (v *verifierSide) step(_ sumcheck.Challenger, tape *cbip.Tape, id event, x 
 
 			return s
 		}
+		col0 := column(0, zero, zero)
 		v.claims = append(v.claims,
 			Claim{Oracle: OracleQL, Point: r, Value: p.GateEvals[0]},
 			Claim{Oracle: OracleQR, Point: r, Value: p.GateEvals[1]},
 			Claim{Oracle: OracleQM, Point: r, Value: p.GateEvals[2]},
 			Claim{Oracle: OracleQO, Point: r, Value: p.GateEvals[3]},
 			Claim{Oracle: OracleQC, Point: r, Value: p.GateEvals[4]},
-			Claim{Oracle: OracleW, Point: column(0, zero, zero), Value: p.GateEvals[5]}, // a(r)
-			Claim{Oracle: OracleW, Point: column(1, zero, one), Value: p.GateEvals[6]},  // b(r)
-			Claim{Oracle: OracleW, Point: column(2, one, zero), Value: p.GateEvals[7]},  // c(r)
+			Claim{Oracle: OracleW, Point: col0, Value: p.GateEvals[5]},                 // a(r)
+			Claim{Oracle: OracleW, Point: column(1, zero, one), Value: p.GateEvals[6]}, // b(r)
+			Claim{Oracle: OracleW, Point: column(2, one, zero), Value: p.GateEvals[7]}, // c(r)
 		)
+		for d := range v.bChals {
+			v.claims = append(v.claims,
+				Claim{Oracle: OracleQcp, OracleIdx: d, Point: r, Value: p.QcpEvals[d]},
+				Claim{Oracle: OracleB, OracleIdx: d, Point: col0, Value: p.BEvals[d]},
+			)
+		}
 	case evWiringStart:
 		v.beta, v.gamma = v.point[0], v.point[1]
 		v.layer, v.z = 0, nil

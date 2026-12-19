@@ -236,6 +236,7 @@ func TestResourceLimitsFor(t *testing.T) {
 		{"plonkfri", true},
 		{"hyperplonk", true},
 		{"hyperplonk-johnson", true},
+		{"hyperplonk-capacity", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.proofSystem, func(t *testing.T) {

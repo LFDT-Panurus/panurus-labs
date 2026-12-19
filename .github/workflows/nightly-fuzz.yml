@@ -243,6 +243,18 @@ jobs:
             dir: ./x/token/core/zkatsnark
             pkg: ./nogh/v1/crypto/internal/hyperplonk/bn254
             func: FuzzProofDecoderNoPanic
+          - name: zkatsnark-hyperplonk-bn254-unmarshal-proof-v7
+            dir: ./x/token/core/zkatsnark
+            pkg: ./nogh/v1/crypto/internal/hyperplonk/bn254
+            func: FuzzUnmarshalProofV7
+          - name: zkatsnark-hyperplonk-bn254-unmarshal-vk-v7
+            dir: ./x/token/core/zkatsnark
+            pkg: ./nogh/v1/crypto/internal/hyperplonk/bn254
+            func: FuzzUnmarshalVKV7
+          - name: zkatsnark-hyperplonk-bn254-unmarshal-pk-v7
+            dir: ./x/token/core/zkatsnark
+            pkg: ./nogh/v1/crypto/internal/hyperplonk/bn254
+            func: FuzzUnmarshalPKV7
           - name: zkatsnark-backend-hyperplonk-verify
             dir: ./x/token/core/zkatsnark
             pkg: ./nogh/v1/crypto/backend

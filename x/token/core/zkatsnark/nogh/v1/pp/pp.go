@@ -98,9 +98,27 @@ type PublicParams struct {
 	Curve ecc.ID
 
 	// CommitmentScheme selects the commitment scheme used for note, value, and
-	// type commitments: "poseidon2" (default), "mimc", "sha256", "sha3",
-	// "keccak256", or "pedersen".
+	// type commitments: "poseidon2" (default), "mimc", "sha256",
+	// "sha256-compact", "sha3", "keccak256", or "pedersen".
 	CommitmentScheme string
+
+	// UseLookups enables LogUp lookup tables (api.Commit / BSB22) for supported
+	// in-circuit hash functions such as SHA-256. Supported by "plonk",
+	// "hyperplonk", "hyperplonk-johnson", and "hyperplonk-capacity"; rejected by "plonkfri".
+	// Defaults to false for backwards compatibility.
+	UseLookups bool
+
+	// NativeLookups enables protocol-level native LogUp-GKR lookup tables for
+	// supported in-circuit hash functions such as SHA-256. Supported only by
+	// "hyperplonk", "hyperplonk-johnson", and "hyperplonk-capacity"; mutually exclusive with UseLookups.
+	// Defaults to false (zero overhead when disabled).
+	NativeLookups bool
+
+	// WHIRLogInvRate overrides the WHIR inverse rate log2(1/ρ) on "hyperplonk",
+	// "hyperplonk-johnson", and "hyperplonk-capacity". Zero selects the default (3, ρ = 1/8).
+	// Supported non-zero values: 1 (ρ = 1/2), 2 (ρ = 1/4), 3 (ρ = 1/8).
+	// Must be 0 for "plonk" and "plonkfri".
+	WHIRLogInvRate int
 
 	// ── Circuit keys ────────────────────────────────────────────────────────
 	// Populated once, offline, by setup.SetupAll. Proving keys are
@@ -243,9 +261,9 @@ func (pp *PublicParams) SetAuditors(ids []driver.Identity) error {
 func (pp *PublicParams) String() string {
 	return fmt.Sprintf(
 		"zkatsnark public params [label=%s version=%d proofSystem=%s curve=%s "+
-			"commitmentScheme=%s maxBits=%d graphHiding=%v certifier=%q auditors=%d issuers=%d]",
+			"commitmentScheme=%s useLookups=%v nativeLookups=%v whirLogInvRate=%d maxBits=%d graphHiding=%v certifier=%q auditors=%d issuers=%d]",
 		pp.Label, pp.SchemeVersion, pp.ProofSystem, pp.Curve,
-		pp.CommitmentScheme, pp.MaxBits, pp.GraphHidingEnabled, pp.CertifierID,
+		pp.CommitmentScheme, pp.UseLookups, pp.NativeLookups, pp.WHIRLogInvRate, pp.MaxBits, pp.GraphHidingEnabled, pp.CertifierID,
 		len(pp.AuditorIdentities), len(pp.IssuerIdentities),
 	)
 }
@@ -286,6 +304,15 @@ func (pp *PublicParams) Serialize() ([]byte, error) {
 		scheme = ""
 	}
 
+	// Omit the default WHIRLogInvRate (3) on the wire for HyperPlonk proof
+	// systems so WHIRLogInvRate=0 and WHIRLogInvRate=3 serialize identically
+	// and produce the same Hash(). Non-HyperPlonk proof systems preserve any
+	// non-zero value so DeserializePublicParams rejects invalid parameters.
+	whirLogInvRate := pp.WHIRLogInvRate
+	if whirLogInvRate == 3 && isHyperPlonk(pp.ProofSystem) {
+		whirLogInvRate = 0
+	}
+
 	raw, err := proto.Marshal(&snarkpp.PublicParameters{
 		Label:                  pp.Label,
 		SchemeVersion:          uint32(pp.SchemeVersion), // #nosec G115
@@ -297,6 +324,9 @@ func (pp *PublicParams) Serialize() ([]byte, error) {
 		ProofSystem:            pp.ProofSystem,
 		Curve:                  uint64(pp.Curve), // #nosec G115
 		CommitmentScheme:       scheme,
+		UseLookups:             pp.UseLookups,
+		NativeLookups:          pp.NativeLookups,
+		WhirLogInvRate:         uint32(whirLogInvRate), // #nosec G115 -- validated in [0, 3]
 		PkMigration:            pp.PKMigration,
 		VkMigration:            pp.VKMigration,
 		PlonkSrs:               pp.PlonkSRS,
@@ -347,6 +377,12 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 	if pb.Curve > math.MaxUint16 {
 		return nil, errors.Errorf("pp: curve id %d out of range", pb.Curve)
 	}
+	if pb.WhirLogInvRate > 3 {
+		return nil, errors.Errorf("pp: WHIRLogInvRate must be 0 (default 3) or in [1, 3], got %d", pb.WhirLogInvRate)
+	}
+	if pb.WhirLogInvRate == 3 && isHyperPlonk(pb.ProofSystem) {
+		return nil, errors.New("pp: non-canonical wire encoding: default WHIRLogInvRate 3 must be omitted (0) on the wire")
+	}
 
 	idemixKeys := make([]*IdemixIssuerPublicKey, len(pb.IdemixIssuerPublicKeys))
 	for i, key := range pb.IdemixIssuerPublicKeys {
@@ -384,6 +420,9 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 		ProofSystem:            pb.ProofSystem,
 		Curve:                  ecc.ID(pb.Curve), // #nosec G115
 		CommitmentScheme:       scheme,
+		UseLookups:             pb.UseLookups,
+		NativeLookups:          pb.NativeLookups,
+		WHIRLogInvRate:         int(pb.WhirLogInvRate), // #nosec G115 -- validated in [0, 3]
 		PKMigration:            pb.PkMigration,
 		VKMigration:            pb.VkMigration,
 		PlonkSRS:               pb.PlonkSrs,
@@ -429,7 +468,7 @@ func (pp *PublicParams) Validate() error {
 		return errors.Errorf("pp: SchemeVersion must be positive, got %d", pp.SchemeVersion)
 	}
 	switch pp.ProofSystem {
-	case "plonk", "plonkfri", "hyperplonk", "hyperplonk-johnson":
+	case "plonk", "plonkfri", "hyperplonk", "hyperplonk-johnson", "hyperplonk-capacity":
 	default:
 		return errors.Errorf("pp: unsupported ProofSystem %q", pp.ProofSystem)
 	}
@@ -440,9 +479,26 @@ func (pp *PublicParams) Validate() error {
 		return errors.Errorf("pp: ProofSystem %q supports only Curve %s, got %s", pp.ProofSystem, ecc.BN254, pp.Curve)
 	}
 	switch pp.CommitmentScheme {
-	case params.CommitmentPoseidon2, params.CommitmentMiMC, params.CommitmentSHA256, params.CommitmentSHA3, params.CommitmentKeccak256, params.CommitmentPedersen:
+	case params.CommitmentPoseidon2, params.CommitmentMiMC, params.CommitmentSHA256, params.CommitmentSHA256Compact, params.CommitmentSHA3, params.CommitmentKeccak256, params.CommitmentPedersen:
 	default:
 		return errors.Errorf("pp: unsupported CommitmentScheme %q", pp.CommitmentScheme)
+	}
+	if pp.UseLookups && pp.ProofSystem == "plonkfri" {
+		return errors.Errorf("pp: UseLookups is not supported by ProofSystem %q (supported: plonk, hyperplonk, hyperplonk-johnson, hyperplonk-capacity)", pp.ProofSystem)
+	}
+	if pp.NativeLookups && pp.UseLookups {
+		return errors.New("pp: NativeLookups and UseLookups are mutually exclusive")
+	}
+	if pp.NativeLookups && !isHyperPlonk(pp.ProofSystem) {
+		return errors.Errorf("pp: NativeLookups is not supported by ProofSystem %q (supported: hyperplonk, hyperplonk-johnson, hyperplonk-capacity)", pp.ProofSystem)
+	}
+	if pp.WHIRLogInvRate != 0 {
+		if !isHyperPlonk(pp.ProofSystem) {
+			return errors.Errorf("pp: WHIRLogInvRate is not supported by ProofSystem %q (supported: hyperplonk, hyperplonk-johnson, hyperplonk-capacity)", pp.ProofSystem)
+		}
+		if pp.WHIRLogInvRate < 1 || pp.WHIRLogInvRate > 3 {
+			return errors.Errorf("pp: WHIRLogInvRate must be 0 (default 3) or in [1, 3], got %d", pp.WHIRLogInvRate)
+		}
 	}
 	if pp.MaxBits <= 0 {
 		return errors.Errorf("pp: MaxBits must be positive, got %d", pp.MaxBits)
@@ -521,9 +577,14 @@ func DefaultPublicParams() *PublicParams {
 	}
 }
 
+// isHyperPlonk reports whether proofSystem is one of the HyperPlonk + WHIR backends.
+func isHyperPlonk(proofSystem string) bool {
+	return proofSystem == "hyperplonk" || proofSystem == "hyperplonk-johnson" || proofSystem == "hyperplonk-capacity"
+}
+
 // bn254Only reports whether the zkatsnark driver supports proofSystem only on
-// BN254: the transparent systems plonkfri, hyperplonk and hyperplonk-johnson
-// are vendored for that curve only.
+// BN254: the transparent systems plonkfri, hyperplonk, hyperplonk-johnson, and
+// hyperplonk-capacity are vendored for that curve only.
 func bn254Only(proofSystem string) bool {
-	return proofSystem == "plonkfri" || proofSystem == "hyperplonk" || proofSystem == "hyperplonk-johnson"
+	return proofSystem == "plonkfri" || isHyperPlonk(proofSystem)
 }

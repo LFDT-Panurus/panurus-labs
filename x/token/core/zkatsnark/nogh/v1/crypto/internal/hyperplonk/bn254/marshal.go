@@ -38,7 +38,12 @@ import (
 // polynomials of 2^(MaxLogSize+3) values at rate 1/8: about 1 GB at 17.
 const MaxLogSize = 17
 
-const version = 5
+const (
+	version   = 5
+	versionV6 = 6
+	versionV7 = 7
+	versionV8 = 8
+)
 
 var (
 	magicVK    = [4]byte{'g', 'h', 'p', 'V'}
@@ -209,6 +214,15 @@ func (a *proofArena) reset() {
 // retain references to decoded proof slices between calls.
 func (d *ProofDecoder) Reset() {
 	d.arena.reset()
+	d.piop.BCommits = nil
+	d.piop.BOOD = nil
+	d.piop.QcpEvals = nil
+	d.piop.BEvals = nil
+	d.piop.Lookup = nil
+	clear(d.lookup.QueryLayers)
+	d.lookup.QueryLayers = d.lookup.QueryLayers[:0]
+	clear(d.lookup.TableLayers)
+	d.lookup.TableLayers = d.lookup.TableLayers[:0]
 	clear(d.piop.Layers)
 	d.piop.Layers = d.piop.Layers[:0]
 	clear(d.proof.Values)
@@ -324,11 +338,17 @@ func (a *proofArena) allocQueries(n int) []whir.Query {
 // calls. A ProofDecoder is not safe for concurrent use, and the returned *Proof
 // shares memory with the decoder until the next Decode call.
 type ProofDecoder struct {
-	proof   Proof
-	piop    piop.Proof
-	opening whir.Proof
-	wCommit [len(whir.Digest{})]byte
-	arena   proofArena
+	proof         Proof
+	piop          piop.Proof
+	lookup        piop.LookupProof
+	opening       whir.Proof
+	wCommit       [len(whir.Digest{})]byte
+	bCommits      [piop.MaxCommitments][len(whir.Digest{})]byte
+	bCommitSlices [piop.MaxCommitments][]byte
+	bOOD          [piop.MaxCommitments]fr.Element
+	qcpEvals      [piop.MaxCommitments]fr.Element
+	bEvals        [piop.MaxCommitments]fr.Element
+	arena         proofArena
 }
 
 const (
@@ -590,41 +610,154 @@ func (r *reader) rounds() [][]fr.Element {
 	return out
 }
 
-func (r *reader) header(magic [4]byte) {
+func (r *reader) header(magic [4]byte) byte {
 	r.bytes(r.buf[:5])
-	if r.err == nil && ([4]byte(r.buf[:4]) != magic || r.buf[4] != version) {
+	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7)) {
 		r.fail("wrong magic or version")
+
+		return 0
 	}
+
+	return r.buf[4]
+}
+
+func (r *reader) headerKey(magic [4]byte) byte {
+	r.bytes(r.buf[:5])
+	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV8)) {
+		r.fail("wrong magic or version")
+
+		return 0
+	}
+
+	return r.buf[4]
 }
 
 // ---------------------------------------------------------------------------
 // VerifyingKey
 
-func (vk *VerifyingKey) write(w *writer) {
+func (vk *VerifyingKey) write(w *writer, ver byte) {
 	w.u32(vk.NumVars)
 	w.u32(vk.NbPublic)
 	w.u32(int(vk.Regime))
+	if ver == versionV8 {
+		w.u32(vk.EffectiveLogInvRate())
+	}
 	w.bytes(vk.Circuit[:])
 	w.bytes(vk.Root[:])
+	switch ver {
+	case versionV6:
+		w.u32(len(vk.CommitmentConstraintIndexes))
+		for _, ci := range vk.CommitmentConstraintIndexes {
+			w.u32(ci)
+		}
+	case versionV7:
+		w.u32(vk.LookupTableVars)
+	case versionV8:
+		switch {
+		case vk.LookupTableVars > 0:
+			w.u32(2)
+			w.u32(vk.LookupTableVars)
+		case len(vk.CommitmentConstraintIndexes) > 0:
+			w.u32(1)
+			w.u32(len(vk.CommitmentConstraintIndexes))
+			for _, ci := range vk.CommitmentConstraintIndexes {
+				w.u32(ci)
+			}
+		default:
+			w.u32(0)
+		}
+	}
 }
 
-func (vk *VerifyingKey) read(r *reader) {
+func (vk *VerifyingKey) read(r *reader, ver byte) {
 	vk.NumVars = r.u32(MaxLogSize)
 	vk.NbPublic = r.u32(1 << MaxLogSize)
-	vk.Regime = Regime(r.u32(int(Johnson)))
+	vk.Regime = Regime(r.u32(int(Capacity)))
+	if ver == versionV8 {
+		vk.LogInvRate = r.u32(MaxLogInvRate)
+		if r.err == nil && vk.LogInvRate < MinLogInvRate {
+			r.fail("v8 LogInvRate out of range [%d, %d]", MinLogInvRate, MaxLogInvRate)
+		}
+	} else {
+		vk.LogInvRate = DefaultLogInvRate
+	}
 	r.bytes(vk.Circuit[:])
 	r.bytes(vk.Root[:])
 	if r.err == nil && vk.NbPublic > 1<<vk.NumVars {
 		r.fail("more public inputs than rows")
+	}
+	readComms := ver == versionV6
+	readLookups := ver == versionV7
+	if ver == versionV8 && r.err == nil {
+		mode := r.u32(2)
+		readComms = mode == 1
+		readLookups = mode == 2
+	}
+	if readComms && r.err == nil {
+		numComms := r.u32(piop.MaxCommitments)
+		if r.err == nil && numComms == 0 {
+			r.fail("verifying key with commitments must have at least one commitment")
+		}
+		if r.err == nil {
+			n := 1 << vk.NumVars
+			vk.CommitmentConstraintIndexes = make([]int, numComms)
+			for i := range numComms {
+				ci := r.u32(n - 1)
+				if r.err != nil {
+					break
+				}
+				if vk.NbPublic+ci >= n {
+					r.fail("commitment constraint index out of range")
+
+					break
+				}
+				vk.CommitmentConstraintIndexes[i] = ci
+			}
+		}
+	}
+	if readLookups && r.err == nil {
+		vk.LookupTableVars = r.u32(MaxLogSize)
+		if r.err == nil && (vk.LookupTableVars < 1 || vk.LookupTableVars > vk.NumVars-2) {
+			r.fail("LookupTableVars out of range [1, NumVars-2]")
+		}
+		if r.err == nil && piop.PadSizeWithLookups(vk.NumVars, vk.LookupTableVars) > 1<<vk.LookupTableVars {
+			r.fail("lookup table too small for CBIP pad")
+		}
+	} else if r.err == nil {
+		if vk.NumVars < 1 || (1<<vk.NumVars) < piop.PadSize(vk.NumVars)+piop.MinHidingSlots {
+			r.fail("NumVars %d too small for CBIP pad", vk.NumVars)
+		}
 	}
 	vk.Digest = vk.digest() // derived, never read from the stream
 }
 
 // WriteTo writes the binary encoding of the verifying key.
 func (vk *VerifyingKey) WriteTo(out io.Writer) (int64, error) {
+	if vk == nil {
+		return 0, ErrInvalidKey
+	}
+	if len(vk.CommitmentConstraintIndexes) > piop.MaxCommitments {
+		return 0, ErrCommitmentsUnsupported
+	}
+	if vk.LookupTableVars > 0 && len(vk.CommitmentConstraintIndexes) > 0 {
+		return 0, ErrLookupsAndCommitmentsUnsupported
+	}
+	rate := vk.EffectiveLogInvRate()
+	if rate < MinLogInvRate || rate > MaxLogInvRate {
+		return 0, ErrInvalidLogInvRate
+	}
+	ver := byte(version)
+	switch {
+	case rate != DefaultLogInvRate:
+		ver = versionV8
+	case vk.LookupTableVars > 0:
+		ver = versionV7
+	case len(vk.CommitmentConstraintIndexes) > 0:
+		ver = versionV6
+	}
 	w := &writer{w: out}
-	w.bytes(append(magicVK[:], version))
-	vk.write(w)
+	w.bytes(append(magicVK[:], ver))
+	vk.write(w, ver)
 	w.flush()
 
 	return w.n, w.err
@@ -634,8 +767,8 @@ func (vk *VerifyingKey) WriteTo(out io.Writer) (int64, error) {
 func (vk *VerifyingKey) ReadFrom(in io.Reader) (int64, error) {
 	r := &reader{r: in}
 	var v VerifyingKey
-	r.header(magicVK)
-	v.read(r)
+	ver := r.headerKey(magicVK)
+	v.read(r, ver)
 	if r.err != nil {
 		return r.n, errors.Errorf("%w: %v", ErrInvalidKey, r.err)
 	}
@@ -650,14 +783,72 @@ func (vk *VerifyingKey) ReadFrom(in io.Reader) (int64, error) {
 // WriteTo writes the binary encoding of the proving key: the verifying key
 // and the preprocessed tables. The commitment is not stored.
 func (pk *ProvingKey) WriteTo(out io.Writer) (int64, error) {
-	w := &writer{w: out}
-	w.bytes(append(magicPK[:], version))
-	pk.Vk.write(w)
+	if pk == nil || pk.Vk == nil || pk.index == nil {
+		return 0, ErrInvalidKey
+	}
+	if len(pk.Vk.CommitmentConstraintIndexes) > piop.MaxCommitments ||
+		len(pk.index.Qcp) != len(pk.Vk.CommitmentConstraintIndexes) {
+		return 0, ErrInvalidKey
+	}
+	if pk.Vk.LookupTableVars > 0 && len(pk.Vk.CommitmentConstraintIndexes) > 0 {
+		return 0, ErrLookupsAndCommitmentsUnsupported
+	}
 	idx := pk.index
+	if pk.Vk.LookupTableVars != idx.LookupTableVars {
+		return 0, ErrInvalidKey
+	}
+	rate := pk.Vk.EffectiveLogInvRate()
+	if rate < MinLogInvRate || rate > MaxLogInvRate {
+		return 0, ErrInvalidLogInvRate
+	}
+	hasLookups := pk.Vk.LookupTableVars > 0
+	hasComms := len(pk.Vk.CommitmentConstraintIndexes) > 0
+	if hasLookups {
+		n := 1 << idx.NumVars
+		nT := 1 << idx.LookupTableVars
+		if idx.NbLookupQueries == 0 || len(idx.LookupSrc) != idx.NbLookupQueries ||
+			len(idx.QLuSel) != n || len(idx.QLuTID) != n ||
+			len(idx.TableID) != nT || len(idx.TableKey) != nT || len(idx.TableVal) != nT {
+			return 0, ErrInvalidKey
+		}
+	}
+	ver := byte(version)
+	switch {
+	case rate != DefaultLogInvRate:
+		ver = versionV8
+	case hasLookups:
+		ver = versionV7
+	case hasComms:
+		ver = versionV6
+	}
+	w := &writer{w: out}
+	w.bytes(append(magicPK[:], ver))
+	pk.Vk.write(w, ver)
 	w.u32(idx.Used)
 	for _, t := range []polynomial.MultiLin{idx.QL, idx.QR, idx.QM, idx.QO, idx.QC, idx.Sigma} {
 		for i := range t {
 			w.elem(&t[i])
+		}
+	}
+	if hasComms {
+		for _, t := range idx.Qcp {
+			for i := range t {
+				w.elem(&t[i])
+			}
+		}
+	}
+	if hasLookups {
+		w.u32(idx.NbLookupQueries)
+		for _, t := range []polynomial.MultiLin{idx.QLuSel, idx.QLuTID, idx.TableID, idx.TableKey, idx.TableVal} {
+			for i := range t {
+				w.elem(&t[i])
+			}
+		}
+		for _, src := range idx.LookupSrc {
+			w.u32(int(src[0] >> 30))
+			w.u32(int(src[0] & 0x3fffffff))
+			w.u32(int(src[1] >> 30))
+			w.u32(int(src[1] & 0x3fffffff))
 		}
 	}
 	w.flush()
@@ -671,21 +862,81 @@ func (pk *ProvingKey) WriteTo(out io.Writer) (int64, error) {
 func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 	r := &reader{r: in}
 	vk := &VerifyingKey{}
-	r.header(magicPK)
-	vk.read(r)
+	ver := r.headerKey(magicPK)
+	vk.read(r, ver)
 	if r.err != nil {
 		return r.n, errors.Errorf("%w: %v", ErrInvalidKey, r.err)
 	}
 	n := 1 << vk.NumVars
+	hasLookups := vk.LookupTableVars > 0
+	hasComms := len(vk.CommitmentConstraintIndexes) > 0
 	idx := &piop.Index{NumVars: vk.NumVars, NbPublic: vk.NbPublic}
 	idx.Used = r.u32(n)
-	if r.err == nil && (idx.Used < vk.NbPublic || n-idx.Used < piop.MinRandomRows) {
+	minRand := piop.MinRandomRows
+	if hasLookups {
+		minRand = piop.MinLookupRandomRows
+	}
+	if r.err == nil && (idx.Used < vk.NbPublic || n-idx.Used < minRand) {
 		r.fail("row counts are inconsistent")
 	}
 	for _, t := range []*polynomial.MultiLin{&idx.QL, &idx.QR, &idx.QM, &idx.QO, &idx.QC} {
 		*t = r.elemsN(n)
 	}
 	idx.Sigma = r.elemsN(4 * n)
+	if hasComms && r.err == nil {
+		idx.CommitmentIndexes = append([]int(nil), vk.CommitmentConstraintIndexes...)
+		for _, ci := range idx.CommitmentIndexes {
+			if vk.NbPublic+ci >= idx.Used {
+				r.fail("commitment constraint index exceeds used rows")
+
+				break
+			}
+		}
+		if r.err == nil {
+			idx.Qcp = make([]polynomial.MultiLin, len(idx.CommitmentIndexes))
+			for d := range idx.Qcp {
+				idx.Qcp[d] = r.elemsN(n)
+			}
+		}
+	}
+	if hasLookups && r.err == nil {
+		nbQueries := r.u32(idx.Used - vk.NbPublic)
+		if r.err == nil && nbQueries == 0 {
+			r.fail("v7 proving key must have at least one lookup query")
+		}
+		scsUsed := idx.Used - nbQueries
+		if r.err == nil && scsUsed == 0 {
+			r.fail("v7 proving key must have at least one SCS or public row")
+		}
+		if r.err == nil {
+			idx.LookupTableVars = vk.LookupTableVars
+			idx.NbLookupQueries = nbQueries
+			nT := 1 << vk.LookupTableVars
+			idx.QLuSel = r.elemsN(n)
+			idx.QLuTID = r.elemsN(n)
+			idx.TableID = r.elemsN(nT)
+			idx.TableKey = r.elemsN(nT)
+			idx.TableVal = r.elemsN(nT)
+			if r.err == nil {
+				idx.LookupSrc = make([][2]uint32, nbQueries)
+				for i := 0; i < nbQueries && r.err == nil; i++ {
+					kCol := r.u32(2)
+					kRow := r.u32(scsUsed - 1)
+					vCol := r.u32(2)
+					vRow := r.u32(scsUsed - 1)
+					idx.LookupSrc[i] = [2]uint32{
+						(uint32(kCol) << 30) | uint32(kRow), //nolint:gosec // bounded by 2 and scsUsed-1 < n
+						(uint32(vCol) << 30) | uint32(vRow), //nolint:gosec // bounded by 2 and scsUsed-1 < n
+					}
+				}
+			}
+			if r.err == nil {
+				if err := idx.InitLookupTables(); err != nil {
+					r.fail("%v", err)
+				}
+			}
+		}
+	}
 	if r.err != nil {
 		return r.n, errors.Errorf("%w: %v", ErrInvalidKey, r.err)
 	}
@@ -844,8 +1095,19 @@ func readQueries(r *reader) []whir.Query {
 
 // WriteTo writes the binary encoding of the proof.
 func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
-	if proof.PIOP == nil || proof.Opening == nil || len(proof.PIOP.WCommit) != len(whir.Digest{}) {
+	if proof == nil || proof.PIOP == nil || proof.Opening == nil || len(proof.PIOP.WCommit) != len(whir.Digest{}) {
 		return 0, ErrInvalidProof
+	}
+	p := proof.PIOP
+	numComms := len(p.BCommits)
+	if numComms > piop.MaxCommitments || len(p.BOOD) != numComms ||
+		len(p.QcpEvals) != numComms || len(p.BEvals) != numComms {
+		return 0, ErrInvalidProof
+	}
+	for d := range numComms {
+		if len(p.BCommits[d]) != len(whir.Digest{}) {
+			return 0, ErrInvalidProof
+		}
 	}
 	for _, o := range proof.Opening.Rounds {
 		for _, q := range o.Queries {
@@ -859,15 +1121,41 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 			return 0, ErrInvalidProof
 		}
 	}
+	if p.Lookup != nil && numComms > 0 {
+		return 0, ErrInvalidProof
+	}
+	ver := byte(version)
+	switch {
+	case p.Lookup != nil:
+		ver = versionV7
+	case numComms > 0:
+		ver = versionV6
+	}
 	w := &writer{w: out}
-	w.bytes(append(magicProof[:], version))
+	w.bytes(append(magicProof[:], ver))
 
-	p := proof.PIOP
+	if ver == versionV6 {
+		w.u32(numComms)
+		for d := range numComms {
+			w.bytes(p.BCommits[d])
+		}
+		for d := range numComms {
+			w.elem(&p.BOOD[d])
+		}
+	}
 	w.bytes(p.WCommit)
 	w.elem(&p.WOOD)
 	w.rounds(p.Gate)
 	for i := range p.GateEvals {
 		w.elem(&p.GateEvals[i])
+	}
+	if ver == versionV6 {
+		for d := range numComms {
+			w.elem(&p.QcpEvals[d])
+		}
+		for d := range numComms {
+			w.elem(&p.BEvals[d])
+		}
 	}
 	w.elem(&p.Roots[0])
 	w.elem(&p.Roots[1])
@@ -880,6 +1168,33 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	}
 	w.elem(&p.WAt)
 	w.elem(&p.SigmaAt)
+	if ver == versionV7 {
+		lp := p.Lookup
+		for i := range lp.Roots {
+			w.elem(&lp.Roots[i])
+		}
+		w.u32(len(lp.QueryLayers))
+		for _, l := range lp.QueryLayers {
+			w.rounds(l.Rounds)
+			for i := range l.Vals {
+				w.elem(&l.Vals[i])
+			}
+		}
+		w.u32(len(lp.TableLayers))
+		for _, l := range lp.TableLayers {
+			w.rounds(l.Rounds)
+			for i := range l.Vals {
+				w.elem(&l.Vals[i])
+			}
+		}
+		for i := range lp.QueryEvals {
+			w.elem(&lp.QueryEvals[i])
+		}
+		for i := range lp.TableEvals {
+			w.elem(&lp.TableEvals[i])
+		}
+		w.elem(&lp.MaskedM)
+	}
 	w.elems(p.Lin.Quotient)
 	w.elem(&p.Lin.V)
 
@@ -925,6 +1240,13 @@ func (d *ProofDecoder) decode(raw []byte, stdLeaves bool) (*Proof, int64, error)
 		raw = []byte{}
 	}
 	d.arena.reset()
+	d.piop.BCommits = nil
+	d.piop.BOOD = nil
+	d.piop.QcpEvals = nil
+	d.piop.BEvals = nil
+	d.piop.Lookup = nil
+	d.lookup.QueryLayers = d.lookup.QueryLayers[:0]
+	d.lookup.TableLayers = d.lookup.TableLayers[:0]
 	d.piop.Layers = d.piop.Layers[:0]
 	d.piop.WCommit = d.wCommit[:]
 	d.proof.Values = d.proof.Values[:0]
@@ -933,7 +1255,7 @@ func (d *ProofDecoder) decode(raw []byte, stdLeaves bool) (*Proof, int64, error)
 	d.proof.Opening = &d.opening
 
 	r := &reader{src: raw, arena: &d.arena, stdLeaves: stdLeaves}
-	n, err := d.proof.readInto(r, &d.piop, &d.opening)
+	n, err := d.proof.readInto(r, &d.piop, &d.opening, d)
 	if err != nil {
 		return nil, n, err
 	}
@@ -946,7 +1268,7 @@ func (proof *Proof) ReadFrom(in io.Reader) (int64, error) {
 	p := &piop.Proof{WCommit: make([]byte, len(whir.Digest{}))}
 	o := &whir.Proof{}
 	var res Proof
-	n, err := res.readInto(&reader{r: in}, p, o)
+	n, err := res.readInto(&reader{r: in}, p, o, nil)
 	if err != nil {
 		return n, err
 	}
@@ -964,7 +1286,7 @@ func (proof *Proof) ReadFromBytes(raw []byte) (int64, error) {
 	p := &piop.Proof{WCommit: make([]byte, len(whir.Digest{}))}
 	o := &whir.Proof{}
 	var res Proof
-	n, err := res.readInto(&reader{src: raw}, p, o)
+	n, err := res.readInto(&reader{src: raw}, p, o, nil)
 	if err != nil {
 		return n, err
 	}
@@ -973,14 +1295,63 @@ func (proof *Proof) ReadFromBytes(raw []byte) (int64, error) {
 	return n, nil
 }
 
-func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof) (int64, error) {
-	r.header(magicProof)
+func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *ProofDecoder) (int64, error) {
+	ver := r.header(magicProof)
+
+	numComms := 0
+	if ver == versionV6 && r.err == nil {
+		numComms = r.u32(piop.MaxCommitments)
+		if r.err == nil && numComms == 0 {
+			r.fail("v6 proof must have at least one commitment")
+		}
+		if r.err == nil {
+			if dec != nil {
+				p.BCommits = dec.bCommitSlices[:numComms]
+				for i := range numComms {
+					p.BCommits[i] = dec.bCommits[i][:]
+				}
+				p.BOOD = dec.bOOD[:numComms]
+			} else {
+				p.BCommits = make([][]byte, numComms)
+				for i := range numComms {
+					p.BCommits[i] = make([]byte, len(whir.Digest{}))
+				}
+				p.BOOD = make([]fr.Element, numComms)
+			}
+			for i := range numComms {
+				r.bytes(p.BCommits[i])
+			}
+			for i := range numComms {
+				r.elem(&p.BOOD[i])
+			}
+		}
+	} else {
+		p.BCommits = nil
+		p.BOOD = nil
+		p.QcpEvals = nil
+		p.BEvals = nil
+	}
 
 	r.bytes(p.WCommit)
 	r.elem(&p.WOOD)
 	p.Gate = r.rounds()
 	for i := range p.GateEvals {
 		r.elem(&p.GateEvals[i])
+	}
+	if ver == versionV6 && r.err == nil {
+		if dec != nil {
+			p.QcpEvals = dec.qcpEvals[:numComms]
+			p.BEvals = dec.bEvals[:numComms]
+		} else {
+			p.QcpEvals = make([]fr.Element, numComms)
+			p.BEvals = make([]fr.Element, numComms)
+		}
+		for i := range numComms {
+			r.elem(&p.QcpEvals[i])
+		}
+		for i := range numComms {
+			r.elem(&p.BEvals[i])
+		}
 	}
 	r.elem(&p.Roots[0])
 	r.elem(&p.Roots[1])
@@ -1001,7 +1372,68 @@ func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof) (int64, er
 	}
 	r.elem(&p.WAt)
 	r.elem(&p.SigmaAt)
-	p.Lin.Quotient = r.elems(2 * maxRounds)
+	if ver == versionV7 && r.err == nil {
+		var lp *piop.LookupProof
+		if dec != nil {
+			lp = &dec.lookup
+		} else {
+			lp = &piop.LookupProof{}
+		}
+		for i := range lp.Roots {
+			r.elem(&lp.Roots[i])
+		}
+		qLayers := r.u32(maxRounds)
+		if r.err == nil && qLayers == 0 {
+			r.fail("v7 proof must have at least one query layer")
+		}
+		if r.err == nil {
+			if cap(lp.QueryLayers) < qLayers {
+				lp.QueryLayers = make([]piop.LookupLayer, qLayers)
+			} else {
+				lp.QueryLayers = lp.QueryLayers[:qLayers]
+			}
+			for i := 0; i < qLayers && r.err == nil; i++ {
+				l := &lp.QueryLayers[i]
+				l.Rounds = r.rounds()
+				for j := range l.Vals {
+					r.elem(&l.Vals[j])
+				}
+			}
+		}
+		tLayers := r.u32(maxRounds)
+		if r.err == nil && tLayers == 0 {
+			r.fail("v7 proof must have at least one table layer")
+		}
+		if r.err == nil {
+			if cap(lp.TableLayers) < tLayers {
+				lp.TableLayers = make([]piop.LookupLayer, tLayers)
+			} else {
+				lp.TableLayers = lp.TableLayers[:tLayers]
+			}
+			for i := 0; i < tLayers && r.err == nil; i++ {
+				l := &lp.TableLayers[i]
+				l.Rounds = r.rounds()
+				for j := range l.Vals {
+					r.elem(&l.Vals[j])
+				}
+			}
+		}
+		for i := range lp.QueryEvals {
+			r.elem(&lp.QueryEvals[i])
+		}
+		for i := range lp.TableEvals {
+			r.elem(&lp.TableEvals[i])
+		}
+		r.elem(&lp.MaskedM)
+		p.Lookup = lp
+	} else {
+		p.Lookup = nil
+	}
+	maxLin := 2 * maxRounds
+	if ver == versionV7 {
+		maxLin = 8 * maxRounds
+	}
+	p.Lin.Quotient = r.elems(maxLin)
 	r.elem(&p.Lin.V)
 
 	proof.PIOP = p

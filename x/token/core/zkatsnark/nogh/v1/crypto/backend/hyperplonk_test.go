@@ -298,6 +298,88 @@ func TestHyperPlonkJohnson_SetupProveVerifyAndCrossRegimeRejected(t *testing.T) 
 	}
 }
 
+func TestHyperPlonkCapacity_SetupProveVerifyAndCrossRegimeRejected(t *testing.T) {
+	cb, err := backend.NewProofSystemBackend("hyperplonk-capacity", ecc.BN254)
+	require.NoError(t, err)
+	_, err = backend.NewProofSystemBackend("hyperplonk-capacity", ecc.BLS12_381)
+	require.Error(t, err)
+
+	cs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &trivialCircuit{})
+	require.NoError(t, err)
+	pkBytes, vkBytes, err := cb.Setup(cs)
+	require.NoError(t, err)
+	pk, err := cb.NewProvingKey(pkBytes)
+	require.NoError(t, err)
+	vk, err := cb.NewVerifyingKey(vkBytes)
+	require.NoError(t, err)
+
+	w, err := frontend.NewWitness(&trivialCircuit{X: 42, Y: 42}, ecc.BN254.ScalarField())
+	require.NoError(t, err)
+	proof, err := cb.Prove(cs, pk, w)
+	require.NoError(t, err)
+	pubW, err := w.Public()
+	require.NoError(t, err)
+	require.NoError(t, cb.Verify(vk, proof, pubW))
+
+	// Cross-regime rejection: UniqueDecoding and Johnson backends must reject
+	// Capacity keys both at deserialization and when passed pre-decoded.
+	ud := newHyperPlonkFixture(t)
+	jb, err := backend.NewProofSystemBackend("hyperplonk-johnson", ecc.BN254)
+	require.NoError(t, err)
+	for _, other := range []backend.ProofSystemBackend{ud.b, jb} {
+		_, err = other.NewProvingKey(pkBytes)
+		require.Error(t, err)
+		_, err = other.NewVerifyingKey(vkBytes)
+		require.Error(t, err)
+		_, err = other.Prove(cs, pk, w)
+		require.Error(t, err)
+		require.Error(t, other.Verify(vk, proof, pubW))
+	}
+	_, err = cb.NewProvingKey(ud.pkBytes)
+	require.Error(t, err)
+	_, err = cb.NewVerifyingKey(ud.vkBytes)
+	require.Error(t, err)
+
+	// Trailing bytes must be rejected with ErrTrailingBytes.
+	withTrailing := append(append([]byte(nil), proof...), 0x00)
+	err = cb.Verify(vk, withTrailing, pubW)
+	require.ErrorIs(t, err, backend.ErrTrailingBytes)
+}
+
+func TestHyperPlonk_CrossRateKeysRejectedInProveAndVerify(t *testing.T) {
+	cs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &trivialCircuit{})
+	require.NoError(t, err)
+
+	bRate1, err := backend.NewProofSystemBackendWithOptions("hyperplonk", ecc.BN254, backend.BackendOptions{WHIRLogInvRate: 1})
+	require.NoError(t, err)
+	bRate3, err := backend.NewProofSystemBackendWithOptions("hyperplonk", ecc.BN254, backend.BackendOptions{WHIRLogInvRate: 3})
+	require.NoError(t, err)
+
+	pkBytes1, vkBytes1, err := bRate1.Setup(cs)
+	require.NoError(t, err)
+	pk1, err := bRate1.NewProvingKey(pkBytes1)
+	require.NoError(t, err)
+	vk1, err := bRate1.NewVerifyingKey(vkBytes1)
+	require.NoError(t, err)
+
+	w, err := frontend.NewWitness(&trivialCircuit{X: 7, Y: 7}, ecc.BN254.ScalarField())
+	require.NoError(t, err)
+	proof1, err := bRate1.Prove(cs, pk1, w)
+	require.NoError(t, err)
+	pubW, err := w.Public()
+	require.NoError(t, err)
+	require.NoError(t, bRate1.Verify(vk1, proof1, pubW))
+
+	// Pre-decoded rate-1 keys must be rejected by a rate-3 backend in both Prove and Verify.
+	_, err = bRate3.Prove(cs, pk1, w)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "logInvRate")
+
+	err = bRate3.Verify(vk1, proof1, pubW)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "logInvRate")
+}
+
 // FuzzHyperPlonkVerifyNoPanic fuzzes the hyperplonk key and proof decoders, which
 // parse attacker-controlled bytes (public parameters and proofs on the wire).
 // Anything accepted as a verifying key must also survive Verify.

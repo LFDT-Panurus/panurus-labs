@@ -12,7 +12,137 @@ import (
 	"sync/atomic"
 )
 
-var activeWorkers atomic.Int64
+type rangeJob struct {
+	f        func(start, end int)
+	n        int
+	taskSize int
+	next     atomic.Int64
+	rem      atomic.Int64
+	waiting  atomic.Bool
+	doneCh   chan struct{}
+	panicMu  sync.Mutex
+	panicVal any
+	hasPanic atomic.Bool
+}
+
+func (j *rangeJob) recordPanic(v any) {
+	j.panicMu.Lock()
+	if !j.hasPanic.Load() {
+		j.panicVal = v
+		j.hasPanic.Store(true)
+	}
+	j.panicMu.Unlock()
+}
+
+func (j *rangeJob) finishRef() {
+	if j.rem.Add(-1) == 0 && j.waiting.Load() {
+		select {
+		case j.doneCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (j *rangeJob) wait() {
+	for spin := range 2048 {
+		if j.rem.Load() == 0 {
+			return
+		}
+		if spin&31 == 31 {
+			runtime.Gosched()
+		}
+	}
+	j.waiting.Store(true)
+	for j.rem.Load() > 0 {
+		<-j.doneCh
+	}
+	j.waiting.Store(false)
+	// Drain any stale wakeup token so the pooled job starts clean.
+	select {
+	case <-j.doneCh:
+	default:
+	}
+}
+
+type poolWorker struct {
+	job    atomic.Pointer[rangeJob]
+	wakeCh chan struct{}
+	parked atomic.Bool
+	_      [64]byte // prevent false sharing between worker slots
+}
+
+var (
+	activeWorkers atomic.Int64
+	poolOnce      sync.Once
+	poolWorkers   []poolWorker
+	jobPool       = sync.Pool{
+		New: func() any {
+			return &rangeJob{doneCh: make(chan struct{}, 1)}
+		},
+	}
+)
+
+func runJob(job *rangeJob) {
+	defer func() {
+		if r := recover(); r != nil {
+			job.recordPanic(r)
+		}
+	}()
+	n := job.n
+	ts := job.taskSize
+	f := job.f
+	for {
+		if job.hasPanic.Load() {
+			return
+		}
+		s := int(job.next.Add(int64(ts))) - ts
+		if s >= n {
+			return
+		}
+		e := min(s+ts, n)
+		f(s, e)
+	}
+}
+
+func initPool() {
+	n := max(1, runtime.GOMAXPROCS(0))
+	poolWorkers = make([]poolWorker, n)
+	for i := range poolWorkers {
+		w := &poolWorkers[i]
+		w.wakeCh = make(chan struct{}, 1)
+		go func(w *poolWorker) {
+			for {
+				var job *rangeJob
+				// Brief spin before parking so back-to-back par.Range barriers
+				// within a proof avoid pthread_cond_wait/signal OS wakeups.
+				for spin := range 2000 {
+					if job = w.job.Load(); job != nil {
+						break
+					}
+					if spin&63 == 63 {
+						runtime.Gosched()
+					}
+				}
+				if job == nil {
+					w.parked.Store(true)
+					if job = w.job.Load(); job == nil {
+						<-w.wakeCh
+						w.parked.Store(false)
+						job = w.job.Load()
+						if job == nil {
+							continue
+						}
+					} else {
+						w.parked.Store(false)
+					}
+				}
+				runJob(job)
+				w.job.Store(nil)
+				job.finishRef()
+			}
+		}(w)
+	}
+}
 
 // Enter records that the calling goroutine is performing CPU-bound work so
 // nested par.Range / FFT calls avoid oversubscribing GOMAXPROCS. Pair with Leave.
@@ -20,6 +150,28 @@ func Enter() { activeWorkers.Add(1) }
 
 // Leave balances a prior Enter call.
 func Leave() { activeWorkers.Add(-1) }
+
+// Suspend temporarily releases one active CPU worker slot while the calling
+// goroutine blocks on external work (such as GPU execution), allowing other
+// concurrent provers to claim the idle core. Pair with Resume.
+func Suspend() bool {
+	for {
+		cur := activeWorkers.Load()
+		if cur <= 0 {
+			return false
+		}
+		if activeWorkers.CompareAndSwap(cur, cur-1) {
+			return true
+		}
+	}
+}
+
+// Resume restores a worker slot previously released by Suspend.
+func Resume(suspended bool) {
+	if suspended {
+		activeWorkers.Add(1)
+	}
+}
 
 // Claim reserves up to want additional worker slots from the GOMAXPROCS budget
 // and returns the number granted (0..want). Pair with Release.
@@ -65,7 +217,8 @@ func Range(n, minChunk int, f func(start, end int)) {
 
 		return
 	}
-	want := min(maxProcs, n/minChunk)
+	tasks := (n + minChunk - 1) / minChunk
+	want := min(maxProcs, tasks)
 	extra := Claim(want - 1)
 	if extra == 0 {
 		f(0, n)
@@ -74,21 +227,60 @@ func Range(n, minChunk int, f func(start, end int)) {
 	}
 	defer Release(extra)
 
+	poolOnce.Do(initPool)
+
 	workers := 1 + extra
-	chunk := (n + workers - 1) / workers
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	// Run the first workers-1 chunks in goroutines and the last chunk inline.
-	start := 0
-	for start+chunk < n {
-		s := start
-		e := start + chunk
-		wg.Go(func() {
-			f(s, e)
-		})
-		start = e
+	// Always use dynamic work-stealing so fast P-cores absorb any E-core or OS
+	// preemption lag instead of stalling behind a static partition.
+	taskSize := minChunk
+	if n >= 4*workers*minChunk {
+		taskSize = max(minChunk, n/(4*workers))
+	} else if n >= 2*workers*minChunk {
+		taskSize = max(minChunk, n/(2*workers))
 	}
-	f(start, n)
+
+	job := jobPool.Get().(*rangeJob)
+	job.f = f
+	job.n = n
+	job.taskSize = taskSize
+	job.next.Store(0)
+	job.rem.Store(1) // caller's own reference
+	job.waiting.Store(false)
+	job.panicVal = nil
+	job.hasPanic.Store(false)
+
+	dispatched := 0
+	for i := range poolWorkers {
+		if dispatched >= extra {
+			break
+		}
+		w := &poolWorkers[i]
+		job.rem.Add(1)
+		if w.job.CompareAndSwap(nil, job) {
+			dispatched++
+			if w.parked.Load() {
+				select {
+				case w.wakeCh <- struct{}{}:
+				default:
+				}
+			}
+		} else {
+			job.rem.Add(-1)
+		}
+	}
+
+	runJob(job)
+	job.finishRef()
+	job.wait()
+	panicVal := job.panicVal
+	hadPanic := job.hasPanic.Load()
+	job.f = nil
+	job.panicVal = nil
+	job.hasPanic.Store(false)
+	jobPool.Put(job)
+	if hadPanic {
+		panic(panicVal)
+	}
 }
 
 // Workers is the number of sub-ranges Range would use at most right now.

@@ -1209,6 +1209,9 @@ func testutilsConfigurations(cases []benchmark2.TestCase) (map[uint64]*testutils
 			OwnerIdentityType:  idemixnym.IdentityType,
 			ProofSystem:        proofSystem,
 			CommitmentScheme:   hashFunction,
+			UseLookups:         *benchUseLookups,
+			NativeLookups:      *benchNativeLookups,
+			WHIRLogInvRate:     *benchWHIRLogInvRate,
 			MaxBits:            int(bits), // #nosec G115 -- bounded to 1..64 above
 		})
 		if err != nil {

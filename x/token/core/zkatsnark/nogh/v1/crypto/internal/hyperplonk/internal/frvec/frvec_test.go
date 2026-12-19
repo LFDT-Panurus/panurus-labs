@@ -36,6 +36,20 @@ func TestFold(t *testing.T) {
 
 		got := Fold(polynomial.MultiLin(append([]fr.Element(nil), orig...)), r)
 		require.Equal(t, want, got, "n=%d", n)
+
+		// Also test FoldPublic with sparse / equal-half inputs.
+		if n >= 4 {
+			mid := n / 2
+			orig[0].SetZero()
+			orig[mid].SetZero()
+			orig[1] = orig[mid+1]
+		}
+		wantPub := polynomial.MultiLin(append([]fr.Element(nil), orig...))
+		if n > 0 {
+			wantPub.Fold(r)
+		}
+		gotPub := FoldPublic(polynomial.MultiLin(append([]fr.Element(nil), orig...)), r)
+		require.Equal(t, wantPub, gotPub, "FoldPublic n=%d", n)
 	}
 }
 
@@ -245,4 +259,516 @@ func TestNewKernels(t *testing.T) {
 	HalvesScaled(gotL, gotR, src, &s)
 	require.Equal(t, wantL, gotL)
 	require.Equal(t, wantR, gotR)
+}
+
+func evalLogUpPolyDirect(pL, pR, qL, qR, eq []fr.Element, lambda fr.Element, half int, x fr.Element) fr.Element {
+	var one, oneMinusX fr.Element
+	one.SetOne()
+	oneMinusX.Sub(&one, &x)
+
+	var acc fr.Element
+	for b := range half {
+		bh := b + half
+		var vpL, vpR, vqL, vqR, tmp fr.Element
+		vpL.Mul(&oneMinusX, &pL[b])
+		tmp.Mul(&x, &pL[bh])
+		vpL.Add(&vpL, &tmp)
+
+		vpR.Mul(&oneMinusX, &pR[b])
+		tmp.Mul(&x, &pR[bh])
+		vpR.Add(&vpR, &tmp)
+
+		vqL.Mul(&oneMinusX, &qL[b])
+		tmp.Mul(&x, &qL[bh])
+		vqL.Add(&vqL, &tmp)
+
+		vqR.Mul(&oneMinusX, &qR[b])
+		tmp.Mul(&x, &qR[bh])
+		vqR.Add(&vqR, &tmp)
+
+		// g(X) = pL(X)*qR(X) + pR(X)*qL(X) + lambda*qL(X)*qR(X)
+		var g, t1, t2 fr.Element
+		g.Mul(&vpL, &vqR)
+		t1.Mul(&vpR, &vqL)
+		t2.Mul(&vqL, &vqR).Mul(&t2, &lambda)
+		g.Add(&g, &t1).Add(&g, &t2).Mul(&g, &eq[b])
+		acc.Add(&acc, &g)
+	}
+
+	return acc
+}
+
+func TestLogUpLayerGruenEvalRange(t *testing.T) {
+	const half = 133
+	pL := randElems(t, 2*half)
+	pR := randElems(t, 2*half)
+	qL := randElems(t, 2*half)
+	qR := randElems(t, 2*half)
+	eq := randElems(t, half)
+	lambda := randElems(t, 1)[0]
+
+	sum1, sumInf := LogUpLayerGruenEval(pL, pR, qL, qR, eq, lambda, half)
+	sum0, sum1W0, sumInfW0 := LogUpLayerGruenEvalWithSum0(pL, pR, qL, qR, eq, lambda, half)
+	require.Equal(t, sum1, sum1W0)
+	require.Equal(t, sumInf, sumInfW0)
+
+	// Verify reconstructed degree-2 polynomial h(X) = h0 + (h1 - h0 - hInf)*X + hInf*X^2
+	// against direct polynomial evaluation at X = 0, 1, 2, 3.
+	var c1 fr.Element
+	c1.Sub(&sum1, &sum0).Sub(&c1, &sumInf)
+	for xInt := range 4 {
+		var x, got fr.Element
+		x.SetUint64(uint64(xInt))
+		got.Mul(&sumInf, &x).Add(&got, &c1).Mul(&got, &x).Add(&got, &sum0)
+		want := evalLogUpPolyDirect(pL, pR, qL, qR, eq, lambda, half, x)
+		require.Equal(t, want, got, "X=%d", xInt)
+	}
+
+	// Verify range splitting matches full-range results.
+	cuts := []int{0, 1, 19, 64, 128, half}
+	var split0, split1, splitInf, split1Only, splitInfOnly fr.Element
+	for i := range len(cuts) - 1 {
+		l1, lInf := LogUpLayerGruenEvalRange(pL, pR, qL, qR, eq, lambda, cuts[i], cuts[i+1], half)
+		split1Only.Add(&split1Only, &l1)
+		splitInfOnly.Add(&splitInfOnly, &lInf)
+
+		w0, w1, wInf := LogUpLayerGruenEvalWithSum0Range(pL, pR, qL, qR, eq, lambda, cuts[i], cuts[i+1], half)
+		split0.Add(&split0, &w0)
+		split1.Add(&split1, &w1)
+		splitInf.Add(&splitInf, &wInf)
+	}
+	require.Equal(t, sum1, split1Only)
+	require.Equal(t, sumInf, splitInfOnly)
+	require.Equal(t, sum0, split0)
+	require.Equal(t, sum1, split1)
+	require.Equal(t, sumInf, splitInf)
+
+	// Verify empty range and boundary values (0, 1, q-1).
+	var zero, one, qMinusOne fr.Element
+	one.SetOne()
+	qMinusOne.Sub(&zero, &one)
+
+	e1, eInf := LogUpLayerGruenEvalRange(pL, pR, qL, qR, eq, lambda, 5, 5, half)
+	require.Equal(t, zero, e1)
+	require.Equal(t, zero, eInf)
+	e0, e1, eInf := LogUpLayerGruenEvalWithSum0Range(pL, pR, qL, qR, eq, lambda, 5, 5, half)
+	require.Equal(t, zero, e0)
+	require.Equal(t, zero, e1)
+	require.Equal(t, zero, eInf)
+
+	bHalf := 4
+	bpL := []fr.Element{zero, one, qMinusOne, one, qMinusOne, zero, one, qMinusOne}
+	bpR := []fr.Element{qMinusOne, zero, one, qMinusOne, one, qMinusOne, zero, one}
+	bqL := []fr.Element{one, qMinusOne, zero, qMinusOne, zero, one, qMinusOne, one}
+	bqR := []fr.Element{qMinusOne, one, qMinusOne, zero, one, qMinusOne, one, zero}
+	beq := []fr.Element{qMinusOne, one, zero, qMinusOne}
+	for _, lam := range []fr.Element{zero, one, qMinusOne} {
+		b0, b1, bInf := LogUpLayerGruenEvalWithSum0(bpL, bpR, bqL, bqR, beq, lam, bHalf)
+		b1Only, bInfOnly := LogUpLayerGruenEval(bpL, bpR, bqL, bqR, beq, lam, bHalf)
+		require.Equal(t, b1, b1Only)
+		require.Equal(t, bInf, bInfOnly)
+		var bc1 fr.Element
+		bc1.Sub(&b1, &b0).Sub(&bc1, &bInf)
+		for xInt := range 4 {
+			var x, got fr.Element
+			x.SetUint64(uint64(xInt))
+			got.Mul(&bInf, &x).Add(&got, &bc1).Mul(&got, &x).Add(&got, &b0)
+			want := evalLogUpPolyDirect(bpL, bpR, bqL, bqR, beq, lam, bHalf, x)
+			require.Equal(t, want, got, "boundary X=%d", xInt)
+		}
+	}
+}
+
+func gateGruenEvalRef(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem []fr.Element, start, end, half int) (sum1, sum2, sumInf fr.Element) {
+	var dQL, dQR, dQM, dQO, dQCPi, dA, dB, dC fr.Element
+	var vQL2, vQR2, vQM2, vQO2, vQCPi2, vA2, vB2, vC2 fr.Element
+	var res, tmp fr.Element
+	for b := start; b < end; b++ {
+		bh := b + half
+		eq := &eqRem[b]
+
+		res.Mul(&tQM[bh], &tB[bh]).Add(&res, &tQL[bh]).Mul(&res, &tA[bh])
+		tmp.Mul(&tQR[bh], &tB[bh])
+		res.Add(&res, &tmp)
+		tmp.Mul(&tQO[bh], &tC[bh])
+		res.Add(&res, &tmp).Add(&res, &tQCPi[bh]).Mul(&res, eq)
+		sum1.Add(&sum1, &res)
+
+		dQL.Sub(&tQL[bh], &tQL[b])
+		dQR.Sub(&tQR[bh], &tQR[b])
+		dQM.Sub(&tQM[bh], &tQM[b])
+		dQO.Sub(&tQO[bh], &tQO[b])
+		dQCPi.Sub(&tQCPi[bh], &tQCPi[b])
+		dA.Sub(&tA[bh], &tA[b])
+		dB.Sub(&tB[bh], &tB[b])
+		dC.Sub(&tC[bh], &tC[b])
+
+		vQL2.Add(&tQL[bh], &dQL)
+		vQR2.Add(&tQR[bh], &dQR)
+		vQM2.Add(&tQM[bh], &dQM)
+		vQO2.Add(&tQO[bh], &dQO)
+		vQCPi2.Add(&tQCPi[bh], &dQCPi)
+		vA2.Add(&tA[bh], &dA)
+		vB2.Add(&tB[bh], &dB)
+		vC2.Add(&tC[bh], &dC)
+		res.Mul(&vQM2, &vB2).Add(&res, &vQL2).Mul(&res, &vA2)
+		tmp.Mul(&vQR2, &vB2)
+		res.Add(&res, &tmp)
+		tmp.Mul(&vQO2, &vC2)
+		res.Add(&res, &tmp).Add(&res, &vQCPi2).Mul(&res, eq)
+		sum2.Add(&sum2, &res)
+
+		res.Mul(&dQM, &dA).Mul(&res, &dB).Mul(&res, eq)
+		sumInf.Add(&sumInf, &res)
+	}
+
+	return sum1, sum2, sumInf
+}
+
+func TestGateGruenEvalRange(t *testing.T) {
+	const half = 137
+	tQL := randElems(t, 2*half)
+	tQR := randElems(t, 2*half)
+	tQM := randElems(t, 2*half)
+	tQO := randElems(t, 2*half)
+	tQCPi := randElems(t, 2*half)
+	tA := randElems(t, 2*half)
+	tB := randElems(t, 2*half)
+	tC := randElems(t, 2*half)
+	eq := randElems(t, half)
+
+	got1, got2, gotInf := GateGruenEvalRange(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eq, 0, half, half)
+	want1, want2, wantInf := gateGruenEvalRef(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eq, 0, half, half)
+	require.Equal(t, want1, got1)
+	require.Equal(t, want2, got2)
+	require.Equal(t, wantInf, gotInf)
+
+	// Sub-ranges
+	cuts := []int{0, 1, 17, 64, 129, half}
+	var s1, s2, sInf fr.Element
+	for i := range len(cuts) - 1 {
+		l1, l2, lInf := GateGruenEvalRange(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eq, cuts[i], cuts[i+1], half)
+		s1.Add(&s1, &l1)
+		s2.Add(&s2, &l2)
+		sInf.Add(&sInf, &lInf)
+	}
+	require.Equal(t, want1, s1)
+	require.Equal(t, want2, s2)
+	require.Equal(t, wantInf, sInf)
+
+	// Empty range and extreme boundary values (0, 1, q-1)
+	var zero, one, qMinusOne fr.Element
+	one.SetOne()
+	qMinusOne.Sub(&zero, &one)
+	e1, e2, eInf := GateGruenEvalRange(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eq, 7, 7, half)
+	require.Equal(t, zero, e1)
+	require.Equal(t, zero, e2)
+	require.Equal(t, zero, eInf)
+
+	bHalf := 4
+	mk := func(vals ...fr.Element) []fr.Element { return vals }
+	bQL := mk(qMinusOne, zero, one, qMinusOne, qMinusOne, qMinusOne, zero, one)
+	bQR := mk(zero, qMinusOne, qMinusOne, one, qMinusOne, one, qMinusOne, zero)
+	bQM := mk(qMinusOne, qMinusOne, zero, one, qMinusOne, zero, qMinusOne, qMinusOne)
+	bQO := mk(one, zero, qMinusOne, qMinusOne, zero, qMinusOne, one, qMinusOne)
+	bQCPi := mk(qMinusOne, one, zero, qMinusOne, qMinusOne, qMinusOne, one, zero)
+	bA := mk(zero, qMinusOne, one, qMinusOne, qMinusOne, qMinusOne, qMinusOne, one)
+	bB := mk(qMinusOne, zero, qMinusOne, one, qMinusOne, one, qMinusOne, qMinusOne)
+	bC := mk(one, qMinusOne, zero, qMinusOne, qMinusOne, zero, qMinusOne, qMinusOne)
+	bEq := mk(qMinusOne, qMinusOne, one, zero)
+	bg1, bg2, bgInf := GateGruenEvalRange(bQL, bQR, bQM, bQO, bQCPi, bA, bB, bC, bEq, 0, bHalf, bHalf)
+	bw1, bw2, bwInf := gateGruenEvalRef(bQL, bQR, bQM, bQO, bQCPi, bA, bB, bC, bEq, 0, bHalf, bHalf)
+	require.Equal(t, bw1, bg1)
+	require.Equal(t, bw2, bg2)
+	require.Equal(t, bwInf, bgInf)
+}
+
+func TestUnreduced576BitCarryStress(t *testing.T) {
+	// Use maximum raw Montgomery values (all limbs near q-1) with n=3000 so the
+	// 512-bit sum overflows into the 9th limb (acc8 > 0) across all three
+	// 576-bit unreduced kernels: InnerProd, InnerProdStrided4, ProductEvalRange0.
+	maxElem := fr.Element{
+		0x43e1f593f0000000,
+		0x2833e84879b97091,
+		0xb85045b68181585d,
+		0x30644e72e131a029,
+	}
+	const n = 3000
+	a := make([]fr.Element, n)
+	b := make([]fr.Element, n)
+	for i := range n {
+		a[i] = maxElem
+		b[i] = maxElem
+	}
+	var wantIP, prod fr.Element
+	prod.Mul(&maxElem, &maxElem)
+	for range n {
+		wantIP.Add(&wantIP, &prod)
+	}
+	require.Equal(t, wantIP, InnerProd(a, b))
+
+	tStrided := make([]fr.Element, 4*n)
+	for col := range 4 {
+		for i := range n {
+			tStrided[4*i+col] = maxElem
+		}
+		require.Equal(t, wantIP, InnerProdStrided4(tStrided, b, col))
+	}
+
+	// ProductEvalRange0 with fLo=0, fHi=maxElem, wLo=0, wHi=maxElem so 2*fHi-fLo+q
+	// is near 3q and product is near 9q^2 (maximizing acc8).
+	f := make([]fr.Element, 2*n)
+	w := make([]fr.Element, 2*n)
+	for i := range n {
+		f[n+i] = maxElem
+		w[n+i] = maxElem
+	}
+	var got [3]fr.Element
+	ProductEvalRange0(f, w, 0, n, n, got[:])
+	var want2, twoMax fr.Element
+	twoMax.Double(&maxElem)
+	prod.Mul(&twoMax, &twoMax)
+	for range n {
+		want2.Add(&want2, &prod)
+	}
+	require.True(t, got[0].IsZero())
+	require.Equal(t, wantIP, got[1])
+	require.Equal(t, want2, got[2])
+}
+
+func TestEqLevelSplit(t *testing.T) {
+	var maxElem fr.Element
+	maxElem.SetOne()
+	maxElem.Neg(&maxElem)
+	for _, m := range []int{0, 1, 2, 7, 16, 65} {
+		prev := randElems(t, m)
+		if m >= 3 {
+			prev[0].SetZero()
+			prev[1].SetOne()
+			prev[2] = maxElem
+		}
+		pt := randElems(t, 1)[0]
+		got := make([]fr.Element, 2*m)
+		EqLevelSplit(got, prev, &pt)
+		for x := range m {
+			var wantHi, wantLo fr.Element
+			wantHi.Mul(&prev[x], &pt)
+			wantLo.Sub(&prev[x], &wantHi)
+			require.Equal(t, wantLo, got[x], "m=%d lo[%d]", m, x)
+			require.Equal(t, wantHi, got[x+m], "m=%d hi[%d]", m, x)
+		}
+	}
+}
+
+func TestWiringLeaves(t *testing.T) {
+	for _, n := range []int{0, 1, 5, 32, 129} {
+		w := randElems(t, n)
+		sigma := randElems(t, n)
+		beta := randElems(t, 1)[0]
+		gamma := randElems(t, 1)[0]
+		var startID fr.Element
+		startID.SetUint64(42)
+
+		num := make([]fr.Element, n)
+		den := make([]fr.Element, n)
+		WiringLeaves(num, den, w, sigma, &beta, &gamma, &startID)
+
+		var bw, id, one, wantNum, wantDen fr.Element
+		one.SetOne()
+		id = startID
+		for i := range n {
+			bw.Mul(&beta, &w[i]).Add(&bw, &gamma)
+			wantNum.Add(&bw, &id)
+			wantDen.Add(&bw, &sigma[i])
+			require.Equal(t, wantNum, num[i], "n=%d num[%d]", n, i)
+			require.Equal(t, wantDen, den[i], "n=%d den[%d]", n, i)
+			id.Add(&id, &one)
+		}
+	}
+}
+
+func TestLogUpCombineLayer(t *testing.T) {
+	var maxElem fr.Element
+	maxElem.SetOne()
+	maxElem.Neg(&maxElem)
+	for _, n := range []int{0, 1, 4, 33} {
+		nextP := randElems(t, 2*n)
+		nextQ := randElems(t, 2*n)
+		if n >= 2 {
+			nextP[0], nextP[1], nextQ[0], nextQ[1] = maxElem, maxElem, maxElem, maxElem
+			nextP[2].SetZero()
+			nextQ[2].SetZero()
+		}
+		curP := make([]fr.Element, n)
+		curQ := make([]fr.Element, n)
+		LogUpCombineLayer(curP, curQ, nextP, nextQ)
+		for x := range n {
+			var a, b, wantP, wantQ fr.Element
+			a.Mul(&nextP[2*x], &nextQ[2*x+1])
+			b.Mul(&nextP[2*x+1], &nextQ[2*x])
+			wantP.Add(&a, &b)
+			wantQ.Mul(&nextQ[2*x], &nextQ[2*x+1])
+			require.Equal(t, wantP, curP[x], "n=%d curP[%d]", n, x)
+			require.Equal(t, wantQ, curQ[x], "n=%d curQ[%d]", n, x)
+		}
+	}
+}
+
+func TestLogUpBuildLeaves(t *testing.T) {
+	var maxElem fr.Element
+	maxElem.SetOne()
+	maxElem.Neg(&maxElem)
+	for _, n := range []int{0, 1, 7, 64} {
+		id := randElems(t, n)
+		col1 := randElems(t, n)
+		col2 := randElems(t, n)
+		if n >= 2 {
+			id[0], col1[0], col2[0] = maxElem, maxElem, maxElem
+			id[1].SetZero()
+			col1[1].SetZero()
+			col2[1].SetZero()
+		}
+		beta := randElems(t, 1)[0]
+		gamma := randElems(t, 1)[0]
+		dstQ := make([]fr.Element, n)
+		LogUpBuildLeaves(dstQ, id, col1, col2, &beta, &gamma)
+		for i := range n {
+			var want fr.Element
+			want.Mul(&beta, &col2[i]).Add(&want, &col1[i]).Mul(&want, &beta).Add(&want, &id[i]).Add(&want, &gamma)
+			require.Equal(t, want, dstQ[i], "n=%d dstQ[%d]", n, i)
+		}
+	}
+}
+
+func TestAllKernelsMatchGeneric(t *testing.T) {
+	const n = 37
+	const half = 19
+
+	// FoldRange / FoldPublicRange
+	lo := randElems(t, n)
+	hi := randElems(t, n)
+	hi[0] = lo[0]
+	r := randElems(t, 1)[0]
+	gotLo := append([]fr.Element(nil), lo...)
+	wantLo := append([]fr.Element(nil), lo...)
+	FoldRange(gotLo, hi, r)
+	foldRangeGeneric(wantLo, hi, r)
+	require.Equal(t, wantLo, gotLo)
+
+	gotPub := append([]fr.Element(nil), lo...)
+	wantPub := append([]fr.Element(nil), lo...)
+	FoldPublicRange(gotPub, hi, r)
+	foldPublicRangeGeneric(wantPub, hi, r)
+	require.Equal(t, wantPub, gotPub)
+
+	// Eq / AddEqLastLevel / EqLevelSplit
+	pt := randElems(t, 5)
+	gotEq := make([]fr.Element, 1<<len(pt))
+	wantEq := make([]fr.Element, 1<<len(pt))
+	gotEq[0], wantEq[0] = r, r
+	Eq(gotEq, pt)
+	eqGeneric(wantEq, pt)
+	require.Equal(t, wantEq, gotEq)
+
+	sub := randElems(t, n)
+	dstBase := randElems(t, 2*n)
+	gotDst := append([]fr.Element(nil), dstBase...)
+	wantDst := append([]fr.Element(nil), dstBase...)
+	AddEqLastLevel(gotDst, sub, &r)
+	addEqLastLevelGeneric(wantDst, sub, &r)
+	require.Equal(t, wantDst, gotDst)
+
+	gotSplit := make([]fr.Element, 2*n)
+	wantSplit := make([]fr.Element, 2*n)
+	EqLevelSplit(gotSplit, sub, &r)
+	eqLevelSplitGeneric(wantSplit, sub, &r)
+	require.Equal(t, wantSplit, gotSplit)
+
+	// ProductEvalRange0
+	f := randElems(t, 2*half)
+	w := randElems(t, 2*half)
+	gotProd := make([]fr.Element, 3)
+	wantProd := make([]fr.Element, 3)
+	ProductEvalRange0(f, w, 0, half, half, gotProd)
+	productEvalRange0Generic(f, w, 0, half, half, wantProd)
+	require.Equal(t, wantProd, gotProd)
+
+	// LayerGruenEvalRange / LogUpLayerGruenEvalRange / GateGruenEvalRange
+	l1 := randElems(t, 2*half)
+	r1 := randElems(t, 2*half)
+	l2 := randElems(t, 2*half)
+	r2 := randElems(t, 2*half)
+	eqRem := randElems(t, half)
+	g1, gInf := LayerGruenEvalRange(l1, r1, l2, r2, eqRem, 0, half, half)
+	w1, wInf := layerGruenEvalRangeGeneric(l1, r1, l2, r2, eqRem, 0, half, half)
+	require.Equal(t, w1, g1)
+	require.Equal(t, wInf, gInf)
+
+	lg1, lgInf := LogUpLayerGruenEvalRange(l1, r1, l2, r2, eqRem, r, 0, half, half)
+	lw1, lwInf := logUpLayerGruenEvalRangeGeneric(l1, r1, l2, r2, eqRem, r, 0, half, half)
+	require.Equal(t, lw1, lg1)
+	require.Equal(t, lwInf, lgInf)
+
+	tQ := randElems(t, 2*half)
+	gg1, gg2, ggInf := GateGruenEvalRange(l1, r1, l2, r2, tQ, f, w, l1, eqRem, 0, half, half)
+	gw1, gw2, gwInf := gateGruenEvalRangeGeneric(l1, r1, l2, r2, tQ, f, w, l1, eqRem, 0, half, half)
+	require.Equal(t, gw1, gg1)
+	require.Equal(t, gw2, gg2)
+	require.Equal(t, gwInf, ggInf)
+
+	// InnerProd / InnerProdStrided4 / AddScaledStrided4
+	require.Equal(t, innerProdGeneric(lo, hi), InnerProd(lo, hi))
+	tab := randElems(t, 4*n)
+	require.Equal(t, innerProdStrided4Generic(tab, lo, 2), InnerProdStrided4(tab, lo, 2))
+	gotTab := append([]fr.Element(nil), tab...)
+	wantTab := append([]fr.Element(nil), tab...)
+	AddScaledStrided4(gotTab, lo, &r, 1)
+	addScaledStrided4Generic(wantTab, lo, &r, 1)
+	require.Equal(t, wantTab, gotTab)
+
+	// MulPairs / MulByConst / HalvesScaled
+	src2 := randElems(t, 2*n)
+	gotPairs := make([]fr.Element, n)
+	wantPairs := make([]fr.Element, n)
+	MulPairs(gotPairs, src2)
+	mulPairsGeneric(wantPairs, src2)
+	require.Equal(t, wantPairs, gotPairs)
+
+	gotMC := append([]fr.Element(nil), lo...)
+	wantMC := append([]fr.Element(nil), lo...)
+	MulByConst(gotMC, &r)
+	mulByConstGeneric(wantMC, &r)
+	require.Equal(t, wantMC, gotMC)
+
+	gotHL, gotHR := make([]fr.Element, n), make([]fr.Element, n)
+	wantHL, wantHR := make([]fr.Element, n), make([]fr.Element, n)
+	HalvesScaled(gotHL, gotHR, src2, &r)
+	halvesScaledGeneric(wantHL, wantHR, src2, &r)
+	require.Equal(t, wantHL, gotHL)
+	require.Equal(t, wantHR, gotHR)
+
+	// WiringLeaves / LogUpCombineLayer / LogUpBuildLeaves
+	beta := randElems(t, 1)[0]
+	gamma := randElems(t, 1)[0]
+	gotNum, gotDen := make([]fr.Element, n), make([]fr.Element, n)
+	wantNum, wantDen := make([]fr.Element, n), make([]fr.Element, n)
+	WiringLeaves(gotNum, gotDen, lo, hi, &beta, &gamma, &r)
+	wiringLeavesGeneric(wantNum, wantDen, lo, hi, &beta, &gamma, &r)
+	require.Equal(t, wantNum, gotNum)
+	require.Equal(t, wantDen, gotDen)
+
+	nextQ := randElems(t, 2*n)
+	gotCP, gotCQ := make([]fr.Element, n), make([]fr.Element, n)
+	wantCP, wantCQ := make([]fr.Element, n), make([]fr.Element, n)
+	LogUpCombineLayer(gotCP, gotCQ, src2, nextQ)
+	logUpCombineLayerGeneric(wantCP, wantCQ, src2, nextQ)
+	require.Equal(t, wantCP, gotCP)
+	require.Equal(t, wantCQ, gotCQ)
+
+	col2 := randElems(t, n)
+	gotBL := make([]fr.Element, n)
+	wantBL := make([]fr.Element, n)
+	LogUpBuildLeaves(gotBL, lo, hi, col2, &beta, &gamma)
+	logUpBuildLeavesGeneric(wantBL, lo, hi, col2, &beta, &gamma)
+	require.Equal(t, wantBL, gotBL)
 }

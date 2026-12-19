@@ -8,6 +8,7 @@ package backend
 import (
 	"bytes"
 	"sync"
+	"sync/atomic"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	fr_bn254 "github.com/consensys/gnark-crypto/ecc/bn254/fr"
@@ -16,12 +17,14 @@ import (
 	cs_bn254 "github.com/consensys/gnark/constraint/bn254"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
 	hyperplonk "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/bn254"
 )
 
 const (
-	systemHyperPlonk        = "hyperplonk"
-	systemHyperPlonkJohnson = "hyperplonk-johnson"
+	systemHyperPlonk         = "hyperplonk"
+	systemHyperPlonkJohnson  = "hyperplonk-johnson"
+	systemHyperPlonkCapacity = "hyperplonk-capacity"
 )
 
 // hyperPlonkBackend implements ProofSystemBackend for HyperPlonk (ePrint
@@ -34,57 +37,81 @@ const (
 // regime (proven sound in the WHIR paper); "hyperplonk-johnson" selects the
 // Johnson regime for smaller proofs.
 type hyperPlonkBackend struct {
-	system   string
-	regime   hyperplonk.Regime
-	curve    ecc.ID
-	decoders sync.Pool
+	system        string
+	regime        hyperplonk.Regime
+	logInvRate    int
+	curve         ecc.ID
+	decoders      sync.Pool
+	lastProofSize atomic.Int64
 }
 
-func newHyperPlonkBackend(curve ecc.ID) (*hyperPlonkBackend, error) {
-	return newHyperPlonkBackendWithRegime(systemHyperPlonk, hyperplonk.UniqueDecoding, curve)
+func newHyperPlonkBackend(curve ecc.ID, logInvRate int) (*hyperPlonkBackend, error) {
+	return newHyperPlonkBackendWithRegime(systemHyperPlonk, hyperplonk.UniqueDecoding, logInvRate, curve)
 }
 
-func newHyperPlonkJohnsonBackend(curve ecc.ID) (*hyperPlonkBackend, error) {
-	return newHyperPlonkBackendWithRegime(systemHyperPlonkJohnson, hyperplonk.Johnson, curve)
+func newHyperPlonkJohnsonBackend(curve ecc.ID, logInvRate int) (*hyperPlonkBackend, error) {
+	return newHyperPlonkBackendWithRegime(systemHyperPlonkJohnson, hyperplonk.Johnson, logInvRate, curve)
 }
 
-func newHyperPlonkBackendWithRegime(system string, regime hyperplonk.Regime, curve ecc.ID) (*hyperPlonkBackend, error) {
+func newHyperPlonkCapacityBackend(curve ecc.ID, logInvRate int) (*hyperPlonkBackend, error) {
+	return newHyperPlonkBackendWithRegime(systemHyperPlonkCapacity, hyperplonk.Capacity, logInvRate, curve)
+}
+
+func newHyperPlonkBackendWithRegime(system string, regime hyperplonk.Regime, logInvRate int, curve ecc.ID) (*hyperPlonkBackend, error) {
 	if curve != ecc.BN254 {
 		return nil, errors.Errorf("backend: proof system %q supports only curve %s, got %s", system, ecc.BN254, curve)
 	}
+	if logInvRate != 0 && (logInvRate < hyperplonk.MinLogInvRate || logInvRate > hyperplonk.MaxLogInvRate) {
+		return nil, errors.Errorf("backend: invalid WHIR logInvRate %d for %q (supported: 0 or %d..%d)",
+			logInvRate, system, hyperplonk.MinLogInvRate, hyperplonk.MaxLogInvRate)
+	}
 
 	return &hyperPlonkBackend{
-		system: system,
-		regime: regime,
-		curve:  curve,
+		system:     system,
+		regime:     regime,
+		logInvRate: logInvRate,
+		curve:      curve,
 		decoders: sync.Pool{
 			New: func() any { return &hyperplonk.ProofDecoder{} },
 		},
 	}, nil
 }
 
-// sparseR1CS returns cs as the bn254 SparseR1CS hyperplonk requires.
-func (b *hyperPlonkBackend) sparseR1CS(cs constraint.ConstraintSystem) (*cs_bn254.SparseR1CS, error) {
+func (b *hyperPlonkBackend) effectiveLogInvRate() int {
+	if b.logInvRate == 0 {
+		return hyperplonk.DefaultLogInvRate
+	}
+
+	return b.logInvRate
+}
+
+// sparseR1CS unwraps an optional *nativelookup.ConstraintSystem and returns
+// the underlying bn254 SparseR1CS and native lookup spec (nil when unused).
+func (b *hyperPlonkBackend) sparseR1CS(cs constraint.ConstraintSystem) (*cs_bn254.SparseR1CS, *nativelookup.Spec, error) {
+	rawCS, spec := nativelookup.Unwrap(cs)
 	// In gnark, cs_bn254.R1CS and cs_bn254.SparseR1CS are aliases of the same
 	// Go type, so the type assertion alone cannot tell them apart: the system
 	// kind must be checked too, or an R1CS would be fed to hyperplonk.Setup.
-	spr, ok := cs.(*cs_bn254.SparseR1CS)
+	spr, ok := rawCS.(*cs_bn254.SparseR1CS)
 	if !ok || spr.Type != constraint.SystemSparseR1CS {
-		return nil, errors.Errorf("hyperplonk backend: constraint system must be a bn254 SparseR1CS (scs builder), got %T", cs)
+		return nil, nil, errors.Errorf("hyperplonk backend: constraint system must be a bn254 SparseR1CS (scs builder), got %T", rawCS)
 	}
 
-	return spr, nil
+	return spr, spec, nil
 }
 
 // Setup implements ProofSystemBackend.Setup for HyperPlonk. It is
 // deterministic and needs no trusted setup material.
 func (b *hyperPlonkBackend) Setup(cs constraint.ConstraintSystem) ([]byte, []byte, error) {
-	spr, err := b.sparseR1CS(cs)
+	spr, spec, err := b.sparseR1CS(cs)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	pk, vk, err := hyperplonk.Setup(spr, b.regime)
+	pk, vk, err := hyperplonk.SetupWithOptions(spr, spec, hyperplonk.SetupOptions{
+		Regime:     b.regime,
+		LogInvRate: b.logInvRate,
+	})
 	if err != nil {
 		return nil, nil, errors.Wrapf(err, "hyperplonk backend: setup failed")
 	}
@@ -119,6 +146,11 @@ func (b *hyperPlonkBackend) NewProvingKey(raw []byte) (*ProvingKey, error) {
 		return nil, errors.Errorf("hyperplonk backend: proving key regime mismatch for %q (got %d, want %d)", b.system, pk.Vk.Regime, b.regime)
 	}
 
+	if pk.Vk.EffectiveLogInvRate() != b.effectiveLogInvRate() {
+		return nil, errors.Errorf("hyperplonk backend: proving key WHIR logInvRate mismatch for %q (got %d, want %d)",
+			b.system, pk.Vk.EffectiveLogInvRate(), b.effectiveLogInvRate())
+	}
+
 	return &ProvingKey{system: b.system, curve: b.curve, key: pk}, nil
 }
 
@@ -132,18 +164,28 @@ func (b *hyperPlonkBackend) NewVerifyingKey(raw []byte) (*VerifyingKey, error) {
 		return nil, errors.Errorf("hyperplonk backend: verifying key regime mismatch for %q (got %d, want %d)", b.system, vk.Regime, b.regime)
 	}
 
+	if vk.EffectiveLogInvRate() != b.effectiveLogInvRate() {
+		return nil, errors.Errorf("hyperplonk backend: verifying key WHIR logInvRate mismatch for %q (got %d, want %d)",
+			b.system, vk.EffectiveLogInvRate(), b.effectiveLogInvRate())
+	}
+
 	return &VerifyingKey{system: b.system, curve: b.curve, key: vk}, nil
 }
 
 // Prove implements ProofSystemBackend.Prove for HyperPlonk.
 func (b *hyperPlonkBackend) Prove(cs constraint.ConstraintSystem, pk *ProvingKey, w witness.Witness) ([]byte, error) {
-	spr, err := b.sparseR1CS(cs)
+	spr, spec, err := b.sparseR1CS(cs)
 	if err != nil {
 		return nil, err
 	}
 	key, err := b.provingKey(pk)
 	if err != nil {
 		return nil, err
+	}
+	csHasLookups := spec != nil && len(spec.Queries) > 0
+	pkHasLookups := key.Vk.LookupTableVars > 0
+	if csHasLookups != pkHasLookups {
+		return nil, errors.Errorf("hyperplonk backend: constraint system native lookups (%t) does not match proving key (%t)", csHasLookups, pkHasLookups)
 	}
 
 	proof, err := hyperplonk.Prove(spr, key, w)
@@ -152,12 +194,14 @@ func (b *hyperPlonkBackend) Prove(cs constraint.ConstraintSystem, pk *ProvingKey
 	}
 	defer proof.Release()
 
+	hint := max(int(b.lastProofSize.Load()), 512*1024)
 	var buf bytes.Buffer
-	buf.Grow(512 * 1024)
+	buf.Grow(hint + hint/16)
 	if _, err := proof.WriteTo(&buf); err != nil {
 		return nil, errors.Wrapf(err, "hyperplonk backend: proof serialization")
 	}
 	raw := buf.Bytes()
+	b.lastProofSize.Store(int64(len(raw)))
 	if cap(raw) > len(raw)+len(raw)/2 {
 		out := make([]byte, len(raw))
 		copy(out, raw)
@@ -225,6 +269,15 @@ func (b *hyperPlonkBackend) provingKey(pk *ProvingKey) (*hyperplonk.ProvingKey, 
 	if !ok {
 		return nil, errors.Errorf("hyperplonk backend: proving key holds unexpected type %T", pk.key)
 	}
+	if key.Vk == nil {
+		return nil, errors.New("hyperplonk backend: proving key has nil verifying key")
+	}
+	if key.Vk.Regime != b.regime {
+		return nil, errors.Errorf("hyperplonk backend: proving key regime %d does not match backend %q (regime %d)", key.Vk.Regime, b.system, b.regime)
+	}
+	if key.Vk.EffectiveLogInvRate() != b.effectiveLogInvRate() {
+		return nil, errors.Errorf("hyperplonk backend: proving key WHIR logInvRate %d does not match backend logInvRate %d", key.Vk.EffectiveLogInvRate(), b.effectiveLogInvRate())
+	}
 
 	return key, nil
 }
@@ -243,6 +296,12 @@ func (b *hyperPlonkBackend) verifyingKey(vk *VerifyingKey) (*hyperplonk.Verifyin
 	key, ok := vk.key.(*hyperplonk.VerifyingKey)
 	if !ok {
 		return nil, errors.Errorf("hyperplonk backend: verifying key holds unexpected type %T", vk.key)
+	}
+	if key.Regime != b.regime {
+		return nil, errors.Errorf("hyperplonk backend: verifying key regime %d does not match backend %q (regime %d)", key.Regime, b.system, b.regime)
+	}
+	if key.EffectiveLogInvRate() != b.effectiveLogInvRate() {
+		return nil, errors.Errorf("hyperplonk backend: verifying key WHIR logInvRate %d does not match backend logInvRate %d", key.EffectiveLogInvRate(), b.effectiveLogInvRate())
 	}
 
 	return key, nil

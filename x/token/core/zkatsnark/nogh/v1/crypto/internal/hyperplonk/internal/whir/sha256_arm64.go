@@ -12,18 +12,16 @@ import (
 	"golang.org/x/sys/cpu"
 )
 
-var hasARM64SHA2 = cpu.ARM64.HasSHA2
+var hasHWSHA256 = cpu.ARM64.HasSHA2
 
 // Standard SHA-256 initial hash values and round constants, referenced by sha256_arm64.s.
 //
-//nolint:unused // referenced from sha256_arm64.s
 //lint:ignore U1000 referenced from sha256_arm64.s
 var sha256IV = [8]uint32{
 	0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
 	0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 }
 
-//nolint:unused // referenced from sha256_arm64.s
 //lint:ignore U1000 referenced from sha256_arm64.s
 var sha256K = [64]uint32{
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
@@ -51,8 +49,8 @@ func sha256TwoBlocksAsm(dstA, dstB, msgA, msgB *byte, nBlocks int)
 func packStdLeaf16Asm(dst *byte, c *fr.Element)
 
 func sha256TwoPadded(dstA, dstB *Digest, msgA, msgB []byte, nBlocks int) {
-	if !hasARM64SHA2 {
-		panic("whir: sha256TwoPadded called without ARM64 SHA2 hardware support")
+	if !hasHWSHA256 {
+		panic("whir: sha256TwoPadded called without hardware SHA-256 support")
 	}
 	if nBlocks <= 0 {
 		panic("whir: sha256TwoPadded requires nBlocks > 0")

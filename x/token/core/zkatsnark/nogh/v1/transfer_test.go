@@ -44,12 +44,17 @@ func (m *MockTokenLoader) LoadTokens(ctx context.Context, ids []*token.ID) ([]co
 var (
 	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk, plonkfri, hyperplonk or hyperplonk-johnson (default plonk)")
 	benchCommitmentScheme = flag.String("commitment_scheme", "", "commitment scheme to benchmark: poseidon2, mimc, sha256, sha3, keccak256 or pedersen (default poseidon2)")
+	benchUseLookups       = flag.Bool("lookups", false, "enable LogUp lookup tables for in-circuit SHA-256 (supported by plonk, hyperplonk, hyperplonk-johnson)")
+	benchNativeLookups    = flag.Bool("native_lookups", false, "enable native LogUp-GKR lookup tables for in-circuit SHA-256 (supported by hyperplonk, hyperplonk-johnson; mutually exclusive with -lookups)")
+	benchWHIRLogInvRate   = flag.Int("whir_log_inv_rate", 0, "override WHIR log2(1/ρ) for hyperplonk / hyperplonk-johnson (0 = default 3; supported: 1, 2, 3)")
 )
+
 func benchmarkProofSystem() (string, error) {
 	str := *benchProofSystem
 	if len(str) == 0 {
 		return setup.ProofSystemPlonk, nil
 	}
+
 	return setup.ParseProofSystem(str)
 }
 
@@ -115,6 +120,9 @@ func transferBenchmarkConfigurations(cases []benchmark2.TestCase) (map[uint64]*t
 			OwnerIdentityType:  idemixnym.IdentityType,
 			ProofSystem:        proofSystem,
 			CommitmentScheme:   hashFunction,
+			UseLookups:         *benchUseLookups,
+			NativeLookups:      *benchNativeLookups,
+			WHIRLogInvRate:     *benchWHIRLogInvRate,
 			MaxBits:            int(bits), // #nosec G115 -- bounded to 1..64 above
 		})
 		if err != nil {

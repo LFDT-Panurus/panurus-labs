@@ -1,4 +1,4 @@
-//go:build !arm64 || purego
+//go:build (!arm64 && !amd64) || purego
 
 /*
 Copyright IBM Corp. All Rights Reserved.
@@ -9,7 +9,7 @@ package whir
 
 import "github.com/consensys/gnark-crypto/ecc/bn254/fr"
 
-const hasARM64SHA2 = false
+const hasHWSHA256 = false
 
 func sha256TwoPadded(_, _ *Digest, _, _ []byte, _ int) {}
 
