@@ -53,7 +53,7 @@ type GeneratorArgs struct {
 	Issuers []string
 	// Auditors is the list of auditor MSP directories containing the corresponding auditor certificate
 	Auditors []string
-	// ProofSystem is one of plonk, plonkfri. Empty means plonk.
+	// ProofSystem is one of plonk, plonkfri, hyperplonk, hyperplonk-johnson, hyperplonk-capacity. Empty means plonk.
 	ProofSystem string
 	// Curve is the SNARK curve, bn254 or bls12_381. Empty means bls12_381.
 	Curve string
@@ -104,7 +104,7 @@ func Cmd() *cobra.Command {
 	flags.StringSliceVarP(&genArgs.Issuers, "issuers", "s", nil, "list of issuer MSP directories containing the corresponding issuer certificate")
 	flags.StringSliceVarP(&genArgs.IdemixMSPDirs, "idemix", "i", nil, "list of idemix msp dirs (at least one; earlier entries are preferred by wallets)")
 	flags.StringSliceVarP(&genArgs.LazerMSPDirs, "lazer", "l", nil, "list of lazer issuer dirs (optional; each holds msp/IssuerPublicKey; earlier entries are preferred by wallets)")
-	flags.StringVarP(&genArgs.ProofSystem, "proof-system", "p", DefaultProofSystem, "proof system: plonk or plonkfri (plonkfri supports only bn254)")
+	flags.StringVarP(&genArgs.ProofSystem, "proof-system", "p", DefaultProofSystem, "proof system: plonk, plonkfri, hyperplonk, hyperplonk-johnson or hyperplonk-capacity (transparent backends support only bn254)")
 	flags.StringVarP(&genArgs.Curve, "curve", "c", DefaultCurve, "SNARK curve: bn254 or bls12_381")
 	flags.StringVar(&genArgs.CommitmentScheme, "commitment-scheme", DefaultCommitmentScheme, "commitment scheme: poseidon2, mimc, sha256, sha3, keccak256 or pedersen")
 	flags.Uint64VarP(&genArgs.MaxBits, "bits", "b", 64, "maximum bit length of a token value (1..64); changing it changes the circuits")

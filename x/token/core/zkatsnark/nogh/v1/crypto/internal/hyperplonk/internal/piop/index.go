@@ -1,0 +1,806 @@
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
+
+// Package piop is the HyperPlonk polynomial IOP (ePrint 2022/1355, §4,
+// Figure 2) for gnark's SparseR1CS, without a polynomial commitment.
+//
+// The verifier here does not decide alone: it returns evaluation claims
+// "polynomial P has value y at point z" that must be verified against
+// commitments. Until the commitment scheme (WHIR) is attached, the tests use
+// the tables themselves as the opening. The package is internal for that
+// reason: Verify must not be mistaken for a complete verifier.
+//
+// Statement. n = 2^μ rows; row i has selectors q_L, q_R, q_M, q_O, q_C and
+// wires a, b, c. With PI the table of public inputs (pub_i in row i < ℓ, zero
+// elsewhere):
+//
+//	gate identity:   q_L·a + q_R·b + q_M·a·b + q_O·c + q_C + PI = 0 on every row
+//	wiring identity: w(x) = w(σ(x)) for the table w = a ‖ b ‖ c ‖ 0 of 4n slots
+//
+// Layout choices and their basis (docs/hyperplonk/THEORY.md):
+//
+//   - One wire polynomial w in μ+2 variables whose first two variables select
+//     the column, as in HyperPlonk Def. 4.1; a(X) = w(0,0,X), b(X) = w(0,1,X),
+//     c(X) = w(1,0,X). The fourth column is fixed by σ; it holds the pad
+//     and the blinding (PadRows).
+//   - Public inputs enter the gate identity through PI, as in PlonK
+//     (ePrint 2019/953, §7, step 3; there with the opposite sign) and gnark's constraint system: row i < ℓ is
+//     −a_i + pub_i = 0. The verifier evaluates PI itself, so HyperPlonk's
+//     separate public-input check (Figure 2, step 4) is not needed (S7).
+//   - Rows beyond the public-input and constraint rows are random rows: their
+//     selectors are zero and their slots are fixed points of σ, so neither
+//     identity constrains them, and the prover fills them (and the whole
+//     fourth column) with random values. Every opened value of w is then a
+//     linear function of these values with, in general, full rank, hence
+//     uniform (hiding multilinear extension: ePrint 2026/2880, Def. 12 and
+//     footnote 2 of §4.1; docs/hyperplonk/ZK-SECURITY.md, step 1). At least
+//     MinRandomRows such rows exist.
+package piop
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"math"
+	"math/big"
+	"math/bits"
+
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+
+	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr/polynomial"
+	"github.com/consensys/gnark/constraint"
+	cs "github.com/consensys/gnark/constraint/bn254"
+	"github.com/consensys/gnark/constraint/solver"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/permcheck"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/rnd"
+)
+
+// MaxCommitments is the maximum number of BSB22 commitments supported in a
+// single circuit.
+const MaxCommitments = 5
+
+// ErrCommitmentsUnsupported is returned for circuits with unsupported
+// commitment configurations (e.g., width != 1 or more than MaxCommitments).
+var ErrCommitmentsUnsupported = errors.New("hyperplonk: unsupported commitment configuration")
+
+// ErrLookupsAndCommitmentsUnsupported is returned when a circuit uses both
+// BSB22 commitments and native LogUp-GKR lookups.
+var ErrLookupsAndCommitmentsUnsupported = errors.New("hyperplonk: BSB22 commitments and native lookups cannot be combined")
+
+// Index is the preprocessed circuit.
+type Index struct {
+	NumVars            int                   // μ
+	NbPublic           int                   // ℓ
+	Used               int                   // public-input rows + constraint rows + lookup query rows; rows from Used on are random rows
+	QL, QR, QM, QO, QC polynomial.MultiLin   // 2^μ entries each
+	Sigma              polynomial.MultiLin   // s_σ, 2^(μ+2) entries
+	Qcp                []polynomial.MultiLin // D entries of 2^μ; Qcp[d][NbPublic+row] = 1 for committed rows
+	CommitmentIndexes  []int                 // D entries; constraint index of commitment d
+	Digest             [sha256.Size]byte     // binds everything above
+
+	// Native LogUp-GKR lookup tables and query metadata (zero/nil when LookupTableVars == 0).
+	LookupTableVars int                 // k_T: unified flat table has 2^k_T entries; 0 disables native lookups
+	NbLookupQueries int                 // number of dedicated lookup query rows appended after SCS rows
+	QLuSel          polynomial.MultiLin // 2^μ: 1 on lookup query rows, 0 elsewhere
+	QLuTID          polynomial.MultiLin // 2^μ: TableID on lookup query rows, 0 elsewhere
+	TableID         polynomial.MultiLin // 2^k_T: preprocessed flat table IDs
+	TableKey        polynomial.MultiLin // 2^k_T: preprocessed flat table keys
+	TableVal        polynomial.MultiLin // 2^k_T: preprocessed flat table values
+	LookupSrc       [][2]uint32         // NbLookupQueries entries: packed (col<<30)|row for [Key, Val]
+
+	// O(1) lookup helpers derived from (TableID, TableKey, TableVal) via InitLookupTables.
+	tableOffsets []int    // 1-based by TableID
+	tableLens    []int    // 1-based by TableID
+	tableVals    []uint64 // flat uint64 values for fast validation and solver hint
+	queryTIDs    []uint32 // NbLookupQueries entries: uint32 TableID per query row
+
+	perm []int // σ on the 4n slots, kept for tests
+}
+
+// NewIndex preprocesses a circuit. The index has at least minRows rows (the
+// commitment layer may need a minimum size for its blinding).
+func NewIndex(spr *cs.SparseR1CS, minRows int) (*Index, error) {
+	return NewIndexWithLookups(spr, nil, minRows)
+}
+
+// NewIndexWithLookups preprocesses a circuit with optional native LogUp-GKR
+// lookup tables and queries from spec. When spec is nil or has no queries,
+// the resulting Index is identical to NewIndex.
+func NewIndexWithLookups(spr *cs.SparseR1CS, spec *nativelookup.Spec, minRows int) (*Index, error) {
+	var comms constraint.PlonkCommitments
+	if rawComms := spr.GetCommitments(); rawComms != nil && len(rawComms.CommitmentIndexes()) > 0 {
+		pc, ok := rawComms.(constraint.PlonkCommitments)
+		if !ok || len(pc) > MaxCommitments {
+			return nil, ErrCommitmentsUnsupported
+		}
+		for _, c := range pc {
+			if c.Width != 1 {
+				return nil, ErrCommitmentsUnsupported
+			}
+		}
+		comms = pc
+	}
+	if spec != nil {
+		if err := spec.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	hasLookups := spec != nil && len(spec.Queries) > 0
+	if hasLookups && len(comms) > 0 {
+		return nil, ErrLookupsAndCommitmentsUnsupported
+	}
+
+	nbPublic := len(spr.Public)
+	scsUsed := spr.GetNbConstraints() + nbPublic
+	nbQueries := 0
+	if hasLookups {
+		nbQueries = len(spec.Queries)
+	}
+	used := scsUsed + nbQueries
+
+	var n, kT int
+	if !hasLookups {
+		n = int(ecc.NextPowerOfTwo(uint64(max(used+MinRandomRows, minRows)))) //nolint:gosec // non-negative and bounded by the circuit size
+		// the fourth column must hold the pad and leave MinHidingSlots free
+		for n < PadSize(bits.TrailingZeros(uint(n)))+MinHidingSlots {
+			n *= 2
+		}
+	} else {
+		n = int(ecc.NextPowerOfTwo(uint64(max(used+MinLookupRandomRows, minRows)))) //nolint:gosec // non-negative and bounded by the circuit size
+		totalEntries := spec.TotalTableEntries()
+		kT = max(
+			//nolint:gosec // positive by Validate
+			bits.TrailingZeros(uint(ecc.NextPowerOfTwo(uint64(totalEntries)))), 1)
+		for {
+			mu := bits.TrailingZeros(uint(n))
+			padNeed := PadSizeWithLookups(mu, kT)
+			if 1<<kT < padNeed {
+				kT++
+
+				continue
+			}
+			if n < 2*(1<<kT)+MinHidingSlots || kT > mu-2 {
+				n *= 2
+
+				continue
+			}
+
+			break
+		}
+	}
+
+	idx := &Index{
+		NumVars:         bits.TrailingZeros(uint(n)),
+		NbPublic:        nbPublic,
+		Used:            used,
+		LookupTableVars: kT,
+		NbLookupQueries: nbQueries,
+	}
+	idx.QL = make(polynomial.MultiLin, n)
+	idx.QR = make(polynomial.MultiLin, n)
+	idx.QM = make(polynomial.MultiLin, n)
+	idx.QO = make(polynomial.MultiLin, n)
+	idx.QC = make(polynomial.MultiLin, n)
+	if len(comms) > 0 {
+		idx.Qcp = make([]polynomial.MultiLin, len(comms))
+		idx.CommitmentIndexes = make([]int, len(comms))
+		for d, c := range comms {
+			if c.CommitmentIndex < 0 || nbPublic+c.CommitmentIndex >= used || nbPublic+c.CommitmentIndex >= n {
+				return nil, errors.Errorf("hyperplonk: commitment %d index %d out of range", d, c.CommitmentIndex)
+			}
+			idx.CommitmentIndexes[d] = c.CommitmentIndex
+			qcp := make(polynomial.MultiLin, n)
+			for _, row := range c.Committed {
+				if row < 0 || nbPublic+row >= used || nbPublic+row >= n {
+					return nil, errors.Errorf("hyperplonk: commitment %d row %d out of range", d, row)
+				}
+				qcp[nbPublic+row].SetOne()
+			}
+			idx.Qcp[d] = qcp
+		}
+	}
+
+	// public-input rows: −a_i + PI_i = 0
+	for i := range nbPublic {
+		idx.QL[i].SetOne()
+		idx.QL[i].Neg(&idx.QL[i])
+	}
+
+	// slot → variable. Slots are a ‖ b ‖ c ‖ pad; −1 marks a slot that is
+	// not wired (random rows). In a public-input row only a is meaningful;
+	// the solver puts the value of variable 0 in b and c there.
+	slotVar := make([]int, 3*n)
+	for i := range slotVar {
+		slotVar[i] = -1
+	}
+	nbVariables := max(spr.NbInternalVariables+len(spr.Public)+len(spr.Secret), 1)
+	var wireSrc []uint32
+	if hasLookups {
+		wireSrc = make([]uint32, nbVariables)
+		for i := range wireSrc {
+			wireSrc[i] = math.MaxUint32
+		}
+	}
+	for i := range nbPublic {
+		slotVar[i], slotVar[n+i], slotVar[2*n+i] = i, 0, 0
+		if hasLookups && i < len(wireSrc) && wireSrc[i] == math.MaxUint32 {
+			wireSrc[i] = uint32(i)
+		}
+	}
+	j := nbPublic
+	it := spr.GetSparseR1CIterator()
+	for c := it.Next(); c != nil; c = it.Next() {
+		idx.QL[j].Set(&spr.Coefficients[c.QL])
+		idx.QR[j].Set(&spr.Coefficients[c.QR])
+		idx.QM[j].Set(&spr.Coefficients[c.QM])
+		idx.QO[j].Set(&spr.Coefficients[c.QO])
+		idx.QC[j].Set(&spr.Coefficients[c.QC])
+		xa, xb, xc := int(c.XA), int(c.XB), int(c.XC)
+		slotVar[j] = xa
+		slotVar[n+j] = xb
+		slotVar[2*n+j] = xc
+		if hasLookups {
+			if xa >= 0 && xa < len(wireSrc) && wireSrc[xa] == math.MaxUint32 {
+				wireSrc[xa] = uint32(j) //nolint:gosec // j < n < 2^30
+			}
+			if xb >= 0 && xb < len(wireSrc) && wireSrc[xb] == math.MaxUint32 {
+				wireSrc[xb] = (1 << 30) | uint32(j) //nolint:gosec // j < n < 2^30
+			}
+			if xc >= 0 && xc < len(wireSrc) && wireSrc[xc] == math.MaxUint32 {
+				wireSrc[xc] = (2 << 30) | uint32(j) //nolint:gosec // j < n < 2^30
+			}
+		}
+		j++
+	}
+
+	if hasLookups {
+		idx.QLuSel = make(polynomial.MultiLin, n)
+		idx.QLuTID = make(polynomial.MultiLin, n)
+		idx.LookupSrc = make([][2]uint32, nbQueries)
+		for i, q := range spec.Queries {
+			if q.KeyVID >= nbVariables || wireSrc[q.KeyVID] == math.MaxUint32 {
+				return nil, errors.Errorf("hyperplonk: lookup query %d KeyVID %d does not appear in any SCS constraint or public input", i, q.KeyVID)
+			}
+			if q.ValVID >= nbVariables || wireSrc[q.ValVID] == math.MaxUint32 {
+				return nil, errors.Errorf("hyperplonk: lookup query %d ValVID %d does not appear in any SCS constraint or public input", i, q.ValVID)
+			}
+			row := scsUsed + i
+			idx.QLuSel[row].SetOne()
+			idx.QLuTID[row].SetUint64(uint64(q.TableID))
+			slotVar[row] = q.KeyVID
+			slotVar[n+row] = q.ValVID
+			idx.LookupSrc[i] = [2]uint32{wireSrc[q.KeyVID], wireSrc[q.ValVID]}
+		}
+
+		nT := 1 << kT
+		idx.TableID = make(polynomial.MultiLin, nT)
+		idx.TableKey = make(polynomial.MultiLin, nT)
+		idx.TableVal = make(polynomial.MultiLin, nT)
+		pos := 0
+		for _, tbl := range spec.Tables {
+			for k, val := range tbl.Entries {
+				idx.TableID[pos].SetUint64(uint64(tbl.ID))
+				idx.TableKey[pos].SetUint64(uint64(k))
+				idx.TableVal[pos].SetUint64(val)
+				pos++
+			}
+		}
+		// Pad unused table slots with copies of valid entry 0 so every leaf
+		// denominator gamma + t_j is non-zero with overwhelming probability;
+		// padded slots always receive multiplicity M[j] = 0.
+		for ; pos < nT; pos++ {
+			idx.TableID[pos] = idx.TableID[0]
+			idx.TableKey[pos] = idx.TableKey[0]
+			idx.TableVal[pos] = idx.TableVal[0]
+		}
+		if err := idx.InitLookupTables(); err != nil {
+			return nil, err
+		}
+	}
+
+	// σ: the slots of one variable form one cycle; the pad column is fixed.
+	idx.perm = make([]int, 4*n)
+	last := make([]int, nbVariables)
+	for i := range last {
+		last[i] = -1
+	}
+	for i := range idx.perm {
+		idx.perm[i] = -1
+	}
+	for i, v := range slotVar {
+		if v < 0 {
+			continue
+		}
+		if last[v] != -1 {
+			idx.perm[i] = last[v]
+		}
+		last[v] = i
+	}
+	for i, v := range slotVar {
+		if v >= 0 && idx.perm[i] == -1 {
+			idx.perm[i] = last[v] // close the cycle
+		}
+	}
+	for i := range idx.perm {
+		if idx.perm[i] == -1 {
+			idx.perm[i] = i // random rows and the fourth column are fixed
+		}
+	}
+	var err error
+	if idx.Sigma, err = permcheck.SigmaTable(idx.perm); err != nil {
+		return nil, err
+	}
+
+	idx.Digest = idx.ComputeDigest()
+
+	return idx, nil
+}
+
+// MinRandomRows is the least number of random rows of an index. Each of the
+// columns a, b, c is opened once on its own, at the gate point, and only a
+// random row can hide that value, so one row is necessary. One is also
+// sufficient: the other opened values of w draw on the fourth column, which
+// is random in every row. TestOpenedValuesAreUniform checks the rank for
+// exactly this least configuration on the points of real proofs.
+const MinRandomRows = 1
+
+// MinLookupRandomRows is the least number of random rows of an index with
+// native LogUp-GKR lookups enabled. Columns a and b are opened at the gate
+// point, the lookup query point, and (via WHIR batching) the lookup table
+// point (whose top μ-k_T bits are 1, covering the final 2^k_T rows), so three
+// random rows are needed for full-rank HVZK.
+const MinLookupRandomRows = 3
+
+// MinHidingSlots is the least number of slots of the fourth column left for
+// hiding the opened values, beside the pad.
+const MinHidingSlots = 8
+
+// PadSize is τ, the number of pad coordinates the protocol consumes for a
+// circuit with 2^numVars rows: one per masked field element.
+//
+//	gate sumcheck             4 per round, numVars rounds
+//	the two products          2
+//	layer i = 0..numVars+1    3 per round, i rounds; 4 child values; 2 products
+//	linearization             1 + number of products (2 per layer)
+func PadSize(numVars int) int {
+	d := numVars + 2 // variables of w
+
+	return 4*numVars + 2 + 3*d*(d-1)/2 + 6*d + 2*d + 1
+}
+
+// PadSizeWithLookups returns the exact number of CBIP pad coordinates consumed
+// by run for a circuit with 2^numVars rows and a native lookup table of
+// PadSizeWithLookups returns the pad length when native LogUp-GKR lookups are
+// active with a lookup table of 2^tableVars entries. When tableVars <= 0, it
+// equals PadSize(numVars).
+func PadSizeWithLookups(numVars, tableVars int) int {
+	base := PadSize(numVars)
+	if tableVars <= 0 {
+		return base
+	}
+	// Additional LogUp-GKR pad coordinates:
+	//   5 roots (P_Q0, Q_Q0, P_T0, Q_T0, RootProd)
+	//   query tree:  3*numVars*(numVars-1)/2 (sumcheck) + 7*numVars (layer vals)
+	//   table tree:  3*tableVars*(tableVars-1)/2 (sumcheck) + 7*tableVars (layer vals)
+	//   table leaf:  1 (masked multiplicity M(q_T))
+	//   linearization: 2 (root products) + 3*numVars + 3*tableVars extra products
+	return base + 8 +
+		3*numVars*(numVars-1)/2 + 10*numVars +
+		3*tableVars*(tableVars-1)/2 + 10*tableVars
+}
+
+// PadRow returns the row of the fourth column that holds pad coordinate j.
+func PadRow(numVars, j int) int {
+	return int(bits.Reverse64(uint64(j)) >> (64 - numVars)) //nolint:gosec // fewer than 64 bits remain
+}
+
+// MultRow returns the row of the fourth column that holds multiplicity entry
+// M[j] for j in [0, 2^tableVars). Under bit-reversed RS encoding of W, this
+// maps M[0..2^tableVars-1] to codeword coefficients 3*n + 2^tableVars ..
+// 3*n + 2*2^tableVars - 1, disjoint from the pad [3*n, 3*n + PadSize) and
+// leaving [3*n + 2*2^tableVars, 4*n) as a contiguous uniform random block.
+func MultRow(numVars, tableVars, j int) int {
+	return PadRow(numVars, (1<<tableVars)+j)
+}
+
+// MultPoint returns the (numVars+2)-coordinate evaluation point on rotated W
+// (column-last layout) whose value equals M(qT) for the length-2^tableVars
+// multiplicity table M stored at MultRow(numVars, tableVars, j).
+func MultPoint(numVars, tableVars int, qT []fr.Element) []fr.Element {
+	pt := make([]fr.Element, numVars+2)
+	FillMultPoint(pt, numVars, tableVars, qT)
+
+	return pt
+}
+
+// FillMultPoint writes MultPoint(numVars, tableVars, qT) into dst (which must
+// have length at least numVars+2).
+func FillMultPoint(dst []fr.Element, numVars, tableVars int, qT []fr.Element) {
+	clear(dst[:numVars+2])
+	for a := range tableVars {
+		dst[a] = qT[tableVars-1-a]
+	}
+	dst[tableVars].SetOne()
+	dst[numVars].SetOne()
+	dst[numVars+1].SetOne()
+}
+
+// PadRows lists the rows of the fourth column that hold the pad, in the
+// order of the pad coordinates: row j of the list is the bit reversal of j.
+//
+// Reason (docs/hyperplonk/ZK-SECURITY.md, step 3a): the commitment encodes w
+// with the first row variable as the lowest power, so the row with bits b has
+// exponent e(b) = Σ b_k·2^(k−1), the bit reversal of its index. The pad then
+// occupies the rows with e < PadSize and the remaining rows, with
+// e ≥ PadSize, form a block of consecutive coefficients that stays uniform
+// when the pad is known.
+func PadRows(numVars int) []int {
+	return PadRowsWithLookups(numVars, 0)
+}
+
+// PadRowsWithLookups lists the rows of the fourth column that hold the pad for
+// a circuit with 2^numVars rows and optional native lookup table of 2^tableVars
+// entries.
+func PadRowsWithLookups(numVars, tableVars int) []int {
+	out := make([]int, PadSizeWithLookups(numVars, tableVars))
+	for j := range out {
+		out[j] = PadRow(numVars, j)
+	}
+
+	return out
+}
+
+// PadSlots lists the positions of w = a ‖ b ‖ c ‖ column 3 that hold the pad.
+func (idx *Index) PadSlots() []int {
+	n := 1 << idx.NumVars
+	out := PadRowsWithLookups(idx.NumVars, idx.LookupTableVars)
+	for i := range out {
+		out[i] += 3 * n
+	}
+
+	return out
+}
+
+// RandomSlots lists the positions of w that hold random values other than
+// the pad (and multiplicity entries when native lookups are enabled): the
+// random rows of a, b, c and the remaining rows of the fourth column.
+func (idx *Index) RandomSlots() []int {
+	n := 1 << idx.NumVars
+	var out []int
+	for col := range 3 {
+		for i := idx.Used; i < n; i++ {
+			out = append(out, col*n+i)
+		}
+	}
+	occupied := make([]bool, n)
+	for _, r := range PadRowsWithLookups(idx.NumVars, idx.LookupTableVars) {
+		occupied[r] = true
+	}
+	if idx.LookupTableVars > 0 {
+		nT := 1 << idx.LookupTableVars
+		for j := range nT {
+			occupied[MultRow(idx.NumVars, idx.LookupTableVars, j)] = true
+		}
+	}
+	for i := range n {
+		if !occupied[i] {
+			out = append(out, 3*n+i)
+		}
+	}
+
+	return out
+}
+
+// InitLookupTables validates the flat preprocessed lookup tables (TableID,
+// TableKey, TableVal) and QLuSel/QLuTID and builds O(1) lookup metadata for
+// WiresInto and LookupSolverHint.
+func (idx *Index) InitLookupTables() error {
+	if idx.LookupTableVars == 0 {
+		return nil
+	}
+	n := 1 << idx.NumVars
+	nT := 1 << idx.LookupTableVars
+	if len(idx.QLuSel) != n || len(idx.QLuTID) != n {
+		return errors.New("hyperplonk: lookup selector tables have wrong length")
+	}
+	if len(idx.TableID) != nT || len(idx.TableKey) != nT || len(idx.TableVal) != nT {
+		return errors.New("hyperplonk: lookup flat tables have wrong length")
+	}
+	if len(idx.LookupSrc) != idx.NbLookupQueries {
+		return errors.New("hyperplonk: lookup source count mismatch")
+	}
+
+	tableOffsets := []int{0} // 1-based
+	tableLens := []int{0}    // 1-based
+	tableVals := make([]uint64, nT)
+	curTID := uint64(0)
+	inPadding := false
+	for j := range nT {
+		if !idx.TableID[j].IsUint64() || !idx.TableKey[j].IsUint64() || !idx.TableVal[j].IsUint64() {
+			return errors.Errorf("hyperplonk: lookup table entry %d is not a uint64", j)
+		}
+		tid := idx.TableID[j].Uint64()
+		key := idx.TableKey[j].Uint64()
+		val := idx.TableVal[j].Uint64()
+		tableVals[j] = val
+		if inPadding {
+			if !idx.TableID[j].Equal(&idx.TableID[0]) ||
+				!idx.TableKey[j].Equal(&idx.TableKey[0]) ||
+				!idx.TableVal[j].Equal(&idx.TableVal[0]) {
+				return errors.Errorf("hyperplonk: lookup table padding entry %d does not match entry 0", j)
+			}
+
+			continue
+		}
+		if j == 0 {
+			if tid != 1 || key != 0 {
+				return errors.Errorf("hyperplonk: lookup table entry 0 must have (tid=1, key=0), got (%d, %d)", tid, key)
+			}
+			curTID = 1
+			tableOffsets = append(tableOffsets, 0)
+			tableLens = append(tableLens, 1)
+
+			continue
+		}
+		if tid == curTID && key == uint64(tableLens[curTID]) { //nolint:gosec // positive length
+			tableLens[curTID]++
+		} else if tid == curTID+1 && key == 0 {
+			curTID = tid
+			tableOffsets = append(tableOffsets, j)
+			tableLens = append(tableLens, 1)
+		} else if idx.TableID[j].Equal(&idx.TableID[0]) &&
+			idx.TableKey[j].Equal(&idx.TableKey[0]) &&
+			idx.TableVal[j].Equal(&idx.TableVal[0]) {
+			inPadding = true
+		} else {
+			return errors.Errorf("hyperplonk: malformed lookup table entry %d: (tid=%d, key=%d)", j, tid, key)
+		}
+	}
+
+	scsUsed := idx.Used - idx.NbLookupQueries
+	for row := range scsUsed {
+		if !idx.QLuSel[row].IsZero() {
+			return errors.Errorf("hyperplonk: non-lookup row %d has non-zero QLuSel", row)
+		}
+	}
+	for row := idx.Used; row < len(idx.QLuSel); row++ {
+		if !idx.QLuSel[row].IsZero() {
+			return errors.Errorf("hyperplonk: padding row %d has non-zero QLuSel", row)
+		}
+	}
+	queryTIDs := make([]uint32, idx.NbLookupQueries)
+	for i := range idx.NbLookupQueries {
+		row := scsUsed + i
+		if !idx.QLuSel[row].IsOne() {
+			return errors.Errorf("hyperplonk: lookup query row %d does not have QLuSel == 1", row)
+		}
+		if !idx.QLuTID[row].IsUint64() {
+			return errors.Errorf("hyperplonk: lookup query row %d has invalid QLuTID", row)
+		}
+		tid := idx.QLuTID[row].Uint64()
+		if tid == 0 || tid >= uint64(len(tableOffsets)) {
+			return errors.Errorf("hyperplonk: lookup query row %d references unknown table ID %d", row, tid)
+		}
+		queryTIDs[i] = uint32(tid) //nolint:gosec // bounded by len(tableOffsets) <= nT
+	}
+
+	idx.tableOffsets = tableOffsets
+	idx.tableLens = tableLens
+	idx.tableVals = tableVals
+	idx.queryTIDs = queryTIDs
+
+	return nil
+}
+
+// LookupSolverHint returns a gnark solver.Hint backed by the preprocessed
+// lookup tables in idx, suitable for overriding
+// nativelookup.NativeLookupHintPlaceholder during witness solving.
+func (idx *Index) LookupSolverHint() solver.Hint {
+	return func(_ *big.Int, inputs []*big.Int, results []*big.Int) error {
+		if len(inputs) != 2 {
+			return errors.Errorf("nativelookup: expected 2 hint inputs [tableID, key], got %d", len(inputs))
+		}
+		if len(results) != 1 {
+			return errors.Errorf("nativelookup: expected 1 hint output, got %d", len(results))
+		}
+		if !inputs[0].IsUint64() || inputs[0].Uint64() == 0 || inputs[0].Uint64() >= uint64(len(idx.tableOffsets)) {
+			return errors.Errorf("nativelookup: invalid table ID %s", inputs[0].String())
+		}
+		tid := int(inputs[0].Uint64()) //nolint:gosec // bounded by len(tableOffsets)
+		if !inputs[1].IsUint64() {
+			return errors.Errorf("nativelookup: lookup key %s is not a valid uint64", inputs[1].String())
+		}
+		key := inputs[1].Uint64()
+		if key >= uint64(idx.tableLens[tid]) { //nolint:gosec // non-negative length
+			return errors.Errorf("nativelookup: key %d out of range for table %d (len=%d)", key, tid, idx.tableLens[tid])
+		}
+		results[0].SetUint64(idx.tableVals[idx.tableOffsets[tid]+int(key)]) //nolint:gosec // bounded by tableLens[tid]
+
+		return nil
+	}
+}
+
+// Wires builds the four wire columns from the solver's L, R, O vectors: the
+// used rows are copied, all other slots are drawn at random.
+func (idx *Index) Wires(l, r, o []fr.Element) ([4][]fr.Element, error) {
+	n := 1 << idx.NumVars
+
+	return idx.WiresInto(make([]fr.Element, 4*n), l, r, o)
+}
+
+// WiresInto fills slab (which must have length 4*(1<<idx.NumVars)) with the
+// four wire columns and returns the four column views into slab.
+func (idx *Index) WiresInto(slab, l, r, o []fr.Element) ([4][]fr.Element, error) {
+	n := 1 << idx.NumVars
+	scsUsed := idx.Used - idx.NbLookupQueries
+	var w [4][]fr.Element
+	if len(l) < scsUsed || len(r) < scsUsed || len(o) < scsUsed {
+		return w, errors.New("hyperplonk: solution shorter than the circuit")
+	}
+	if len(slab) != 4*n {
+		return w, errors.Errorf("hyperplonk: wire slab must have %d entries", 4*n)
+	}
+	for c, src := range [3][]fr.Element{l, r, o} {
+		col := slab[c*n : (c+1)*n : (c+1)*n]
+		copy(col[:scsUsed], src[:scsUsed])
+		if scsUsed < n {
+			if err := rnd.Fill(col[scsUsed:]); err != nil {
+				return [4][]fr.Element{}, err
+			}
+		}
+		w[c] = col
+	}
+	w[3] = slab[3*n : 4*n : 4*n]
+	if err := rnd.Fill(w[3]); err != nil {
+		return [4][]fr.Element{}, err
+	}
+
+	if idx.LookupTableVars > 0 {
+		nT := 1 << idx.LookupTableVars
+		mult := make([]uint64, nT)
+		defer clear(mult)
+		for i := range idx.NbLookupQueries {
+			row := scsUsed + i
+			keySrc, valSrc := idx.LookupSrc[i][0], idx.LookupSrc[i][1]
+			keyCol, keyRow := int(keySrc>>30), int(keySrc&0x3fffffff)
+			valCol, valRow := int(valSrc>>30), int(valSrc&0x3fffffff)
+			keyFr := w[keyCol][keyRow]
+			valFr := w[valCol][valRow]
+			w[0][row] = keyFr
+			w[1][row] = valFr
+			tid := int(idx.queryTIDs[i])
+			if !keyFr.IsUint64() {
+				return [4][]fr.Element{}, errors.Errorf("hyperplonk: lookup query %d key %s is not a uint64", i, keyFr.String())
+			}
+			key := keyFr.Uint64()
+			if key >= uint64(idx.tableLens[tid]) { //nolint:gosec // non-negative length
+				return [4][]fr.Element{}, errors.Errorf("hyperplonk: lookup query %d key %d out of range for table %d (len=%d)", i, key, tid, idx.tableLens[tid])
+			}
+			entryIdx := idx.tableOffsets[tid] + int(key) //nolint:gosec // bounded by tableLens[tid]
+			if !valFr.Equal(&idx.TableVal[entryIdx]) {
+				return [4][]fr.Element{}, errors.Errorf("hyperplonk: lookup query %d value mismatch for table %d key %d", i, tid, key)
+			}
+			mult[entryIdx]++
+		}
+		for j := range mult {
+			w[3][MultRow(idx.NumVars, idx.LookupTableVars, j)].SetUint64(mult[j])
+		}
+	}
+
+	return w, nil
+}
+
+// ComputeDigest hashes the sizes and all preprocessed tables.
+func (idx *Index) ComputeDigest() [sha256.Size]byte {
+	h := sha256.New()
+	var hdr [16]byte
+	binary.BigEndian.PutUint64(hdr[:8], uint64(idx.NumVars))  //nolint:gosec // non-negative and bounded by the circuit size
+	binary.BigEndian.PutUint64(hdr[8:], uint64(idx.NbPublic)) //nolint:gosec // non-negative and bounded by the circuit size
+	h.Write(hdr[:])
+	for _, t := range []polynomial.MultiLin{idx.QL, idx.QR, idx.QM, idx.QO, idx.QC, idx.Sigma} {
+		for i := range t {
+			b := t[i].Bytes()
+			h.Write(b[:])
+		}
+	}
+	if len(idx.Qcp) > 0 {
+		h.Write([]byte("gnark/hyperplonk/bn254/index/bsb22/v1"))
+		var u64 [8]byte
+		binary.BigEndian.PutUint64(u64[:], uint64(len(idx.Qcp)))
+		h.Write(u64[:])
+		for _, ci := range idx.CommitmentIndexes {
+			binary.BigEndian.PutUint64(u64[:], uint64(ci)) //nolint:gosec // non-negative and bounded by circuit size
+			h.Write(u64[:])
+		}
+		for _, t := range idx.Qcp {
+			for i := range t {
+				b := t[i].Bytes()
+				h.Write(b[:])
+			}
+		}
+	}
+	if idx.LookupTableVars > 0 {
+		h.Write([]byte("gnark/hyperplonk/bn254/index/logup/v1"))
+		var u64 [8]byte
+		binary.BigEndian.PutUint64(u64[:], uint64(idx.LookupTableVars))
+		h.Write(u64[:])
+		binary.BigEndian.PutUint64(u64[:], uint64(idx.Used)) //nolint:gosec // non-negative and bounded by circuit size
+		h.Write(u64[:])
+		binary.BigEndian.PutUint64(u64[:], uint64(idx.NbLookupQueries)) //nolint:gosec // non-negative and bounded by circuit size
+		h.Write(u64[:])
+		for _, src := range idx.LookupSrc {
+			binary.BigEndian.PutUint32(u64[:4], src[0])
+			binary.BigEndian.PutUint32(u64[4:], src[1])
+			h.Write(u64[:])
+		}
+		for _, t := range []polynomial.MultiLin{idx.QLuSel, idx.QLuTID, idx.TableID, idx.TableKey, idx.TableVal} {
+			for i := range t {
+				b := t[i].Bytes()
+				h.Write(b[:])
+			}
+		}
+	}
+	var d [sha256.Size]byte
+	h.Sum(d[:0])
+
+	return d
+}
+
+// eqAtIndex returns eq(idx, r), where eq(idx, r) is the product over the bits
+// of idx (first variable = top bit) of r_k or 1 − r_k.
+func eqAtIndex(idx int, r []fr.Element) fr.Element {
+	var term, one, f fr.Element
+	one.SetOne()
+	term.SetOne()
+	mu := len(r)
+	for k := range mu {
+		if (idx>>(mu-1-k))&1 == 1 {
+			term.Mul(&term, &r[k])
+		} else {
+			f.Sub(&one, &r[k])
+			term.Mul(&term, &f)
+		}
+	}
+
+	return term
+}
+
+// publicInputAt returns PI(r) = Σ_{i<ℓ} pub_i · eq(i, r), where eq(i, r) is
+// the product over the bits of i (first variable = top bit) of r_k or 1 − r_k.
+func publicInputAt(public []fr.Element, r []fr.Element) fr.Element {
+	var res, term, one, f fr.Element
+	one.SetOne()
+	mu := len(r)
+	for i := range public {
+		term.Set(&public[i])
+		for k := range mu {
+			if (i>>(mu-1-k))&1 == 1 {
+				term.Mul(&term, &r[k])
+			} else {
+				f.Sub(&one, &r[k])
+				term.Mul(&term, &f)
+			}
+		}
+		res.Add(&res, &term)
+	}
+
+	return res
+}
+
+// publicInputAtExt returns PI_ext(r) = PI(r) + Σ_d chal[d] · eq(nbPublic + commIndexes[d], r).
+func publicInputAtExt(public []fr.Element, nbPublic int, commIndexes []int, chals []fr.Element, r []fr.Element) fr.Element {
+	res := publicInputAt(public, r)
+	var term fr.Element
+	for d, ci := range commIndexes {
+		eq := eqAtIndex(nbPublic+ci, r)
+		term.Mul(&chals[d], &eq)
+		res.Add(&res, &term)
+	}
+
+	return res
+}

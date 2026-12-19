@@ -27,6 +27,7 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/backend"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
@@ -54,10 +55,11 @@ func checkSupportedCurve(curve ecc.ID) error {
 }
 
 // csBuilder returns the appropriate constraint system builder for the
-// given proof system: scs.NewBuilder for plonk and plonkfri.
+// given proof system: scs.NewBuilder for plonk, plonkfri, hyperplonk,
+// hyperplonk-johnson and hyperplonk-capacity.
 func csBuilder(proofSystem string) (frontend.NewBuilder, error) {
 	switch proofSystem {
-	case ProofSystemPlonk, ProofSystemPlonkFRI:
+	case ProofSystemPlonk, ProofSystemPlonkFRI, ProofSystemHyperPlonk, ProofSystemHyperPlonkJohnson, ProofSystemHyperPlonkCapacity:
 		return scs.NewBuilder, nil
 	default:
 		return nil, errors.Errorf("setup: unsupported proof system %q", proofSystem)
@@ -82,12 +84,24 @@ func CompileActionCircuit(p *pp.PublicParams, snarkInArity, migInArity, outArity
 	if err := checkSupportedCurve(p.Curve); err != nil {
 		return nil, err
 	}
+	if p.UseLookups && p.NativeLookups {
+		return nil, errors.New("setup: UseLookups and NativeLookups are mutually exclusive")
+	}
+	if p.UseLookups && p.ProofSystem == ProofSystemPlonkFRI {
+		return nil, errors.New("setup: UseLookups is not supported by plonkfri")
+	}
+	if p.NativeLookups && p.ProofSystem != ProofSystemHyperPlonk && p.ProofSystem != ProofSystemHyperPlonkJohnson && p.ProofSystem != ProofSystemHyperPlonkCapacity {
+		return nil, errors.Errorf("setup: NativeLookups is only supported by hyperplonk, hyperplonk-johnson, and hyperplonk-capacity (got %q)", p.ProofSystem)
+	}
 	builder, err := csBuilder(p.ProofSystem)
 	if err != nil {
 		return nil, err
 	}
 
-	var tmpl frontend.Circuit
+	var (
+		tmpl      frontend.Circuit
+		nativeCol *nativelookup.Collector
+	)
 	if params.IsPedersen(p.CommitmentScheme) {
 		es, err := edwards.ForCurve(p.Curve)
 		if err != nil {
@@ -100,7 +114,13 @@ func CompileActionCircuit(p *pp.PublicParams, snarkInArity, migInArity, outArity
 		pc.GenRX, pc.GenRY = rx, ry
 		tmpl = pc
 	} else {
-		tmpl = circuit.NewActionCircuit(snarkInArity, migInArity, outArity, p.MaxBits, p.CommitmentScheme)
+		ac := circuit.NewActionCircuit(snarkInArity, migInArity, outArity, p.MaxBits, p.CommitmentScheme)
+		ac.UseLookups = p.UseLookups
+		if p.NativeLookups {
+			nativeCol = nativelookup.NewCollector()
+			ac.NativeLookup = nativeCol
+		}
+		tmpl = ac
 	}
 
 	cs, err := frontend.Compile(
@@ -110,6 +130,19 @@ func CompileActionCircuit(p *pp.PublicParams, snarkInArity, migInArity, outArity
 	)
 	if err != nil {
 		return nil, errors.Wrapf(err, "setup: ActionCircuit(%d, %d, %d) compilation failed", snarkInArity, migInArity, outArity)
+	}
+
+	if nativeCol != nil {
+		spec, err := nativeCol.Spec()
+		if err != nil {
+			return nil, errors.Wrapf(err, "setup: ActionCircuit(%d, %d, %d) native lookup spec", snarkInArity, migInArity, outArity)
+		}
+		if len(spec.Queries) > 0 {
+			return &nativelookup.ConstraintSystem{
+				ConstraintSystem: cs,
+				Spec:             spec,
+			}, nil
+		}
 	}
 
 	return cs, nil
@@ -176,12 +209,24 @@ func MigrationGenerators(p *pp.PublicParams) (PedersenGeneratorCoords, error) {
 // CompileMigrationCircuit compiles circuit.MigrationCircuit for the curve
 // and proof system specified in p, with the range-check bit-width from
 // p.MaxBits and the Pedersen generator coordinates from gens.
+//
+// The migration circuit opens BLS12-381 G1 commitments with BLS12-381 scalars,
+// so it is only sound over the BLS12-381 scalar field: any other curve is
+// refused, as are plonkfri and hyperplonk, which the zkatsnark driver
+// supports only on BN254.
+//
+// The Pedersen generators are compile-time constants baked into the
+// constraint system. Two calls with different generators produce different
+// circuits requiring separate keys.
 func CompileMigrationCircuit(p *pp.PublicParams, gens PedersenGeneratorCoords) (constraint.ConstraintSystem, error) {
 	if p.Curve != ecc.BLS12_381 {
 		return nil, errors.Errorf("setup: cannot compile MigrationCircuit: Curve must be %s, got %s", ecc.BLS12_381, p.Curve)
 	}
 	if p.ProofSystem != ProofSystemPlonk {
 		return nil, errors.Errorf("setup: cannot compile MigrationCircuit: unsupported proof system %q", p.ProofSystem)
+	}
+	if p.NativeLookups {
+		return nil, errors.Errorf("setup: cannot compile MigrationCircuit: NativeLookups is not supported by ProofSystem %q", p.ProofSystem)
 	}
 	if p.MaxBits <= 0 {
 		return nil, errors.Errorf("setup: cannot compile MigrationCircuit: MaxBits must be positive, got %d", p.MaxBits)
@@ -218,6 +263,7 @@ func CompileMigrationCircuit(p *pp.PublicParams, gens PedersenGeneratorCoords) (
 			PedG1X:  gens.G1X, PedG1Y: gens.G1Y,
 			PedG2X: gens.G2X, PedG2Y: gens.G2Y,
 			CommitmentScheme: p.CommitmentScheme,
+			UseLookups:       p.UseLookups,
 		}
 	}
 
@@ -242,7 +288,9 @@ func SetupMigration(p *pp.PublicParams) (*pp.PublicParams, error) {
 		return nil, errors.Wrap(err, "setup: SetupMigration")
 	}
 
-	b, err := backend.NewProofSystemBackend(p.ProofSystem, p.Curve)
+	b, err := backend.NewProofSystemBackendWithOptions(p.ProofSystem, p.Curve, backend.BackendOptions{
+		WHIRLogInvRate: p.WHIRLogInvRate,
+	})
 	if err != nil {
 		return nil, errors.Wrapf(err, "setup: SetupMigration backend creation")
 	}
@@ -277,7 +325,9 @@ func SetupMigration(p *pp.PublicParams) (*pp.PublicParams, error) {
 //     variable-arity ActionCircuits are compiled and indexed transparently on
 //     demand.
 func SetupAll(p *pp.PublicParams) (*pp.PublicParams, error) {
-	if _, err := backend.NewProofSystemBackend(p.ProofSystem, p.Curve); err != nil {
+	if _, err := backend.NewProofSystemBackendWithOptions(p.ProofSystem, p.Curve, backend.BackendOptions{
+		WHIRLogInvRate: p.WHIRLogInvRate,
+	}); err != nil {
 		return nil, errors.Wrapf(err, "setup: SetupAll backend creation")
 	}
 	if p.MaxBits <= 0 {
@@ -300,7 +350,7 @@ func SetupAll(p *pp.PublicParams) (*pp.PublicParams, error) {
 			return nil, errors.Wrapf(err, "setup: universal PLONK SRS load failed")
 		}
 
-	case ProofSystemPlonkFRI:
+	case ProofSystemPlonkFRI, ProofSystemHyperPlonk, ProofSystemHyperPlonkJohnson, ProofSystemHyperPlonkCapacity:
 		// Transparent setup: nothing to generate.
 
 	default:

@@ -20,19 +20,23 @@ import (
 
 // Supported proof system identifiers, as stored in pp.PublicParams.ProofSystem.
 const (
-	ProofSystemPlonk    = "plonk"
-	ProofSystemPlonkFRI = "plonkfri"
+	ProofSystemPlonk              = "plonk"
+	ProofSystemPlonkFRI           = "plonkfri"
+	ProofSystemHyperPlonk         = "hyperplonk"
+	ProofSystemHyperPlonkJohnson  = "hyperplonk-johnson"
+	ProofSystemHyperPlonkCapacity = "hyperplonk-capacity"
 )
 
 // Supported commitment scheme identifiers, as stored in
 // pp.PublicParams.CommitmentScheme.
 const (
-	CommitmentPoseidon2 = params.CommitmentPoseidon2
-	CommitmentMiMC      = params.CommitmentMiMC
-	CommitmentSHA256    = params.CommitmentSHA256
-	CommitmentSHA3      = params.CommitmentSHA3
-	CommitmentKeccak256 = params.CommitmentKeccak256
-	CommitmentPedersen  = params.CommitmentPedersen
+	CommitmentPoseidon2     = params.CommitmentPoseidon2
+	CommitmentMiMC          = params.CommitmentMiMC
+	CommitmentSHA256        = params.CommitmentSHA256
+	CommitmentSHA256Compact = params.CommitmentSHA256Compact
+	CommitmentSHA3          = params.CommitmentSHA3
+	CommitmentKeccak256     = params.CommitmentKeccak256
+	CommitmentPedersen      = params.CommitmentPedersen
 )
 
 // GenerateOptions configures GeneratePublicParams. Zero values fall back to
@@ -40,12 +44,24 @@ const (
 type GenerateOptions struct {
 	// Version is the scheme version of the public parameters. Zero means 1.
 	Version driver.TokenDriverVersion
-	// ProofSystem is one of plonk, plonkfri. Empty means params.DefaultProofSystem.
+	// ProofSystem is one of plonk, plonkfri, hyperplonk, hyperplonk-johnson. Empty means params.DefaultProofSystem.
 	ProofSystem string
 	// Curve is the outer SNARK curve (BN254 or BLS12-381). ecc.UNKNOWN means params.DefaultCurve.
 	Curve ecc.ID
-	// CommitmentScheme is one of poseidon2, mimc, sha256, sha3, keccak256, pedersen. Empty means params.DefaultCommitmentScheme.
+	// CommitmentScheme is one of poseidon2, mimc, sha256, sha256-compact, sha3, keccak256, pedersen. Empty means params.DefaultCommitmentScheme.
 	CommitmentScheme string
+	// UseLookups enables LogUp lookup tables (api.Commit / BSB22) for supported
+	// in-circuit hash functions such as SHA-256. Supported by plonk, hyperplonk,
+	// and hyperplonk-johnson; rejected by plonkfri.
+	UseLookups bool
+	// NativeLookups enables protocol-level native LogUp-GKR lookup tables for
+	// supported in-circuit hash functions such as SHA-256. Supported only by
+	// hyperplonk and hyperplonk-johnson; mutually exclusive with UseLookups.
+	NativeLookups bool
+	// WHIRLogInvRate overrides the WHIR inverse rate log2(1/ρ) on hyperplonk
+	// and hyperplonk-johnson. Zero selects the default (3, ρ = 1/8).
+	// Supported non-zero values: 1 (ρ = 1/2), 2 (ρ = 1/4), 3 (ρ = 1/8).
+	WHIRLogInvRate int
 	// MaxBits bounds the token value range inside the circuits. Zero means params.DefaultMaxBits.
 	MaxBits int
 	// Precision is the token quantity precision. Zero means MaxBits.
@@ -70,8 +86,8 @@ type GenerateOptions struct {
 // and deployed.
 //
 // SetupAll is a single-party setup: plonk uses an unsafe (test) KZG SRS unless
-// PublicParams.PlonkSRS is pre-populated; plonkfri is transparent and needs no
-// trusted setup.
+// PublicParams.PlonkSRS is pre-populated; plonkfri and hyperplonk are
+// transparent and need no trusted setup.
 func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 	p := pp.DefaultPublicParams()
 	if opts.Version != 0 {
@@ -94,6 +110,9 @@ func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 		}
 		p.CommitmentScheme = cs
 	}
+	p.UseLookups = opts.UseLookups
+	p.NativeLookups = opts.NativeLookups
+	p.WHIRLogInvRate = opts.WHIRLogInvRate
 	if opts.MaxBits < 0 {
 		return nil, errors.Errorf("setup: MaxBits must be positive, got %d", opts.MaxBits)
 	}
@@ -132,14 +151,14 @@ func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 }
 
 // ParseProofSystem normalizes and validates a proof system name
-// (plonk or plonkfri, case-insensitive).
+// (plonk, plonkfri, hyperplonk, hyperplonk-johnson or hyperplonk-capacity, case-insensitive).
 func ParseProofSystem(s string) (string, error) {
 	ps := strings.ToLower(strings.TrimSpace(s))
 	switch ps {
-	case ProofSystemPlonk, ProofSystemPlonkFRI:
+	case ProofSystemPlonk, ProofSystemPlonkFRI, ProofSystemHyperPlonk, ProofSystemHyperPlonkJohnson, ProofSystemHyperPlonkCapacity:
 		return ps, nil
 	default:
-		return "", errors.Errorf("setup: unsupported proof system [%s], expected one of plonk, plonkfri", s)
+		return "", errors.Errorf("setup: unsupported proof system [%s], expected one of plonk, plonkfri, hyperplonk, hyperplonk-johnson, hyperplonk-capacity", s)
 	}
 }
 
@@ -158,7 +177,7 @@ func ParseCurve(s string) (ecc.ID, error) {
 }
 
 // ParseCommitmentScheme normalizes and validates a commitment scheme name
-// (poseidon2, mimc, sha256, sha3, keccak256, or pedersen, case-insensitive).
+// (poseidon2, mimc, sha256, sha256-compact, sha3, keccak256, or pedersen, case-insensitive).
 func ParseCommitmentScheme(s string) (string, error) {
 	cs, err := params.ParseCommitmentScheme(s)
 	if err != nil {

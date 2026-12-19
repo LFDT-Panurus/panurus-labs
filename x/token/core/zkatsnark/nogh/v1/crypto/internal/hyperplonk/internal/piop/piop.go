@@ -1,0 +1,495 @@
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
+
+package piop
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"math/big"
+
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr/polynomial"
+	"github.com/consensys/gnark/backend"
+	"github.com/consensys/gnark/backend/witness"
+	"github.com/consensys/gnark/constraint"
+	cs "github.com/consensys/gnark/constraint/bn254"
+	"github.com/consensys/gnark/constraint/solver"
+	fcs "github.com/consensys/gnark/frontend/cs"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/cbip"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/rnd"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/sumcheck"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/transcript"
+)
+
+// Oracle names a committed polynomial.
+type Oracle int
+
+const (
+	OracleQL Oracle = iota
+	OracleQR
+	OracleQM
+	OracleQO
+	OracleQC
+	OracleSigma
+	OracleW   // wire polynomial, μ+2 variables
+	OracleQcp // BSB22 commitment selector q_cp,d (index in Claim.OracleIdx)
+	OracleB   // BSB22 commitment polynomial B_d, μ+2 variables (index in Claim.OracleIdx)
+	OracleLuQ // Native LogUp-GKR query selectors (col 0 = QLuSel, col 1 = QLuTID; col in Claim.OracleIdx)
+	OracleLuT // Native LogUp-GKR flat table (col 0 = TableID, col 1 = TableKey, col 2 = TableVal; col in Claim.OracleIdx)
+)
+
+// Claim states Oracle(Point) = Value.
+//
+// For an out-of-domain claim Point is nil and Z holds the sampled field
+// element: the evaluation point is (Z, Z², Z⁴, …) with as many coordinates as
+// the committed polynomial has in the commitment scheme, which may be more
+// than in the PIOP (padding). The commitment layer expands it.
+//
+// For a blinded multiplicity claim (Blinded == true), Oracle is OracleW, Point
+// is the length-LookupTableVars table point q_T, and the claim asserts
+// M(q_T) + t[PadIdx] = Value.
+type Claim struct {
+	Oracle    Oracle
+	OracleIdx int // commitment index d for OracleQcp/OracleB; column index for OracleLuQ/OracleLuT
+	Point     []fr.Element
+	Value     fr.Element
+	OOD       bool
+	Z         fr.Element
+	Blinded   bool
+	PadIdx    int
+}
+
+// Layer holds the messages of one layer of the wiring argument. All values
+// are masked.
+type Layer struct {
+	Rounds [][]fr.Element // sumcheck rounds, 3 values each
+	// V(r,0), V(r,1) of the first tree, V(r,0), V(r,1) of the second, and the
+	// two products V(r,0)·V(r,1)
+	Vals [6]fr.Element
+}
+
+// Proof is the PIOP transcript. Every message that depends on the witness is
+// either masked by a pad coordinate (the pad is part of the committed w), or
+// an opened value of w, which the random slots of w make uniform.
+type Proof struct {
+	BCommits  [][]byte     // BSB22 commitment roots (length D; nil when D == 0)
+	BOOD      []fr.Element // B_d at out-of-domain points drawn after each BCommits[d]
+	WCommit   []byte
+	WOOD      fr.Element     // w at the out-of-domain point drawn after WCommit
+	Gate      [][]fr.Element // gate sumcheck rounds, 4 masked values each
+	GateEvals [8]fr.Element  // q_L, q_R, q_M, q_O, q_C, a, b, c at the gate point, in clear
+	QcpEvals  []fr.Element   // q_cp,d at the gate point, in clear (length D)
+	BEvals    []fr.Element   // B_d(0,0,r) at the gate point, in clear (length D)
+	Roots     [2]fr.Element  // the two products, masked
+	Layers    []Layer
+	WAt       fr.Element   // w at the wiring point, in clear
+	SigmaAt   fr.Element   // s_σ at the wiring point, in clear
+	Lookup    *LookupProof // Native LogUp-GKR proof (nil when LookupTableVars == 0)
+	Lin       cbip.LinearizationProof
+}
+
+// Tables are the polynomials the prover committed to in a proof.
+type Tables struct {
+	W polynomial.MultiLin
+	B []polynomial.MultiLin
+}
+
+// Commitment is what the commitment layer returns for a table: bytes that
+// bind it, and a function giving the committed polynomial's value at the
+// out-of-domain point derived from z.
+type Commitment struct {
+	Bytes []byte
+	OOD   func(z fr.Element) fr.Element
+}
+
+// BCommitment holds a prover's BSB22 commitment for one commitment depth:
+// its binding bytes, its out-of-domain evaluator, and its column-0 table
+// (length 2^μ).
+type BCommitment struct {
+	Bytes []byte
+	OOD   func(z fr.Element) fr.Element
+	Table []fr.Element
+}
+
+// BSB22Challenge derives the domain-separated Fiat-Shamir challenge for BSB22
+// commitment depth from the index digest, public inputs, depth, and the
+// commitment roots up to and including depth.
+func BSB22Challenge(indexDigest [sha256.Size]byte, public []fr.Element, depth int, roots [][]byte) fr.Element {
+	h := sha256.New()
+	h.Write([]byte("gnark/hyperplonk/bn254/bsb22/v1"))
+	h.Write(indexDigest[:])
+	var u64 [8]byte
+	binary.BigEndian.PutUint64(u64[:], uint64(len(public)))
+	h.Write(u64[:])
+	for i := range public {
+		b := public[i].Bytes()
+		h.Write(b[:])
+	}
+	binary.BigEndian.PutUint64(u64[:], uint64(depth)) //nolint:gosec // non-negative
+	h.Write(u64[:])
+	for i := 0; i <= depth && i < len(roots); i++ {
+		binary.BigEndian.PutUint64(u64[:], uint64(len(roots[i])))
+		h.Write(u64[:])
+		h.Write(roots[i])
+	}
+	// Wide 512-bit reduction mod r (two domain-separated SHA-256 digests) to
+	// match transcript.Challenge's uniform distribution (bias <= 2^-512).
+	var wide [2 * sha256.Size]byte
+	h.Sum(wide[:0])
+	h.Write([]byte{0x01})
+	h.Sum(wide[sha256.Size:sha256.Size])
+	var chal fr.Element
+	chal.SetBytes(wide[:])
+
+	return chal
+}
+
+// Commit is the commitment function.
+type Commit func(polynomial.MultiLin) Commitment
+
+// ErrPublicInputs is returned when the supplied public input vector does not
+// match the verifying key's expected NbPublic count.
+var ErrPublicInputs = errors.New("hyperplonk: wrong number of public inputs")
+
+// gate is q_L·a + q_R·b + q_M·a·b + q_O·c + q_C + PI on the values
+// [q_L, q_R, q_M, q_O, q_C, PI, a, b, c].
+var gate = sumcheck.Gate{
+	Degree: 3,
+	Eval: func(v []fr.Element) fr.Element {
+		var res, t fr.Element
+		res.Mul(&v[0], &v[6])
+		t.Mul(&v[1], &v[7])
+		res.Add(&res, &t)
+		t.Mul(&v[2], &v[6]).Mul(&t, &v[7])
+		res.Add(&res, &t)
+		t.Mul(&v[3], &v[8])
+		res.Add(&res, &t)
+		res.Add(&res, &v[4]).Add(&res, &v[5])
+
+		return res
+	},
+}
+
+// initTranscript binds the statement: circuit digest and public inputs come
+// first, so every challenge depends on them (strong Fiat–Shamir, ePrint 2023/691).
+func initTranscript(tr *transcript.Transcript, idx *Index, public []fr.Element) {
+	tr.Reset("gnark/hyperplonk/bn254/piop")
+	tr.Append("index", idx.Digest[:])
+	tr.AppendElements("public", public...)
+}
+
+// start initializes a fresh statement-bound transcript.
+func start(idx *Index, public []fr.Element) *transcript.Transcript {
+	var tr transcript.Transcript
+	initTranscript(&tr, idx, public)
+
+	return &tr
+}
+
+// Out-of-domain samples. Right after a prover commitment is absorbed, the
+// verifier draws z ∈ F and the prover answers with the value of the committed
+// polynomial at (z, z², z⁴, …), which becomes one more evaluation claim.
+//
+// Basis: WHIR's compiler, ePrint 2024/1586, Construction 7.4 steps 2–3:
+// beyond unique decoding a commitment is close to a list of polynomials, and
+// the answer at a random point selects one of them before the PIOP continues
+// (error s·2^m·ℓ²/(2|F|), Thm 7.5).
+
+// Prove solves the circuit and runs the PIOP prover. It returns the
+// transcript so that the caller can continue with the opening proofs.
+func Prove(spr *cs.SparseR1CS, idx *Index, fullWitness witness.Witness, commit Commit, opts ...backend.ProverOption) (*Proof, *Tables, *transcript.Transcript, error) {
+	opt, err := backend.NewProverConfig(opts...)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	full, ok := fullWitness.Vector().(fr.Vector)
+	if !ok || len(full) < idx.NbPublic {
+		return nil, nil, nil, ErrPublicInputs
+	}
+	public := full[:idx.NbPublic]
+
+	numComms := len(idx.CommitmentIndexes)
+	solverOpts := opt.SolverOpts
+	var bComms []BCommitment
+	var bTables []polynomial.MultiLin
+	if numComms > 0 {
+		comms, ok := spr.GetCommitments().(constraint.PlonkCommitments)
+		if !ok || len(comms) != numComms {
+			return nil, nil, nil, ErrCommitmentsUnsupported
+		}
+		n := 1 << idx.NumVars
+		bComms = make([]BCommitment, numComms)
+		bTables = make([]polynomial.MultiLin, numComms)
+		bRoots := make([][]byte, numComms)
+		hint := func(_ *big.Int, ins, outs []*big.Int) error {
+			if len(ins) < 1 || len(outs) < 1 || !ins[0].IsInt64() {
+				return errors.New("hyperplonk: invalid BSB22 hint arguments")
+			}
+			d := int(ins[0].Int64())
+			if d < 0 || d >= numComms {
+				return errors.Errorf("hyperplonk: BSB22 commitment depth %d out of range", d)
+			}
+			committed := comms[d].Committed
+			if len(ins)-1 != len(committed) {
+				return errors.Errorf("hyperplonk: BSB22 commitment %d got %d inputs, want %d", d, len(ins)-1, len(committed))
+			}
+			// Column-first layout for the standalone PIOP: col 0 is bTable[:n].
+			bTable := make(polynomial.MultiLin, 4*n)
+			if err := rnd.Fill(bTable); err != nil {
+				return err
+			}
+			for i, row := range committed {
+				bTable[idx.NbPublic+row].SetBigInt(ins[1+i])
+			}
+			bc := commit(bTable)
+			bTables[d] = bTable
+			bRoots[d] = bc.Bytes
+			bComms[d] = BCommitment{
+				Bytes: bc.Bytes,
+				OOD:   bc.OOD,
+				Table: bTable[:n],
+			}
+			chal := BSB22Challenge(idx.Digest, public, d, bRoots[:d+1])
+			chal.BigInt(outs[0])
+
+			return nil
+		}
+		solverOpts = make([]solver.Option, len(opt.SolverOpts)+1)
+		copy(solverOpts, opt.SolverOpts)
+		solverOpts[len(opt.SolverOpts)] = solver.OverrideHint(
+			solver.GetHintID(fcs.Bsb22CommitmentComputePlaceholder),
+			hint,
+		)
+	}
+	if idx.LookupTableVars > 0 {
+		next := make([]solver.Option, len(solverOpts)+1)
+		copy(next, solverOpts)
+		next[len(solverOpts)] = solver.OverrideHint(
+			solver.GetHintID(nativelookup.NativeLookupHintPlaceholder),
+			idx.LookupSolverHint(),
+		)
+		solverOpts = next
+	}
+
+	sol, err := spr.Solve(fullWitness, solverOpts...)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	solution := sol.(*cs.SparseR1CSSolution)
+	w, err := idx.Wires(solution.L, solution.R, solution.O)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	n := 1 << idx.NumVars
+	wSlab := make(polynomial.MultiLin, 4*n)
+	for c, col := range w {
+		copy(wSlab[c*n:], col)
+	}
+	proof, tr, err := ProveWiresInPlaceWithCommitments(idx, public, wSlab, bComms, commit)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	return proof, &Tables{W: wSlab, B: bTables}, tr, nil
+}
+
+// testCheat is set by tests to make the prover deviate (see cheat).
+var testCheat cheat
+
+// ProveWires runs the prover on given wire columns, without checking that
+// they satisfy the circuit. Tests use it to build cheating provers. The pad
+// is read from the rows PadRows of the fourth column.
+func ProveWires(idx *Index, public []fr.Element, wires [4][]fr.Element, commit Commit) (*Proof, *Tables, *transcript.Transcript, error) {
+	n := 1 << idx.NumVars
+	for _, col := range wires {
+		if len(col) != n {
+			return nil, nil, nil, errors.Errorf("hyperplonk: wire columns must have %d entries", n)
+		}
+	}
+	w := make(polynomial.MultiLin, 4*n)
+	for c, col := range wires {
+		copy(w[c*n:], col)
+	}
+	proof, tr, err := ProveWiresInPlace(idx, public, w, commit)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	return proof, &Tables{W: w}, tr, nil
+}
+
+// ProveWiresInPlace is ProveWires using a caller-owned contiguous wire slab w
+// of length 4*(1<<idx.NumVars) (columns laid out consecutively) without copying.
+func ProveWiresInPlace(idx *Index, public []fr.Element, w polynomial.MultiLin, commit Commit) (*Proof, *transcript.Transcript, error) {
+	return ProveWiresInPlaceWithCommitments(idx, public, w, nil, commit)
+}
+
+// ProveWiresInPlaceWithCommitments is ProveWiresInPlace with BSB22 commitments
+// produced during witness solving. When len(bComms) == 0, the transcript and
+// proof are identical to ProveWiresInPlace.
+func ProveWiresInPlaceWithCommitments(idx *Index, public []fr.Element, w polynomial.MultiLin, bComms []BCommitment, commit Commit) (*Proof, *transcript.Transcript, error) {
+	n := 1 << idx.NumVars
+	if len(w) != 4*n {
+		return nil, nil, errors.Errorf("hyperplonk: wire slab must have %d entries", 4*n)
+	}
+	if len(public) != idx.NbPublic {
+		return nil, nil, ErrPublicInputs
+	}
+	numComms := len(idx.CommitmentIndexes)
+	if idx.LookupTableVars > 0 && numComms > 0 {
+		return nil, nil, ErrLookupsAndCommitmentsUnsupported
+	}
+	if len(idx.Qcp) != numComms || len(bComms) != numComms {
+		return nil, nil, errors.Errorf("hyperplonk: expected %d BSB22 commitments, got %d", numComms, len(bComms))
+	}
+	for d, bc := range bComms {
+		if len(bc.Table) != n {
+			return nil, nil, errors.Errorf("hyperplonk: BSB22 commitment %d table must have %d entries", d, n)
+		}
+	}
+	tr := start(idx, public)
+
+	proof := &Proof{}
+	var bChals []fr.Element
+	if numComms > 0 {
+		proof.BCommits = make([][]byte, numComms)
+		proof.BOOD = make([]fr.Element, numComms)
+		proof.QcpEvals = make([]fr.Element, numComms)
+		proof.BEvals = make([]fr.Element, numComms)
+		bChals = make([]fr.Element, numComms)
+		for d := range numComms {
+			proof.BCommits[d] = bComms[d].Bytes
+			tr.Append("b", proof.BCommits[d])
+			proof.BOOD[d] = bComms[d].OOD(tr.Challenge("b/ood"))
+			tr.AppendElements("b/ood/answer", proof.BOOD[d])
+			bChals[d] = BSB22Challenge(idx.Digest, public, d, proof.BCommits[:d+1])
+		}
+	}
+
+	// commit to the wires (the pad is among them) and answer the
+	// out-of-domain sample
+	wc := commit(w)
+	proof.WCommit = wc.Bytes
+	tr.Append("w", proof.WCommit)
+	proof.WOOD = wc.OOD(tr.Challenge("w/ood"))
+	tr.AppendElements("w/ood/answer", proof.WOOD)
+
+	need := (26 + 2*numComms) * n
+	ps := getProverScratch(need)
+	padLen := PadSizeWithLookups(idx.NumVars, idx.LookupTableVars)
+	if cap(ps.pad) < padLen {
+		ps.pad = make([]fr.Element, padLen)
+	}
+	pad := ps.pad[:padLen]
+	if cap(ps.buf) < need {
+		ps.buf = make([]fr.Element, need)
+	}
+	defer func() {
+		clear(ps.pad[:padLen])
+		buf := ps.buf[:need]
+		if need >= 1<<18 && par.Workers() > 1 {
+			par.Range(need, 1<<16, func(start, end int) {
+				clear(buf[start:end])
+			})
+		} else {
+			clear(buf)
+		}
+		putProverScratch(ps)
+	}()
+	col3 := w[3*n : 4*n]
+	for j := range padLen {
+		pad[j] = col3[PadRow(idx.NumVars, j)]
+	}
+	tape := cbip.NewProverTape(pad)
+	if err := run(tr, tape, idx.NumVars, proof, &proverSide{
+		idx:    idx,
+		w:      w,
+		public: public,
+		bComms: bComms,
+		bChals: bChals,
+		buf:    ps.buf[:need],
+		cheat:  testCheat,
+	}); err != nil {
+		return nil, nil, err
+	}
+
+	return proof, tr, nil
+}
+
+// VerifierScratch holds reusable backing memory for VerifyWithScratch.
+// The slices returned by VerifyWithScratch share memory with the scratch until
+// the next VerifyWithScratch call.
+type VerifierScratch struct {
+	v    verifierSide
+	tape cbip.Tape
+	tr   transcript.Transcript
+}
+
+// Verify checks the PIOP messages. It returns the evaluation claims and the
+// linear constraints on the pad that remain to be verified against the
+// commitments; the proof is valid only if all of them hold.
+//
+// Only NumVars, NbPublic and Digest of idx are used. The transcript is
+// returned so that the caller can continue with the opening proof.
+func Verify(idx *Index, public []fr.Element, proof *Proof) ([]Claim, []cbip.Affine, *transcript.Transcript, error) {
+	return VerifyWithScratch(&VerifierScratch{}, idx, public, proof)
+}
+
+// VerifyWithScratch is Verify reusing backing memory in sc across calls.
+func VerifyWithScratch(sc *VerifierScratch, idx *Index, public []fr.Element, proof *Proof) ([]Claim, []cbip.Affine, *transcript.Transcript, error) {
+	if len(public) != idx.NbPublic {
+		return nil, nil, nil, ErrPublicInputs
+	}
+	numComms := len(idx.CommitmentIndexes)
+	if numComms > MaxCommitments {
+		return nil, nil, nil, ErrCommitmentsUnsupported
+	}
+	if idx.LookupTableVars > 0 && numComms > 0 {
+		return nil, nil, nil, ErrLookupsAndCommitmentsUnsupported
+	}
+	if (idx.LookupTableVars > 0) != (proof.Lookup != nil) {
+		return nil, nil, nil, ErrProofShape
+	}
+	if len(proof.BCommits) != numComms || len(proof.BOOD) != numComms ||
+		len(proof.QcpEvals) != numComms || len(proof.BEvals) != numComms {
+		return nil, nil, nil, ErrProofShape
+	}
+	initTranscript(&sc.tr, idx, public)
+
+	var zb [MaxCommitments]fr.Element
+	var bChals [MaxCommitments]fr.Element
+	for d := range numComms {
+		sc.tr.Append("b", proof.BCommits[d])
+		zb[d] = sc.tr.Challenge("b/ood")
+		var boodBuf [1]fr.Element
+		boodBuf[0] = proof.BOOD[d]
+		sc.tr.AppendElements("b/ood/answer", boodBuf[:]...)
+		bChals[d] = BSB22Challenge(idx.Digest, public, d, proof.BCommits[:d+1])
+	}
+
+	sc.tr.Append("w", proof.WCommit)
+	zw := sc.tr.Challenge("w/ood")
+	var woodBuf [1]fr.Element
+	woodBuf[0] = proof.WOOD
+	sc.tr.AppendElements("w/ood/answer", woodBuf[:]...)
+
+	sc.v.reset(public, idx.NbPublic, idx.CommitmentIndexes, bChals[:numComms], idx.LookupTableVars)
+	sc.tape.Reset(PadSizeWithLookups(idx.NumVars, idx.LookupTableVars))
+	if err := run(&sc.tr, &sc.tape, idx.NumVars, proof, &sc.v); err != nil {
+		return nil, nil, nil, err
+	}
+	for d := range numComms {
+		sc.v.claims = append(sc.v.claims, Claim{Oracle: OracleB, OracleIdx: d, Value: proof.BOOD[d], OOD: true, Z: zb[d]})
+	}
+	sc.v.claims = append(sc.v.claims, Claim{Oracle: OracleW, Value: proof.WOOD, OOD: true, Z: zw})
+
+	return sc.v.claims, sc.v.cs.Linear, &sc.tr, nil
+}
