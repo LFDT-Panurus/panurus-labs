@@ -109,6 +109,10 @@ type MigrationCircuit struct {
 	// CommitmentScheme selects the in-circuit hash function for ValueHashIn.
 	// Empty selects params.DefaultCommitmentScheme ("poseidon2").
 	CommitmentScheme string
+
+	// UseLookups enables LogUp lookup tables (api.Commit / BSB22) for supported
+	// in-circuit hash functions such as SHA-256.
+	UseLookups bool
 }
 
 // Define encodes the MigrationCircuit constraints into the constraint system.
@@ -125,7 +129,7 @@ func (c *MigrationCircuit) Define(api frontend.API) error {
 	}
 
 	// ── Constraint Group 2: Salted Value Hash Integrity ─────────────────
-	vh, err := gadgets.ValueHashWithHash(api, c.CommitmentScheme, c.Value, c.ValueSalt)
+	vh, err := gadgets.ValueHashWithOptions(api, c.CommitmentScheme, gadgets.HashOptions{UseLookups: c.UseLookups}, c.Value, c.ValueSalt)
 	if err != nil {
 		return err
 	}

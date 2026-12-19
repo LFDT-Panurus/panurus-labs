@@ -7,24 +7,153 @@ package whir
 
 import (
 	"math/bits"
+	"runtime"
 	"sync"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 )
 
 // Size-bucketed pools for large temporary prover slices (codewords, Merkle
 // slabs, weight tables, salts). Bucket b holds slices of exact length 1<<b
-// (or (2<<b)-1 for Merkle slabs). Only slices up to 1<<22 elements (~128 MB
-// for fr slices, ~256 MB for Merkle digest slabs) are pooled.
+// (or (2<<b)-1 for Merkle slabs). Only slices up to 1<<24 elements (~512 MB
+// for fr slices) are pooled.
+//
+// For the largest codeword buckets (22 <= b <= 24, 128..512 MB), a small
+// bounded free-list (capacity 2 per bucket) retains wiped slices across GC
+// cycles so consecutive large proofs reuse already-mapped memory without
+// triggering repeated 512 MB OS allocations, page faults, and GC thrashing.
 const (
-	minPoolLog = 10 // 1024 elements
-	maxPoolLog = 22
+	minPoolLog       = 6 // 64 elements
+	maxPoolLog       = 24
+	minRetainPoolLog = 6 // retain wiped slices across GC to avoid sync.Pool interface-boxing allocs
 )
 
+func retainLimit(b int) int {
+	p := runtime.GOMAXPROCS(0)
+	if b <= 17 {
+		return max(16, 6*p)
+	}
+	if b <= 19 {
+		return max(12, 4*p)
+	}
+	if b <= 21 {
+		return max(4, p)
+	}
+
+	return 2
+}
+
+type frFreeList struct {
+	mu    sync.Mutex
+	items [][]fr.Element
+}
+
+func (l *frFreeList) get() []fr.Element {
+	l.mu.Lock()
+	n := len(l.items)
+	if n == 0 {
+		l.mu.Unlock()
+
+		return nil
+	}
+	s := l.items[n-1]
+	l.items[n-1] = nil
+	l.items = l.items[:n-1]
+	l.mu.Unlock()
+
+	return s
+}
+
+func (l *frFreeList) put(s []fr.Element, limit int) bool {
+	l.mu.Lock()
+	if len(l.items) >= limit {
+		l.mu.Unlock()
+
+		return false
+	}
+	l.items = append(l.items, s)
+	l.mu.Unlock()
+
+	return true
+}
+
+type digestFreeList struct {
+	mu    sync.Mutex
+	items [][]Digest
+}
+
+func (l *digestFreeList) get() []Digest {
+	l.mu.Lock()
+	n := len(l.items)
+	if n == 0 {
+		l.mu.Unlock()
+
+		return nil
+	}
+	s := l.items[n-1]
+	l.items[n-1] = nil
+	l.items = l.items[:n-1]
+	l.mu.Unlock()
+
+	return s
+}
+
+func (l *digestFreeList) put(s []Digest, limit int) bool {
+	l.mu.Lock()
+	if len(l.items) >= limit {
+		l.mu.Unlock()
+
+		return false
+	}
+	l.items = append(l.items, s)
+	l.mu.Unlock()
+
+	return true
+}
+
+type saltFreeList struct {
+	mu    sync.Mutex
+	items [][]byte
+}
+
+func (l *saltFreeList) get() []byte {
+	l.mu.Lock()
+	n := len(l.items)
+	if n == 0 {
+		l.mu.Unlock()
+
+		return nil
+	}
+	s := l.items[n-1]
+	l.items[n-1] = nil
+	l.items = l.items[:n-1]
+	l.mu.Unlock()
+
+	return s
+}
+
+func (l *saltFreeList) put(s []byte, limit int) bool {
+	l.mu.Lock()
+	if len(l.items) >= limit {
+		l.mu.Unlock()
+
+		return false
+	}
+	l.items = append(l.items, s)
+	l.mu.Unlock()
+
+	return true
+}
+
 var (
-	frPools     [maxPoolLog + 1]sync.Pool
-	digestPools [maxPoolLog + 1]sync.Pool
-	saltPools   [maxPoolLog + 1]sync.Pool
+	frPools        [maxPoolLog + 1]sync.Pool
+	frRetained     [maxPoolLog + 1]frFreeList
+	digestPools    [maxPoolLog + 1]sync.Pool
+	digestRetained [maxPoolLog + 1]digestFreeList
+	saltPools      [maxPoolLog + 1]sync.Pool
+	saltRetained   [maxPoolLog + 1]saltFreeList
 )
 
 // GetFrSlice returns a slice of length n from the size-bucketed pool when n is
@@ -36,16 +165,29 @@ func GetFrSlice(n int, zero bool) []fr.Element { return getFrSlice(n, zero) }
 // (never a sub-slice) to avoid aliasing across pool buckets.
 func PutFrSlice(s []fr.Element) { putFrSlice(s) }
 
+func clearFrParallel(s []fr.Element) {
+	if len(s) >= 1<<18 && par.Workers() > 1 {
+		par.Range(len(s), 1<<16, func(start, end int) {
+			clear(s[start:end])
+		})
+
+		return
+	}
+	clear(s)
+}
+
 func getFrSlice(n int, zero bool) []fr.Element {
 	if n >= 1<<minPoolLog && n <= 1<<maxPoolLog && n&(n-1) == 0 {
 		b := bits.TrailingZeros(uint(n))
-		if v := frPools[b].Get(); v != nil {
-			s := *v.(*[]fr.Element)
-			if zero {
-				clear(s)
+		if b >= minRetainPoolLog {
+			if s := frRetained[b].get(); s != nil {
+				// Retained slices are already cleared on putFrSlice.
+				return s
 			}
-
-			return s
+		}
+		if v := frPools[b].Get(); v != nil {
+			// Pooled slices are already cleared on putFrSlice.
+			return *v.(*[]fr.Element)
 		}
 	}
 
@@ -53,11 +195,13 @@ func getFrSlice(n int, zero bool) []fr.Element {
 }
 
 func putFrSlice(s []fr.Element) {
-	clear(s)
+	clearFrParallel(s)
 	n := cap(s)
-	if n >= 1<<minPoolLog && n <= 1<<maxPoolLog && n&(n-1) == 0 {
-		s = s[:n]
+	if len(s) == n && n >= 1<<minPoolLog && n <= 1<<maxPoolLog && n&(n-1) == 0 {
 		b := bits.TrailingZeros(uint(n))
+		if b >= minRetainPoolLog && frRetained[b].put(s, retainLimit(b)) {
+			return
+		}
 		frPools[b].Put(&s)
 	}
 }
@@ -67,8 +211,13 @@ func getDigestSlab(nbLeaves int) []Digest {
 		return nil
 	}
 	need := 2*nbLeaves - 1
-	if nbLeaves >= 1<<(minPoolLog-2) && nbLeaves <= 1<<maxPoolLog && nbLeaves&(nbLeaves-1) == 0 {
+	if nbLeaves >= 1<<minPoolLog && nbLeaves <= 1<<maxPoolLog && nbLeaves&(nbLeaves-1) == 0 {
 		b := bits.TrailingZeros(uint(nbLeaves))
+		if b >= minRetainPoolLog {
+			if s := digestRetained[b].get(); s != nil {
+				return s
+			}
+		}
 		if v := digestPools[b].Get(); v != nil {
 			return *v.(*[]Digest)
 		}
@@ -78,17 +227,25 @@ func getDigestSlab(nbLeaves int) []Digest {
 }
 
 func putDigestSlab(slab []Digest, nbLeaves int) {
-	if nbLeaves >= 1<<(minPoolLog-2) && nbLeaves <= 1<<maxPoolLog && nbLeaves&(nbLeaves-1) == 0 && cap(slab) == 2*nbLeaves-1 {
+	if nbLeaves >= 1<<minPoolLog && nbLeaves <= 1<<maxPoolLog && nbLeaves&(nbLeaves-1) == 0 && cap(slab) == 2*nbLeaves-1 {
 		slab = slab[:cap(slab)]
 		b := bits.TrailingZeros(uint(nbLeaves))
+		if b >= minRetainPoolLog && digestRetained[b].put(slab, retainLimit(b)) {
+			return
+		}
 		digestPools[b].Put(&slab)
 	}
 }
 
 func getSaltBuf(nbLeaves int) []byte {
 	need := SaltSize * nbLeaves
-	if nbLeaves >= 1<<(minPoolLog-2) && nbLeaves <= 1<<maxPoolLog && nbLeaves&(nbLeaves-1) == 0 {
+	if nbLeaves >= 1<<minPoolLog && nbLeaves <= 1<<maxPoolLog && nbLeaves&(nbLeaves-1) == 0 {
 		b := bits.TrailingZeros(uint(nbLeaves))
+		if b >= minRetainPoolLog {
+			if s := saltRetained[b].get(); s != nil {
+				return s
+			}
+		}
 		if v := saltPools[b].Get(); v != nil {
 			return *v.(*[]byte)
 		}
@@ -99,9 +256,45 @@ func getSaltBuf(nbLeaves int) []byte {
 
 func putSaltBuf(buf []byte, nbLeaves int) {
 	clear(buf)
-	if nbLeaves >= 1<<(minPoolLog-2) && nbLeaves <= 1<<maxPoolLog && nbLeaves&(nbLeaves-1) == 0 && cap(buf) == SaltSize*nbLeaves {
+	if nbLeaves >= 1<<minPoolLog && nbLeaves <= 1<<maxPoolLog && nbLeaves&(nbLeaves-1) == 0 && cap(buf) == SaltSize*nbLeaves {
 		buf = buf[:cap(buf)]
 		b := bits.TrailingZeros(uint(nbLeaves))
+		if b >= minRetainPoolLog && saltRetained[b].put(buf, retainLimit(b)) {
+			return
+		}
 		saltPools[b].Put(&buf)
 	}
+}
+
+var (
+	proofArenaMu   sync.Mutex
+	proofArenaFree []*proofArena
+)
+
+func getProofArena() *proofArena {
+	proofArenaMu.Lock()
+	if n := len(proofArenaFree); n > 0 {
+		a := proofArenaFree[n-1]
+		proofArenaFree[n-1] = nil
+		proofArenaFree = proofArenaFree[:n-1]
+		proofArenaMu.Unlock()
+
+		return a
+	}
+	proofArenaMu.Unlock()
+
+	return proofArenaPool.Get().(*proofArena)
+}
+
+func putProofArena(a *proofArena) {
+	limit := max(4, runtime.GOMAXPROCS(0))
+	proofArenaMu.Lock()
+	if len(proofArenaFree) < limit {
+		proofArenaFree = append(proofArenaFree, a)
+		proofArenaMu.Unlock()
+
+		return
+	}
+	proofArenaMu.Unlock()
+	proofArenaPool.Put(a)
 }

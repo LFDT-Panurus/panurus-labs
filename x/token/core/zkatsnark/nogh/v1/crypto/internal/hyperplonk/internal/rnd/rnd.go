@@ -9,6 +9,8 @@ SPDX-License-Identifier: Apache-2.0
 package rnd
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/binary"
 	"io"
@@ -124,24 +126,125 @@ func Element() (fr.Element, error) {
 	return res, nil
 }
 
+// BN254 scalar field modulus r in little-endian 64-bit limbs.
+const (
+	frMod0 = 0x43e1f593f0000001
+	frMod1 = 0x2833e84879b97091
+	frMod2 = 0xb85045b68181585d
+	frMod3 = 0x30644e72e131a029
+)
+
+func lessThanModulus(w0, w1, w2, w3 uint64) bool {
+	if w3 != frMod3 {
+		return w3 < frMod3
+	}
+	if w2 != frMod2 {
+		return w2 < frMod2
+	}
+	if w1 != frMod1 {
+		return w1 < frMod1
+	}
+
+	return w0 < frMod0
+}
+
+var (
+	aesChunkPool = sync.Pool{
+		New: func() any { return new([16384]byte) },
+	}
+	// zeroBuf is a read-only zeroed buffer passed as src to cipher.Stream.XORKeyStream
+	// so keystream generation never needs a separate clear(dst) pass beforehand.
+	zeroBuf [16384]byte
+)
+
+// fillAESCTR fills v with exact uniform random field elements using a fresh
+// per-call AES-256-CTR stream seeded with 256 bits from crypto/rand.Reader
+// and 254-bit rejection sampling (75.6% accept rate, zero field muls).
+// Because Montgomery scaling x -> x*R mod r is a bijection on [0, r), an exact
+// uniform 4-limb integer in [0, r) is already exact uniform in Montgomery form.
+func fillAESCTR(v []fr.Element) error {
+	var key [32]byte
+	defer clear(key[:])
+	if _, err := io.ReadFull(rand.Reader, key[:]); err != nil {
+		return err
+	}
+	blk, err := aes.NewCipher(key[:])
+	if err != nil {
+		return err
+	}
+	fillRange := func(start, end int) {
+		bufPtr := aesChunkPool.Get().(*[16384]byte)
+		defer func() {
+			clear(bufPtr[:])
+			aesChunkPool.Put(bufPtr)
+		}()
+		var iv [aes.BlockSize]byte
+		// Give each worker range a disjoint 2^32-block counter space.
+		binary.BigEndian.PutUint64(iv[0:8], uint64(start)) //nolint:gosec // start >= 0
+		stream := cipher.NewCTR(blk, iv[:])
+		buf := bufPtr[:]
+		pos := len(buf)
+		for i := start; i < end; {
+			if pos+32 > len(buf) {
+				stream.XORKeyStream(buf, zeroBuf[:])
+				pos = 0
+			}
+			w0 := binary.LittleEndian.Uint64(buf[pos : pos+8])
+			w1 := binary.LittleEndian.Uint64(buf[pos+8 : pos+16])
+			w2 := binary.LittleEndian.Uint64(buf[pos+16 : pos+24])
+			w3 := binary.LittleEndian.Uint64(buf[pos+24:pos+32]) & 0x3fffffffffffffff
+			pos += 32
+			if lessThanModulus(w0, w1, w2, w3) {
+				v[i] = fr.Element{w0, w1, w2, w3}
+				i++
+			}
+		}
+	}
+	workers := par.Workers()
+	if len(v) < 2*1024 || workers <= 1 {
+		fillRange(0, len(v))
+
+		return nil
+	}
+	minChunk := max(1024, len(v)/(2*workers))
+	par.Range(len(v), minChunk, fillRange)
+
+	return nil
+}
+
 // Fill sets every element of v to a fresh random value, each as Element
-// does. The bytes are read in one call and in order; only the reduction
-// modulo the field size is done in parallel.
+// does. When Reader is crypto/rand.Reader, a fresh per-call AES-256-CTR CSPRNG
+// seeded from crypto/rand expands the random bytes in L1D-resident chunks
+// (in parallel when workers are available). Custom test Readers are read
+// sequentially in exact order.
 func Fill(v []fr.Element) error {
 	if len(v) == 0 {
+		return nil
+	}
+	if Reader == rand.Reader && len(v) >= 64 {
+		return fillAESCTR(v)
+	}
+	if len(v) < 2*(1<<10) || par.Workers() <= 1 {
+		const chunk = 1024
+		var buf [48 * chunk]byte
+		defer clear(buf[:])
+		for off := 0; off < len(v); off += chunk {
+			n := min(chunk, len(v)-off)
+			raw := buf[:48*n]
+			if _, err := io.ReadFull(Reader, raw); err != nil {
+				return err
+			}
+			for i := range n {
+				v[off+i] = reduce48(raw[48*i : 48*i+48])
+			}
+		}
+
 		return nil
 	}
 	buf, bucket := getRndBuf(48 * len(v))
 	defer putRndBuf(buf, bucket)
 	if _, err := io.ReadFull(Reader, buf); err != nil {
 		return err
-	}
-	if len(v) < 2*(1<<10) || par.Workers() <= 1 {
-		for i := range v {
-			v[i] = reduce48(buf[48*i : 48*i+48])
-		}
-
-		return nil
 	}
 	par.Range(len(v), 1<<10, func(start, end int) {
 		for i := start; i < end; i++ {
@@ -154,6 +257,46 @@ func Fill(v []fr.Element) error {
 
 // Bytes fills b with random bytes.
 func Bytes(b []byte) error {
+	if len(b) == 0 {
+		return nil
+	}
+	if Reader == rand.Reader && len(b) >= 256 {
+		var key [32]byte
+		defer clear(key[:])
+		if _, err := io.ReadFull(rand.Reader, key[:]); err != nil {
+			return err
+		}
+		blk, err := aes.NewCipher(key[:])
+		if err != nil {
+			return err
+		}
+		const blockBytes = 4096 // multiple of aes.BlockSize (16)
+		fillChunk := func(start, end int) {
+			var iv [aes.BlockSize]byte
+			binary.BigEndian.PutUint64(iv[8:], uint64(start)/aes.BlockSize) //nolint:gosec // start >= 0
+			stream := cipher.NewCTR(blk, iv[:])
+			sub := b[start:end]
+			for off := 0; off < len(sub); off += len(zeroBuf) {
+				n := min(len(zeroBuf), len(sub)-off)
+				stream.XORKeyStream(sub[off:off+n], zeroBuf[:n])
+			}
+		}
+		workers := par.Workers()
+		if len(b) < 2*blockBytes || workers <= 1 {
+			fillChunk(0, len(b))
+
+			return nil
+		}
+		nBlocks := (len(b) + blockBytes - 1) / blockBytes
+		minBlocks := max(1, nBlocks/(2*workers))
+		par.Range(nBlocks, minBlocks, func(bStart, bEnd int) {
+			s := bStart * blockBytes
+			e := min(bEnd*blockBytes, len(b))
+			fillChunk(s, e)
+		})
+
+		return nil
+	}
 	_, err := io.ReadFull(Reader, b)
 
 	return err

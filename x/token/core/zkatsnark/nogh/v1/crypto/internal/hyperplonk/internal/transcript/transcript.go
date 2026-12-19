@@ -196,18 +196,26 @@ func (t *Transcript) AppendElements(label string, xs ...fr.Element) {
 		return
 	}
 	h := t.hash()
-	t.buf = append(t.buf[:0], tagAbsorb)
-	t.buf = append(t.buf, t.state[:]...)
-	_, _ = h.Write(t.buf)
+	var hdr [1 + sha256.Size]byte
+	hdr[0] = tagAbsorb
+	copy(hdr[1:], t.state[:])
+	_, _ = h.Write(hdr[:])
 	t.writeLenPrefixedStr(h, label)
-	var n [8]byte
-	binary.BigEndian.PutUint64(n[:], uint64(dataLen))
-	t.buf = append(t.buf[:0], n[:]...)
+	var chunk [8 + 16*fr.Bytes]byte
+	binary.BigEndian.PutUint64(chunk[:8], uint64(dataLen))
+	off := 8
 	for i := range xs {
+		if off+fr.Bytes > len(chunk) {
+			_, _ = h.Write(chunk[:off])
+			off = 0
+		}
 		b := xs[i].Bytes()
-		t.buf = append(t.buf, b[:]...)
+		copy(chunk[off:off+fr.Bytes], b[:])
+		off += fr.Bytes
 	}
-	_, _ = h.Write(t.buf)
+	if off > 0 {
+		_, _ = h.Write(chunk[:off])
+	}
 	h.Sum(t.state[:0])
 }
 

@@ -10,8 +10,6 @@ package whir
 import "github.com/consensys/gnark-crypto/ecc/bn254/fr"
 
 // BN254 scalar field modulus q and 2*q, referenced by fft_arm64.s.
-//
-//nolint:unused // referenced from fft_arm64.s
 var (
 	//lint:ignore U1000 referenced from fft_arm64.s
 	frModulus = fr.Element{
@@ -33,10 +31,13 @@ var (
 func mulVecLazyAsm(dst, src, tw *fr.Element, n int)
 
 //go:noescape
-func mulByConstLazyAsm(a, c *fr.Element, n int)
+func fromMontLazyAsm(a *fr.Element, n int)
 
 //go:noescape
-func difStageLazyAsm(a, b, tw *fr.Element, m int)
+func difStageRadix4LazyRangeAsm(a, tw0, tw1 *fr.Element, strideBytes, start, count int)
+
+//go:noescape
+func difStageRadix4LazyBlocksAsm(a, tw0, tw1 *fr.Element, strideBytes, q, numBlocks int)
 
 //go:noescape
 func difStage4LazyAsm(a, tw *fr.Element, n int)
@@ -51,7 +52,16 @@ func subVecInPlaceAsm(dst, src *fr.Element, n int)
 func addScaledVecAsm(dst, src, scalar *fr.Element, n int)
 
 //go:noescape
-func innerProdAsm(a, b *fr.Element, n int, out *fr.Element)
+func addScaledVec2Asm(dst, s0, c0, s1, c1 *fr.Element, n int)
+
+//go:noescape
+func subBottom3StagesAsm(a *fr.Element, n int)
+
+func subBottom3Stages(a []fr.Element) {
+	if len(a) >= 8 {
+		subBottom3StagesAsm(&a[0], len(a)&^7)
+	}
+}
 
 func subVecInPlace(dst, src []fr.Element) {
 	if len(dst) > 0 {
@@ -67,14 +77,12 @@ func addScaledVec(dst, src []fr.Element, scalar *fr.Element) {
 	}
 }
 
-func innerProd(a, b []fr.Element) fr.Element {
-	var out fr.Element
-	if len(a) > 0 {
-		_ = b[len(a)-1]
-		innerProdAsm(&a[0], &b[0], len(a), &out)
+func addScaledVec2(dst, s0 []fr.Element, c0 *fr.Element, s1 []fr.Element, c1 *fr.Element) {
+	if len(dst) > 0 {
+		_ = s0[len(dst)-1]
+		_ = s1[len(dst)-1]
+		addScaledVec2Asm(&dst[0], &s0[0], c0, &s1[0], c1, len(dst))
 	}
-
-	return out
 }
 
 func mulVecLazy(dst, src, tw []fr.Element) {
@@ -85,10 +93,25 @@ func mulVecLazy(dst, src, tw []fr.Element) {
 	}
 }
 
-func mulByConstLazy(a []fr.Element, c *fr.Element) {
+func fromMontLazy(a []fr.Element) {
 	if len(a) > 0 {
-		mulByConstLazyAsm(&a[0], c, len(a))
+		fromMontLazyAsm(&a[0], len(a))
 	}
+}
+
+// hasRadix4Range reports whether difStageRadix4LazyRange is supported natively.
+const hasRadix4Range = true
+
+// difStageRadix4LazyRange runs two fused lazy DIF stages on a[0..4q-1] for
+// butterfly indices [start, start+count).
+func difStageRadix4LazyRange(a, tw0, tw1 []fr.Element, start, count int) {
+	if count <= 0 {
+		return
+	}
+	q := len(a) >> 2
+	_ = tw0[q+start+count-1]
+	_ = tw1[start+count-1]
+	difStageRadix4LazyRangeAsm(&a[0], &tw0[0], &tw1[0], q<<5, start, count)
 }
 
 // difFFTLazy computes an in-place single-threaded DIF FFT on a (len(a) a power
@@ -100,27 +123,30 @@ func difFFTLazy(a []fr.Element, twiddles [][]fr.Element, stage int) {
 	if n < 4 || n&(n-1) != 0 {
 		panic("whir: difFFTLazy requires power-of-two length >= 4")
 	}
-	if n > 256 {
-		m := n >> 1
-		_ = twiddles[stage][m-1]
-		difStageLazyAsm(&a[0], &a[m], &twiddles[stage][0], m)
-		difFFTLazy(a[:m], twiddles, stage+1)
-		difFFTLazy(a[m:], twiddles, stage+1)
+	if n > 1024 {
+		q := n >> 2
+		_ = twiddles[stage][2*q-1]
+		_ = twiddles[stage+1][q-1]
+		difStageRadix4LazyRangeAsm(&a[0], &twiddles[stage][0], &twiddles[stage+1][0], q<<5, 0, q)
+		difFFTLazy(a[0:q], twiddles, stage+2)
+		difFFTLazy(a[q:2*q], twiddles, stage+2)
+		difFFTLazy(a[2*q:3*q], twiddles, stage+2)
+		difFFTLazy(a[3*q:4*q], twiddles, stage+2)
 
 		return
 	}
-	// L1-resident kernel for n <= 256.
+	// L1-resident kernel for n <= 1024 (32 KB).
 	s := stage
-	for blk := n; blk >= 16; blk >>= 1 {
-		m := blk >> 1
-		_ = twiddles[s][m-1]
-		tw := &twiddles[s][0]
-		for off := 0; off < n; off += blk {
-			difStageLazyAsm(&a[off], &a[off+m], tw, m)
-		}
-		s++
+	blk := n
+	for blk >= 16 {
+		q := blk >> 2
+		_ = twiddles[s][2*q-1]
+		_ = twiddles[s+1][q-1]
+		difStageRadix4LazyBlocksAsm(&a[0], &twiddles[s][0], &twiddles[s+1][0], q<<5, q, n/blk)
+		blk >>= 2
+		s += 2
 	}
-	if n >= 8 {
+	if blk == 8 {
 		_ = twiddles[s][3]
 		difStage4LazyAsm(&a[0], &twiddles[s][0], n)
 		s++

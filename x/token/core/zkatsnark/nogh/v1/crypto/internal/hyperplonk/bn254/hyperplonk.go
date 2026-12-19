@@ -90,8 +90,10 @@ SPDX-License-Identifier: Apache-2.0
 package hyperplonk
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"math/big"
 	"runtime"
 	"sync"
 
@@ -101,17 +103,28 @@ import (
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr/polynomial"
 	"github.com/consensys/gnark/backend"
 	"github.com/consensys/gnark/backend/witness"
+	"github.com/consensys/gnark/constraint"
 	cs "github.com/consensys/gnark/constraint/bn254"
+	"github.com/consensys/gnark/constraint/solver"
+	fcs "github.com/consensys/gnark/frontend/cs"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/cbip"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/piop"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/rnd"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/whir"
 )
 
-// Fixed parameters (docs/hyperplonk/PLAN.md, D1, D7).
+// Fixed and default parameters (docs/hyperplonk/PLAN.md, D1, D7).
 const (
-	logInvRate   = 3   // ρ = 1/8
+	// DefaultLogInvRate is the default WHIR log2(1/ρ) = 3 (ρ = 1/8).
+	DefaultLogInvRate = 3
+	// MinLogInvRate is the minimum supported WHIR log2(1/ρ) = 1 (ρ = 1/2).
+	MinLogInvRate = 1
+	// MaxLogInvRate is the maximum supported WHIR log2(1/ρ) = 3 (ρ = 1/8).
+	MaxLogInvRate = 3
+
 	folding      = 4   // k
 	securityBits = 128 // every round-by-round error ≤ 2^−128
 )
@@ -125,6 +138,9 @@ const (
 	// Johnson gives smaller proofs and rests in addition on ePrint 2025/2110
 	// and 2025/2051 (preprints, proofs not checked by us).
 	Johnson = whir.Johnson
+	// Capacity gives the smallest proofs and fastest verification by assuming
+	// conjectured list-decoding capacity (BCIKS20 Conj. 8.4 / WHIR §6.2).
+	Capacity = whir.Capacity
 )
 
 // The committed polynomials, in commitment order.
@@ -139,22 +155,51 @@ const (
 // ErrCommitmentsUnsupported is returned by Setup for circuits using api.Commit.
 var ErrCommitmentsUnsupported = piop.ErrCommitmentsUnsupported
 
+// ErrLookupsAndCommitmentsUnsupported is returned by SetupWithLookups when a
+// circuit combines BSB22 commitments with native LogUp-GKR lookups.
+var ErrLookupsAndCommitmentsUnsupported = piop.ErrLookupsAndCommitmentsUnsupported
+
 var (
+	// ErrInvalidProof is returned when a proof fails structural or cryptographic verification.
 	ErrInvalidProof = errors.New("hyperplonk: malformed proof")
-	ErrTooLarge     = errors.New("hyperplonk: circuit too large")
-	ErrEvaluation   = errors.New("hyperplonk: a value used by the PIOP differs from the opened value")
-	ErrConstraint   = errors.New("hyperplonk: the committed pad does not satisfy the verifier's constraints")
+	// ErrTooLarge is returned when a circuit exceeds the maximum supported domain size.
+	ErrTooLarge = errors.New("hyperplonk: circuit too large")
+	// ErrEvaluation is returned when an opened polynomial evaluation disagrees with the PIOP claim.
+	ErrEvaluation = errors.New("hyperplonk: a value used by the PIOP differs from the opened value")
+	// ErrConstraint is returned when the committed CBIP pad fails the verifier's linear constraints.
+	ErrConstraint = errors.New("hyperplonk: the committed pad does not satisfy the verifier's constraints")
+	// ErrInvalidLogInvRate is returned when a WHIR logInvRate is outside [MinLogInvRate, MaxLogInvRate].
+	ErrInvalidLogInvRate = errors.New("hyperplonk: invalid WHIR logInvRate")
 )
+
+// SetupOptions configures SetupWithOptions.
+type SetupOptions struct {
+	Regime     Regime
+	LogInvRate int // 0 selects DefaultLogInvRate (3); supported values are 1, 2, 3
+}
 
 // VerifyingKey is what the verifier needs: sizes, the commitment to the
 // preprocessed polynomials, and a digest binding all of it.
 type VerifyingKey struct {
-	NumVars  int // μ: the circuit has 2^μ rows
-	NbPublic int
-	Regime   Regime
-	Circuit  [sha256.Size]byte // hash of the preprocessed tables
-	Root     whir.Digest       // commitment to Q and S
-	Digest   [sha256.Size]byte // binds all fields above; derived, not serialized
+	NumVars                     int // μ: the circuit has 2^μ rows
+	NbPublic                    int
+	Regime                      Regime
+	LogInvRate                  int               // log₂(1/ρ₀); 0 means DefaultLogInvRate (3)
+	Circuit                     [sha256.Size]byte // hash of the preprocessed tables
+	Root                        whir.Digest       // commitment to Q, C, S (and packed Qcp when present; C packs LuQ/LuT when LookupTableVars > 0)
+	CommitmentConstraintIndexes []int             // BSB22 commitment constraint indexes (nil when none)
+	LookupTableVars             int               // k_T: native lookup table has 2^k_T entries (0 when disabled)
+	Digest                      [sha256.Size]byte // binds all fields above; derived, not serialized
+}
+
+// EffectiveLogInvRate returns the WHIR log₂(1/ρ₀) for this verifying key,
+// mapping the zero value to DefaultLogInvRate (3).
+func (vk *VerifyingKey) EffectiveLogInvRate() int {
+	if vk.LogInvRate == 0 {
+		return DefaultLogInvRate
+	}
+
+	return vk.LogInvRate
 }
 
 // maxCachedRoots caps the number of distinct VerifyingKey roots whose verified
@@ -163,17 +208,23 @@ type VerifyingKey struct {
 // evicted FIFO so synthetic keys cannot permanently exhaust the cache.
 const maxCachedRoots = 16
 
+type rootCacheKey struct {
+	root   whir.Digest
+	leaves int
+}
+
 var rootCacheStore = struct {
 	mu      sync.RWMutex
-	entries map[whir.Digest]*whir.RootCache
-	order   []whir.Digest
+	entries map[rootCacheKey]*whir.RootCache
+	order   []rootCacheKey
 }{
-	entries: make(map[whir.Digest]*whir.RootCache, maxCachedRoots),
+	entries: make(map[rootCacheKey]*whir.RootCache, maxCachedRoots),
 }
 
 func (vk *VerifyingKey) getRootCache(params whir.Params) *whir.RootCache {
+	key := rootCacheKey{root: vk.Root, leaves: params.Rounds[0].Leaves()}
 	rootCacheStore.mu.RLock()
-	rc := rootCacheStore.entries[vk.Root]
+	rc := rootCacheStore.entries[key]
 	rootCacheStore.mu.RUnlock()
 	if rc != nil {
 		return rc
@@ -181,7 +232,7 @@ func (vk *VerifyingKey) getRootCache(params whir.Params) *whir.RootCache {
 
 	rootCacheStore.mu.Lock()
 	defer rootCacheStore.mu.Unlock()
-	if rc = rootCacheStore.entries[vk.Root]; rc != nil {
+	if rc = rootCacheStore.entries[key]; rc != nil {
 		return rc
 	}
 	if len(rootCacheStore.order) >= maxCachedRoots {
@@ -190,9 +241,9 @@ func (vk *VerifyingKey) getRootCache(params whir.Params) *whir.RootCache {
 		rootCacheStore.order = rootCacheStore.order[:len(rootCacheStore.order)-1]
 		delete(rootCacheStore.entries, oldest)
 	}
-	rc = whir.NewRootCache(vk.Root, params.Rounds[0].Leaves())
-	rootCacheStore.entries[vk.Root] = rc
-	rootCacheStore.order = append(rootCacheStore.order, vk.Root)
+	rc = whir.NewRootCache(key.root, key.leaves)
+	rootCacheStore.entries[key] = rc
+	rootCacheStore.order = append(rootCacheStore.order, key)
 
 	return rc
 }
@@ -226,21 +277,23 @@ func (p *Proof) Release() {
 	}
 }
 
-// cachedParams caches WHIR parameters for valid (regime, numVars) pairs so
-// Verify does not recompute NewParams/Check on every call.
-var cachedParams = func() [2][MaxLogSize + 3]struct {
+// cachedParams caches WHIR parameters for valid (regime, logInvRate, numVars)
+// triples so Verify does not recompute NewParams/Check on every call.
+var cachedParams = func() [3][MaxLogInvRate + 1][MaxLogSize + 3]struct {
 	p  whir.Params
 	ok bool
 } {
-	var table [2][MaxLogSize + 3]struct {
+	var table [3][MaxLogInvRate + 1][MaxLogSize + 3]struct {
 		p  whir.Params
 		ok bool
 	}
-	for reg := range 2 {
-		for m := range len(table[reg]) {
-			if p, err := whir.NewParams(m, logInvRate, folding, securityBits, Regime(reg)); err == nil {
-				table[reg][m].p = p
-				table[reg][m].ok = true
+	for reg := range 3 {
+		for rate := MinLogInvRate; rate <= MaxLogInvRate; rate++ {
+			for m := range len(table[reg][rate]) {
+				if p, err := whir.NewParams(m, rate, folding, securityBits, Regime(reg)); err == nil {
+					table[reg][rate][m].p = p
+					table[reg][rate][m].ok = true
+				}
 			}
 		}
 	}
@@ -250,13 +303,17 @@ var cachedParams = func() [2][MaxLogSize + 3]struct {
 
 // params returns the WHIR parameters: all polynomials have μ+2 variables.
 func (vk *VerifyingKey) params() (whir.Params, error) {
+	rate := vk.EffectiveLogInvRate()
+	if rate < MinLogInvRate || rate > MaxLogInvRate {
+		return whir.Params{}, ErrInvalidLogInvRate
+	}
 	m := vk.NumVars + 2
-	if (vk.Regime == UniqueDecoding || vk.Regime == Johnson) && m >= 0 && m < len(cachedParams[vk.Regime]) {
-		if entry := cachedParams[vk.Regime][m]; entry.ok {
+	if (vk.Regime == UniqueDecoding || vk.Regime == Johnson || vk.Regime == Capacity) && m >= 0 && m < len(cachedParams[vk.Regime][rate]) {
+		if entry := cachedParams[vk.Regime][rate][m]; entry.ok {
 			return entry.p, nil
 		}
 	}
-	p, err := whir.NewParams(m, logInvRate, folding, securityBits, vk.Regime)
+	p, err := whir.NewParams(m, rate, folding, securityBits, vk.Regime)
 	if err != nil {
 		return p, ErrTooLarge
 	}
@@ -268,14 +325,35 @@ func (vk *VerifyingKey) params() (whir.Params, error) {
 // first thing absorbed into the transcript.
 func (vk *VerifyingKey) digest() [sha256.Size]byte {
 	h := sha256.New()
-	h.Write([]byte("gnark/hyperplonk/bn254/vk/v7"))
+	switch {
+	case vk.LookupTableVars > 0:
+		h.Write([]byte("gnark/hyperplonk/bn254/vk/v10"))
+	case len(vk.CommitmentConstraintIndexes) > 0:
+		h.Write([]byte("gnark/hyperplonk/bn254/vk/v8"))
+	default:
+		h.Write([]byte("gnark/hyperplonk/bn254/vk/v7"))
+	}
 	var hdr [48]byte
-	for i, v := range []int{vk.NumVars, vk.NbPublic, int(vk.Regime), logInvRate, folding, securityBits} {
+	for i, v := range []int{vk.NumVars, vk.NbPublic, int(vk.Regime), vk.EffectiveLogInvRate(), folding, securityBits} {
 		binary.BigEndian.PutUint64(hdr[8*i:], uint64(v)) //nolint:gosec // non-negative and bounded by the circuit size
 	}
 	h.Write(hdr[:])
 	h.Write(vk.Circuit[:])
 	h.Write(vk.Root[:])
+	if len(vk.CommitmentConstraintIndexes) > 0 {
+		var u64 [8]byte
+		binary.BigEndian.PutUint64(u64[:], uint64(len(vk.CommitmentConstraintIndexes)))
+		h.Write(u64[:])
+		for _, ci := range vk.CommitmentConstraintIndexes {
+			binary.BigEndian.PutUint64(u64[:], uint64(ci)) //nolint:gosec // non-negative and bounded by the circuit size
+			h.Write(u64[:])
+		}
+	}
+	if vk.LookupTableVars > 0 {
+		var u64 [8]byte
+		binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupTableVars))
+		h.Write(u64[:])
+	}
 	var d [sha256.Size]byte
 	h.Sum(d[:0])
 
@@ -286,7 +364,13 @@ func (vk *VerifyingKey) digest() [sha256.Size]byte {
 //
 //lint:ignore U1000 used by tests
 func (vk *VerifyingKey) index() *piop.Index {
-	return &piop.Index{NumVars: vk.NumVars, NbPublic: vk.NbPublic, Digest: vk.Digest}
+	return &piop.Index{
+		NumVars:           vk.NumVars,
+		NbPublic:          vk.NbPublic,
+		CommitmentIndexes: vk.CommitmentConstraintIndexes,
+		LookupTableVars:   vk.LookupTableVars,
+		Digest:            vk.Digest,
+	}
 }
 
 // Blinding of W (zero-knowledge encoding: ePrint 2026/391, Prop. 3.19;
@@ -299,9 +383,9 @@ func (vk *VerifyingKey) index() *piop.Index {
 // minRows is the least number of rows n for which n − p exceeds what an
 // opening reveals of W through the blinded coefficients: the leaves opened in
 // the first iteration and blindingSlack further values.
-func minRows(regime Regime) (int, error) {
+func minRows(regime Regime, logRate int) (int, error) {
 	for mu := 1; mu <= 20; mu++ {
-		p, err := whir.NewParams(mu+2, logInvRate, folding, securityBits, regime)
+		p, err := whir.NewParams(mu+2, logRate, folding, securityBits, regime)
 		if err != nil {
 			return 0, err
 		}
@@ -314,8 +398,9 @@ func minRows(regime Regime) (int, error) {
 }
 
 // blindingSlack bounds the number of values revealed through the blinded
-// coefficients besides the opened leaves: the two out-of-domain values and
-// the values of W at the points (r, 1, 1) and q (4 in all).
+// coefficients besides the opened leaves: the two out-of-domain values, the
+// values of W at the points (r, 1, 1) and q, and (when native lookups are
+// active) the three col-3 LuT table evaluation points (7 in all).
 const blindingSlack = 16
 
 // rotate returns the table of P'(X, Y) = P(Y, X) for a table of 4n entries
@@ -337,12 +422,24 @@ func rotatePooled(t polynomial.MultiLin) polynomial.MultiLin {
 	n := len(t) / 4
 	out := polynomial.MultiLin(whir.GetFrSlice(len(t), false))
 	t0, t1, t2, t3 := t[0:n], t[n:2*n], t[2*n:3*n], t[3*n:4*n]
-	for i := range n {
-		base := 4 * i
-		out[base] = t0[i]
-		out[base+1] = t1[i]
-		out[base+2] = t2[i]
-		out[base+3] = t3[i]
+	if n < 2*1024 || par.Workers() <= 1 {
+		for i := range n {
+			base := 4 * i
+			out[base] = t0[i]
+			out[base+1] = t1[i]
+			out[base+2] = t2[i]
+			out[base+3] = t3[i]
+		}
+	} else {
+		par.Range(n, 1024, func(start, end int) {
+			for i := start; i < end; i++ {
+				base := 4 * i
+				out[base] = t0[i]
+				out[base+1] = t1[i]
+				out[base+2] = t2[i]
+				out[base+3] = t3[i]
+			}
+		})
 	}
 
 	return out
@@ -362,15 +459,64 @@ func rotatePoint(p []fr.Element) []fr.Element {
 // Setup preprocesses the circuit. There is no trusted setup: everything is
 // derived from the circuit, and the verifying key can be recomputed by anyone.
 func Setup(spr *cs.SparseR1CS, regime Regime) (*ProvingKey, *VerifyingKey, error) {
-	rows, err := minRows(regime)
+	return SetupWithLookups(spr, nil, regime)
+}
+
+// SetupWithLookups preprocesses a circuit with optional native LogUp-GKR
+// lookup tables and queries from spec using the default WHIR rate (logInvRate=3).
+// When spec is nil or has no queries, it produces byte-for-byte identical keys to Setup.
+func SetupWithLookups(spr *cs.SparseR1CS, spec *nativelookup.Spec, regime Regime) (*ProvingKey, *VerifyingKey, error) {
+	return SetupWithOptions(spr, spec, SetupOptions{Regime: regime})
+}
+
+// SetupWithOptions preprocesses a circuit with optional native LogUp-GKR
+// lookup tables and configurable WHIR parameters.
+func SetupWithOptions(spr *cs.SparseR1CS, spec *nativelookup.Spec, opts SetupOptions) (*ProvingKey, *VerifyingKey, error) {
+	logRate := opts.LogInvRate
+	if logRate == 0 {
+		logRate = DefaultLogInvRate
+	}
+	if logRate < MinLogInvRate || logRate > MaxLogInvRate {
+		return nil, nil, errors.Wrapf(ErrInvalidLogInvRate, "got %d, want [%d, %d]", logRate, MinLogInvRate, MaxLogInvRate)
+	}
+	regime := opts.Regime
+	rows, err := minRows(regime, logRate)
 	if err != nil {
 		return nil, nil, err
 	}
-	idx, err := piop.NewIndex(spr, rows)
-	if err != nil {
-		return nil, nil, err
+	var idx *piop.Index
+	for {
+		idx, err = piop.NewIndexWithLookups(spr, spec, rows)
+		if err != nil {
+			return nil, nil, err
+		}
+		if idx.LookupTableVars == 0 {
+			break
+		}
+		p, err := whir.NewParams(idx.NumVars+2, logRate, folding, securityBits, regime)
+		if err != nil {
+			return nil, nil, ErrTooLarge
+		}
+		// Ensure the contiguous uniform random block of column 3 codeword
+		// coefficients [3n + 2*2^k_T, 4n) exceeds the WHIR opening leakage.
+		if (1<<idx.NumVars)-2*(1<<idx.LookupTableVars) >= p.Rounds[0].Queries<<p.Rounds[0].Fold+blindingSlack {
+			break
+		}
+		rows = 1 << (idx.NumVars + 1)
 	}
-	vk := &VerifyingKey{NumVars: idx.NumVars, NbPublic: idx.NbPublic, Regime: regime, Circuit: idx.Digest}
+	var commIdxs []int
+	if len(idx.CommitmentIndexes) > 0 {
+		commIdxs = append([]int(nil), idx.CommitmentIndexes...)
+	}
+	vk := &VerifyingKey{
+		NumVars:                     idx.NumVars,
+		NbPublic:                    idx.NbPublic,
+		Regime:                      regime,
+		LogInvRate:                  logRate,
+		Circuit:                     idx.Digest,
+		CommitmentConstraintIndexes: commIdxs,
+		LookupTableVars:             idx.LookupTableVars,
+	}
 	pk := &ProvingKey{Vk: vk, index: idx}
 	if err := pk.commit(); err != nil {
 		return nil, nil, err
@@ -382,7 +528,9 @@ func Setup(spr *cs.SparseR1CS, regime Regime) (*ProvingKey, *VerifyingKey, error
 	return pk, vk, nil
 }
 
-// commit builds and commits to the polynomials Q and S of the index.
+// commit builds and commits to the polynomials Q, C, S (and packed Qcp when
+// present) of the index. When native lookups are active, LuQ and LuT are
+// packed into columns 1-3 of C.
 func (pk *ProvingKey) commit() error {
 	idx := pk.index
 	params, err := pk.Vk.params()
@@ -397,7 +545,43 @@ func (pk *ProvingKey) commit() error {
 		q[4*i], q[4*i+1], q[4*i+2], q[4*i+3] = idx.QL[i], idx.QR[i], idx.QM[i], idx.QO[i]
 		qc[4*i] = idx.QC[i]
 	}
-	pk.committed, err = whir.Commit(params, q, qc, rotate(idx.Sigma))
+	if idx.LookupTableVars > 0 {
+		if idx.LookupTableVars > idx.NumVars-2 {
+			return ErrInvalidKey
+		}
+		for i := range n {
+			qc[4*i+1] = idx.QLuSel[i]
+			qc[4*i+2] = idx.QLuTID[i]
+		}
+		nT := 1 << idx.LookupTableVars
+		for j := range nT {
+			qc[4*j+3] = idx.TableID[j]
+			qc[4*(nT+j)+3] = idx.TableKey[j]
+			qc[4*(2*nT+j)+3] = idx.TableVal[j]
+		}
+		pk.committed, err = whir.Commit(params, q, qc, rotate(idx.Sigma))
+
+		return err
+	}
+	if len(idx.Qcp) == 0 {
+		pk.committed, err = whir.Commit(params, q, qc, rotate(idx.Sigma))
+
+		return err
+	}
+	qcpPolys := (len(idx.Qcp) + 3) / 4
+	tables := make([]polynomial.MultiLin, 0, 3+qcpPolys)
+	tables = append(tables, q, qc, rotate(idx.Sigma))
+	for k := 0; k < len(idx.Qcp); k += 4 {
+		packed := make(polynomial.MultiLin, 4*n)
+		for c := 0; c < 4 && k+c < len(idx.Qcp); c++ {
+			src := idx.Qcp[k+c]
+			for i := range n {
+				packed[4*i+c] = src[i]
+			}
+		}
+		tables = append(tables, packed)
+	}
+	pk.committed, err = whir.Commit(params, tables...)
 
 	return err
 }
@@ -421,15 +605,17 @@ type claimRef struct {
 }
 
 type verifyScratch struct {
-	piopSc    piop.VerifierScratch
-	idx       piop.Index
-	points    [][]fr.Element
-	ptArena   []fr.Element
-	refs      []claimRef
-	mergedT   []fr.Element
-	padForm   whir.Form
-	forms     []whir.Form
-	formTerms []whir.Term
+	piopSc       piop.VerifierScratch
+	idx          piop.Index
+	points       [][]fr.Element
+	ptArena      []fr.Element
+	refs         []claimRef
+	mergedT      []fr.Element
+	padForm      whir.Form
+	forms        []whir.Form
+	formTerms    []whir.Term
+	blindedPt    []fr.Element
+	blindedTerms [2]whir.Term
 }
 
 var verifyScratchPool = sync.Pool{
@@ -438,11 +624,13 @@ var verifyScratchPool = sync.Pool{
 
 //lint:ignore U1000 used by tests
 func statement(claims []piop.Claim, linear []cbip.Affine, rho fr.Element, numVars int) ([]whir.Form, []claimRef, error) {
-	return statementWithScratch(nil, claims, linear, rho, numVars)
+	return statementWithScratch(nil, claims, linear, rho, numVars, 0, 0)
 }
 
-func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.Affine, rho fr.Element, numVars int) ([]whir.Form, []claimRef, error) {
+func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.Affine, rho fr.Element, numVars, numComms, tableVars int) ([]whir.Form, []claimRef, error) {
 	m := numVars + 2
+	qcpPolys := (numComms + 3) / 4
+	wPoly := 3 + qcpPolys + numComms
 	var zero, one fr.Element
 	one.SetOne()
 	bit := func(b int) fr.Element {
@@ -473,7 +661,17 @@ func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.
 		ptArena = make([]fr.Element, 0, len(claims)*m)
 		refs = make([]claimRef, 0, len(claims)+1)
 	}
-	for _, c := range claims {
+	var blindedClaim *piop.Claim
+	for i := range claims {
+		c := &claims[i]
+		if c.Blinded {
+			if blindedClaim != nil || tableVars == 0 || c.Oracle != piop.OracleW || len(c.Point) != tableVars {
+				return nil, nil, ErrInvalidProof
+			}
+			blindedClaim = c
+
+			continue
+		}
 		var poly int
 		switch {
 		case c.Oracle <= piop.OracleQC:
@@ -483,8 +681,28 @@ func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.
 			}
 		case c.Oracle == piop.OracleSigma:
 			poly = polyS
+		case c.Oracle == piop.OracleQcp:
+			if c.OracleIdx < 0 || c.OracleIdx >= numComms {
+				return nil, nil, ErrInvalidProof
+			}
+			poly = 3 + c.OracleIdx/4
+		case c.Oracle == piop.OracleB:
+			if c.OracleIdx < 0 || c.OracleIdx >= numComms {
+				return nil, nil, ErrInvalidProof
+			}
+			poly = 3 + qcpPolys + c.OracleIdx
+		case c.Oracle == piop.OracleLuQ:
+			if tableVars == 0 || (c.OracleIdx != 0 && c.OracleIdx != 1) {
+				return nil, nil, ErrInvalidProof
+			}
+			poly = polyC
+		case c.Oracle == piop.OracleLuT:
+			if tableVars == 0 || c.OracleIdx < 0 || c.OracleIdx > 2 {
+				return nil, nil, ErrInvalidProof
+			}
+			poly = polyC
 		case c.Oracle == piop.OracleW:
-			poly = polyW
+			poly = wPoly
 		default:
 			return nil, nil, ErrInvalidProof
 		}
@@ -514,6 +732,42 @@ func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.
 				pt[numVars] = bit(j >> 1)
 				pt[numVars+1] = bit(j & 1)
 			}
+		case c.Oracle == piop.OracleQcp:
+			if len(c.Point) != numVars {
+				return nil, nil, ErrInvalidProof
+			}
+			ptArena = ptArena[:start+m]
+			pt = ptArena[start : start+m : start+m]
+			copy(pt, c.Point)
+			col := c.OracleIdx % 4
+			pt[numVars] = bit(col >> 1)
+			pt[numVars+1] = bit(col & 1)
+		case c.Oracle == piop.OracleLuQ:
+			if len(c.Point) != numVars {
+				return nil, nil, ErrInvalidProof
+			}
+			ptArena = ptArena[:start+m]
+			pt = ptArena[start : start+m : start+m]
+			copy(pt, c.Point)
+			col := c.OracleIdx + 1
+			pt[numVars] = bit(col >> 1)
+			pt[numVars+1] = bit(col & 1)
+		case c.Oracle == piop.OracleLuT:
+			if len(c.Point) != tableVars {
+				return nil, nil, ErrInvalidProof
+			}
+			padBits := numVars - tableVars
+			if padBits < 2 {
+				return nil, nil, ErrInvalidProof
+			}
+			ptArena = ptArena[:start+m]
+			pt = ptArena[start : start+m : start+m]
+			clear(pt[:padBits-2])
+			pt[padBits-2] = bit(c.OracleIdx >> 1)
+			pt[padBits-1] = bit(c.OracleIdx & 1)
+			copy(pt[padBits:numVars], c.Point)
+			pt[numVars] = one
+			pt[numVars+1] = one
 		default:
 			if len(c.Point) != m {
 				return nil, nil, ErrInvalidProof
@@ -544,10 +798,14 @@ func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.
 		refs = append(refs, claimRef{poly, k, c.Value})
 	}
 
+	extraForms := 1
+	if blindedClaim != nil {
+		extraForms = 2
+	}
 	var forms []whir.Form
 	if sc != nil {
-		if cap(sc.forms) < len(points)+1 {
-			sc.forms = make([]whir.Form, len(points)+1)
+		if cap(sc.forms) < len(points)+extraForms {
+			sc.forms = make([]whir.Form, len(points)+extraForms)
 		}
 		forms = sc.forms[:len(points)]
 		if cap(sc.formTerms) < len(points) {
@@ -567,6 +825,37 @@ func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.
 		return nil, nil, ErrInvalidProof
 	}
 	size := linear[0].Size()
+	if piop.PadSizeWithLookups(numVars, tableVars) != size {
+		return nil, nil, ErrInvalidProof
+	}
+
+	// Blinded multiplicity claim: W(ptM) + W[4*PadRow(numVars, padIdx)+3] == MaskedM.
+	if blindedClaim != nil {
+		if blindedClaim.PadIdx < 0 || blindedClaim.PadIdx >= size {
+			return nil, nil, ErrInvalidProof
+		}
+		var ptM []fr.Element
+		var bForm whir.Form
+		if sc != nil {
+			if cap(sc.blindedPt) < m {
+				sc.blindedPt = make([]fr.Element, m)
+			}
+			ptM = sc.blindedPt[:m]
+			piop.FillMultPoint(ptM, numVars, tableVars, blindedClaim.Point)
+			sc.blindedTerms[0] = whir.Term{Coef: one, Point: ptM}
+			sc.blindedTerms[1] = whir.Term{Coef: one, Index: 4*piop.PadRow(numVars, blindedClaim.PadIdx) + 3, AtIndex: true}
+			bForm = sc.blindedTerms[:]
+		} else {
+			ptM = piop.MultPoint(numVars, tableVars, blindedClaim.Point)
+			bForm = whir.Form{
+				{Coef: one, Point: ptM},
+				{Coef: one, Index: 4*piop.PadRow(numVars, blindedClaim.PadIdx) + 3, AtIndex: true},
+			}
+		}
+		refs = append(refs, claimRef{wPoly, len(forms), blindedClaim.Value})
+		forms = append(forms, bForm)
+	}
+
 	var mergedT []fr.Element
 	if sc != nil {
 		if cap(sc.mergedT) < size {
@@ -589,9 +878,6 @@ func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.
 		pow.Mul(&pow, &rho)
 	}
 	// pad coordinate j sits in row PadRow(numVars, j) of column 3, entry 4·row + 3 of W
-	if piop.PadSize(numVars) != size {
-		return nil, nil, ErrInvalidProof
-	}
 	var padForm whir.Form
 	if sc != nil {
 		if cap(sc.padForm) < size {
@@ -611,7 +897,7 @@ func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.
 	}
 	var want fr.Element
 	want.Neg(&mergedC)
-	refs = append(refs, claimRef{polyW, len(forms), want})
+	refs = append(refs, claimRef{wPoly, len(forms), want})
 	forms = append(forms, padForm)
 	if sc != nil {
 		sc.points = points
@@ -630,30 +916,231 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 	if err != nil {
 		return nil, err
 	}
-	sol, err := spr.Solve(fullWitness, opt.SolverOpts...)
-	if err != nil {
-		return nil, err
-	}
-	solution := sol.(*cs.SparseR1CSSolution)
 	full, ok := fullWitness.Vector().(fr.Vector)
 	if !ok || len(full) < pk.Vk.NbPublic {
 		return nil, piop.ErrPublicInputs
 	}
+	public := full[:pk.Vk.NbPublic]
 	n := 1 << pk.Vk.NumVars
+	numComms := len(pk.Vk.CommitmentConstraintIndexes)
+
+	if numComms == 0 {
+		// Default to single-threaded solving (caller options placed after can override):
+		// gnark's multi-task solver incurs per-level WaitGroup barriers across tiny
+		// constraint levels (~5.9ms blocked vs ~1.4ms total CPU on M1 Max).
+		extraOpts := 1
+		if pk.Vk.LookupTableVars > 0 {
+			extraOpts = 2
+		}
+		solverOpts := make([]solver.Option, 0, len(opt.SolverOpts)+extraOpts)
+		solverOpts = append(solverOpts, solver.WithNbTasks(1))
+		solverOpts = append(solverOpts, opt.SolverOpts...)
+		if pk.Vk.LookupTableVars > 0 {
+			solverOpts = append(solverOpts, solver.OverrideHint(
+				solver.GetHintID(nativelookup.NativeLookupHintPlaceholder),
+				pk.index.LookupSolverHint(),
+			))
+		}
+
+		// Acquire prover concurrency limits before solving so we can overlap
+		// witness-independent SampleMask + MaskSeed.Commit with serial spr.Solve + WiresInto.
+		if pk.Vk.NumVars >= largeCircuitNumVars {
+			largeProveSem <- struct{}{}
+			defer func() { <-largeProveSem }()
+		}
+		proveSem <- struct{}{}
+		defer func() { <-proveSem }()
+		par.Enter()
+		defer par.Leave()
+
+		var preMaskCh chan preMaskResult
+		if rnd.Reader == rand.Reader {
+			if params, perr := pk.Vk.params(); perr == nil && par.Claim(1) > 0 {
+				preMaskCh = make(chan preMaskResult, 1)
+				go func() {
+					defer par.Release(1)
+					s, serr := whir.SampleMask(params)
+					if serr != nil {
+						preMaskCh <- preMaskResult{err: serr}
+
+						return
+					}
+					mc, cerr := s.Commit(params)
+					if cerr != nil {
+						s.Release(params)
+						preMaskCh <- preMaskResult{err: cerr}
+
+						return
+					}
+					preMaskCh <- preMaskResult{seed: s, c: mc}
+				}()
+			}
+		}
+		preMaskConsumed := false
+		defer func() {
+			if preMaskCh != nil && !preMaskConsumed {
+				pm := <-preMaskCh
+				if pm.c != nil {
+					pm.c.ReleaseWithTables()
+				}
+			}
+		}()
+
+		sol, err := spr.Solve(fullWitness, solverOpts...)
+		if err != nil {
+			return nil, err
+		}
+		solution := sol.(*cs.SparseR1CSSolution)
+		wSlab := whir.GetFrSlice(4*n, false)
+		defer whir.PutFrSlice(wSlab) // PutFrSlice wipes wSlab in parallel before pooling
+		if _, err := pk.index.WiresInto(wSlab, solution.L, solution.R, solution.O); err != nil {
+			return nil, err
+		}
+
+		preMaskConsumed = true
+
+		return proveWiresSlabLockedWithPreMask(pk, public, polynomial.MultiLin(wSlab), nil, nil, preMaskCh)
+	}
+
+	comms, ok := spr.GetCommitments().(constraint.PlonkCommitments)
+	if !ok || len(comms) != numComms {
+		return nil, ErrCommitmentsUnsupported
+	}
+	params, err := pk.Vk.params()
+	if err != nil {
+		return nil, err
+	}
+
+	// Acquire prover concurrency limits before solving so BSB22 commitment
+	// construction inside the hint respects the same limits and worker budget.
+	if pk.Vk.NumVars >= largeCircuitNumVars {
+		largeProveSem <- struct{}{}
+		defer func() { <-largeProveSem }()
+	}
+	proveSem <- struct{}{}
+	defer func() { <-proveSem }()
+	par.Enter()
+	defer par.Leave()
+
+	bCommitted := make([]*whir.Committed, numComms)
+	bTables := make([][]fr.Element, numComms)
+	bCol0 := make([][]fr.Element, numComms)
+	bRoots := make([][]byte, numComms)
+	bComms := make([]piop.BCommitment, numComms)
+	defer func() {
+		for d := range bCommitted {
+			if bCommitted[d] != nil {
+				bCommitted[d].ReleaseWithTables()
+			} else if bTables[d] != nil {
+				whir.PutFrSlice(bTables[d])
+			}
+			if bCol0[d] != nil {
+				whir.PutFrSlice(bCol0[d])
+			}
+		}
+	}()
+
+	m := params.NumVars
+	nbPub := pk.Vk.NbPublic
+	bsb22Hint := func(_ *big.Int, ins, outs []*big.Int) error {
+		if len(ins) < 1 || len(outs) < 1 || !ins[0].IsInt64() {
+			return errors.New("hyperplonk: invalid BSB22 hint arguments")
+		}
+		d := int(ins[0].Int64())
+		if d < 0 || d >= numComms {
+			return errors.Errorf("hyperplonk: BSB22 commitment depth %d out of range [0, %d)", d, numComms)
+		}
+		if bCommitted[d] != nil {
+			return errors.Errorf("hyperplonk: duplicate BSB22 commitment depth %d", d)
+		}
+		for prev := range d {
+			if bCommitted[prev] == nil {
+				return errors.Errorf("hyperplonk: BSB22 commitment %d invoked before %d", d, prev)
+			}
+		}
+		committed := comms[d].Committed
+		vals := ins[1:]
+		if len(vals) != len(committed) {
+			return errors.Errorf("hyperplonk: BSB22 commitment %d got %d inputs, want %d", d, len(vals), len(committed))
+		}
+		bTable := whir.GetFrSlice(4*n, false)
+		bTables[d] = bTable
+		if err := rnd.Fill(bTable); err != nil {
+			return err
+		}
+		for i, row := range committed {
+			if row < 0 || nbPub+row >= n {
+				return errors.Errorf("hyperplonk: BSB22 commitment %d row %d out of range [0, %d)", d, row, n-nbPub)
+			}
+			bTable[4*(nbPub+row)].SetBigInt(vals[i])
+		}
+		c, err := whir.CommitSalted(params, polynomial.MultiLin(bTable))
+		if err != nil {
+			return err
+		}
+		bCommitted[d] = c
+		bRoots[d] = c.Root[:]
+		col0 := whir.GetFrSlice(n, false)
+		for i := range n {
+			col0[i] = bTable[4*i]
+		}
+		bCol0[d] = col0
+		tRef := polynomial.MultiLin(bTable)
+		bComms[d] = piop.BCommitment{
+			Bytes: c.Root[:],
+			OOD:   func(z fr.Element) fr.Element { return whir.EvalMultiLin(tRef, whir.Pow(z, m)) },
+			Table: col0,
+		}
+		chal := piop.BSB22Challenge(pk.Vk.Digest, public, d, bRoots[:d+1])
+		chal.BigInt(outs[0])
+
+		return nil
+	}
+
+	// Run single-threaded by default (matching the numComms == 0 path) so
+	// bsb22Hint's shared slices are never mutated concurrently across solver tasks.
+	solverOpts := make([]solver.Option, 0, len(opt.SolverOpts)+2)
+	solverOpts = append(solverOpts, solver.WithNbTasks(1))
+	solverOpts = append(solverOpts, opt.SolverOpts...)
+	solverOpts = append(solverOpts, solver.OverrideHint(
+		solver.GetHintID(fcs.Bsb22CommitmentComputePlaceholder),
+		bsb22Hint,
+	))
+
+	sol, err := spr.Solve(fullWitness, solverOpts...)
+	if err != nil {
+		return nil, err
+	}
+	for d := range numComms {
+		if bCommitted[d] == nil {
+			return nil, errors.Errorf("hyperplonk: BSB22 commitment %d was not produced during solving", d)
+		}
+	}
+	solution := sol.(*cs.SparseR1CSSolution)
 	wSlab := whir.GetFrSlice(4*n, false)
 	defer whir.PutFrSlice(wSlab)
 	if _, err := pk.index.WiresInto(wSlab, solution.L, solution.R, solution.O); err != nil {
 		return nil, err
 	}
 
-	return proveWiresSlab(pk, full[:pk.Vk.NbPublic], polynomial.MultiLin(wSlab))
+	return proveWiresSlabLocked(pk, public, polynomial.MultiLin(wSlab), bCommitted, bComms)
 }
 
 // proveSem bounds the number of concurrent proveWires executions to
 // GOMAXPROCS so heavily concurrent callers (e.g. multiple transfer workers
 // spawning spend+output proofs simultaneously) keep all cores saturated
 // without multiplying live prover memory and thrashing L2/L3 caches.
-var proveSem = make(chan struct{}, max(1, runtime.GOMAXPROCS(0)))
+//
+// largeProveSem further caps concurrent large-circuit proofs (NumVars >= 18,
+// where each proof's working set exceeds ~500 MB) to 1 so the active proof
+// gets all GOMAXPROCS cores without par.Claim starvation, minimizing both
+// per-op latency and peak heap memory under high worker counts.
+var (
+	proveSem      = make(chan struct{}, max(1, runtime.GOMAXPROCS(0)))
+	largeProveSem = make(chan struct{}, 1)
+)
+
+const largeCircuitNumVars = 18
 
 // proveWires proves for given wire columns, valid or not (used by tests).
 //
@@ -675,49 +1162,80 @@ func proveWires(pk *ProvingKey, public []fr.Element, wires [4][]fr.Element) (*Pr
 }
 
 func proveWiresSlab(pk *ProvingKey, public []fr.Element, wSlab polynomial.MultiLin) (*Proof, error) {
+	if pk.Vk.NumVars >= largeCircuitNumVars {
+		largeProveSem <- struct{}{}
+		defer func() { <-largeProveSem }()
+	}
 	proveSem <- struct{}{}
 	defer func() { <-proveSem }()
 	par.Enter()
 	defer par.Leave()
 
+	return proveWiresSlabLocked(pk, public, wSlab, nil, nil)
+}
+
+type preMaskResult struct {
+	seed *whir.MaskSeed
+	c    *whir.Committed
+	err  error
+}
+
+func proveWiresSlabLocked(pk *ProvingKey, public []fr.Element, wSlab polynomial.MultiLin, bCommitted []*whir.Committed, bComms []piop.BCommitment) (*Proof, error) {
+	return proveWiresSlabLockedWithPreMask(pk, public, wSlab, bCommitted, bComms, nil)
+}
+
+func proveWiresSlabLockedWithPreMask(pk *ProvingKey, public []fr.Element, wSlab polynomial.MultiLin, bCommitted []*whir.Committed, bComms []piop.BCommitment, preMaskCh chan preMaskResult) (*Proof, error) {
 	params, err := pk.Vk.params()
 	if err != nil {
+		if preMaskCh != nil {
+			if pm := <-preMaskCh; pm.c != nil {
+				pm.c.ReleaseWithTables()
+			}
+		}
+
 		return nil, err
 	}
 	m := params.NumVars
-	committed := []*whir.Committed{pk.committed}
+	committed := make([]*whir.Committed, 0, 1+len(bCommitted)+1)
+	committed = append(committed, pk.committed)
+	committed = append(committed, bCommitted...)
 	var commitErr error
-	// the mask of the opening is independent of everything else: sample it
-	// now and commit to it while the PIOP runs when spare cores are available
-	// (the commitment draws no randomness, so the prover's random stream is
-	// read by one goroutine)
-	seed, err := whir.SampleMask(params)
-	if err != nil {
-		return nil, err
-	}
 	type maskResult struct {
 		c   *whir.Committed
 		err error
 	}
+	var seed *whir.MaskSeed
 	var maskCh chan maskResult
-	if par.Claim(1) > 0 {
-		maskCh = make(chan maskResult, 1)
-		go func() {
-			defer par.Release(1)
-			c, err := seed.Commit(params)
-			maskCh <- maskResult{c, err}
-		}()
-	}
 	var mask maskResult
 	maskJoined := false
+	preJoined := false
+	if preMaskCh == nil {
+		// the mask of the opening is independent of everything else: sample it
+		// now and commit to it while the PIOP runs when spare cores are available
+		// (the commitment draws no randomness, so the prover's random stream is
+		// read by one goroutine)
+		seed, err = whir.SampleMask(params)
+		if err != nil {
+			return nil, err
+		}
+	}
 	defer func() {
+		if preMaskCh != nil && !preJoined {
+			pm := <-preMaskCh
+			preJoined = true
+			if pm.c != nil {
+				pm.c.ReleaseWithTables()
+			}
+
+			return
+		}
 		if maskCh != nil && !maskJoined {
 			mask = <-maskCh
 			maskJoined = true
 		}
 		if mask.c != nil {
 			mask.c.ReleaseWithTables()
-		} else if !maskJoined {
+		} else if preMaskCh == nil && seed != nil {
 			seed.Release(params)
 		}
 	}()
@@ -740,13 +1258,21 @@ func proveWiresSlab(pk *ProvingKey, public []fr.Element, wSlab polynomial.MultiL
 		}
 		wCommitted = c
 		committed = append(committed, c)
+		if preMaskCh == nil && maskCh == nil && par.Claim(1) > 0 {
+			maskCh = make(chan maskResult, 1)
+			go func() {
+				defer par.Release(1)
+				mc, merr := seed.Commit(params)
+				maskCh <- maskResult{mc, merr}
+			}()
+		}
 
 		return piop.Commitment{
 			Bytes: c.Root[:],
 			OOD:   func(z fr.Element) fr.Element { return whir.EvalMultiLin(t, whir.Pow(z, m)) },
 		}
 	}
-	p, tr, err := piop.ProveWiresInPlace(pk.index, public, wSlab, commit)
+	p, tr, err := piop.ProveWiresInPlaceWithCommitments(pk.index, public, wSlab, bComms, commit)
 	if commitErr != nil {
 		return nil, commitErr
 	}
@@ -757,12 +1283,18 @@ func proveWiresSlab(pk *ProvingKey, public []fr.Element, wSlab polynomial.MultiL
 	// running the PIOP verifier on its own messages.
 	sc := verifyScratchPool.Get().(*verifyScratch)
 	defer verifyScratchPool.Put(sc)
-	sc.idx = piop.Index{NumVars: pk.Vk.NumVars, NbPublic: pk.Vk.NbPublic, Digest: pk.Vk.Digest}
+	sc.idx = piop.Index{
+		NumVars:           pk.Vk.NumVars,
+		NbPublic:          pk.Vk.NbPublic,
+		CommitmentIndexes: pk.Vk.CommitmentConstraintIndexes,
+		LookupTableVars:   pk.Vk.LookupTableVars,
+		Digest:            pk.Vk.Digest,
+	}
 	claims, linear, _, err := piop.VerifyWithScratch(&sc.piopSc, &sc.idx, public, p)
 	if err != nil {
 		return nil, err
 	}
-	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), pk.Vk.NumVars)
+	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), pk.Vk.NumVars, len(bComms), pk.Vk.LookupTableVars)
 	if err != nil {
 		return nil, err
 	}
@@ -770,19 +1302,36 @@ func proveWiresSlab(pk *ProvingKey, public []fr.Element, wSlab polynomial.MultiL
 	for i, r := range refs {
 		known[i] = whir.KnownEval{Poly: r.poly, Form: r.form, Value: r.value}
 	}
-	values, maskValues := whir.EvaluationsWithMask(committed, seed.Table(), forms, known, uint64(1)<<polyC)
+	if preMaskCh != nil {
+		pm := <-preMaskCh
+		preJoined = true
+		if pm.err != nil {
+			return nil, pm.err
+		}
+		seed = pm.seed
+		mask = maskResult{c: pm.c}
+		maskJoined = true
+	}
+	sparseCol0Mask := uint64(1) << polyC
+	if pk.Vk.LookupTableVars > 0 {
+		sparseCol0Mask = 0
+	}
+	values, maskValues, fw := whir.EvaluationsWithMaskAndWeights(committed, seed.Table(), forms, known, sparseCol0Mask)
+	defer fw.Release()
 	proof := &Proof{PIOP: p, Values: values}
-	if maskCh != nil {
-		mask = <-maskCh
-		maskJoined = true
-	} else {
-		mask.c, mask.err = seed.Commit(params)
-		maskJoined = true
+	if !maskJoined {
+		if maskCh != nil {
+			mask = <-maskCh
+			maskJoined = true
+		} else {
+			mask.c, mask.err = seed.Commit(params)
+			maskJoined = true
+		}
 	}
 	if mask.err != nil {
 		return nil, mask.err
 	}
-	if proof.Opening, err = whir.OpenBatchWithMaskAndValues(tr, params, committed, forms, proof.Values, maskValues, mask.c, uint64(1)<<polyC); err != nil {
+	if proof.Opening, err = whir.OpenBatchWithMaskValuesAndWeights(tr, params, committed, forms, proof.Values, maskValues, mask.c, sparseCol0Mask, fw); err != nil {
 		return nil, err
 	}
 
@@ -791,8 +1340,35 @@ func proveWiresSlab(pk *ProvingKey, public []fr.Element, wSlab polynomial.MultiL
 
 // Verify checks a proof against the public inputs.
 func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
+	if vk == nil {
+		return ErrInvalidKey
+	}
+	if vk.LookupTableVars < 0 || (vk.LookupTableVars > 0 && vk.LookupTableVars > vk.NumVars-2) {
+		return ErrInvalidKey
+	}
+	if vk.Digest != vk.digest() {
+		return ErrInvalidKey
+	}
 	if proof == nil || proof.PIOP == nil || proof.Opening == nil || len(proof.PIOP.WCommit) != sha256.Size {
 		return ErrInvalidProof
+	}
+	numComms := len(vk.CommitmentConstraintIndexes)
+	if numComms > piop.MaxCommitments {
+		return ErrCommitmentsUnsupported
+	}
+	if vk.LookupTableVars > 0 && numComms > 0 {
+		return ErrLookupsAndCommitmentsUnsupported
+	}
+	if (vk.LookupTableVars > 0) != (proof.PIOP.Lookup != nil) {
+		return ErrInvalidProof
+	}
+	if len(proof.PIOP.BCommits) != numComms {
+		return ErrInvalidProof
+	}
+	for d := range numComms {
+		if len(proof.PIOP.BCommits[d]) != sha256.Size {
+			return ErrInvalidProof
+		}
 	}
 	params, err := vk.params()
 	if err != nil {
@@ -801,16 +1377,24 @@ func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
 	sc := verifyScratchPool.Get().(*verifyScratch)
 	defer verifyScratchPool.Put(sc)
 
-	sc.idx = piop.Index{NumVars: vk.NumVars, NbPublic: vk.NbPublic, Digest: vk.Digest}
+	sc.idx = piop.Index{
+		NumVars:           vk.NumVars,
+		NbPublic:          vk.NbPublic,
+		CommitmentIndexes: vk.CommitmentConstraintIndexes,
+		LookupTableVars:   vk.LookupTableVars,
+		Digest:            vk.Digest,
+	}
 	claims, linear, tr, err := piop.VerifyWithScratch(&sc.piopSc, &sc.idx, public, proof.PIOP)
 	if err != nil {
 		return err
 	}
-	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), vk.NumVars)
+	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), vk.NumVars, numComms, vk.LookupTableVars)
 	if err != nil {
 		return err
 	}
-	if len(proof.Values) != nbPolys {
+	qcpPolys := (numComms + 3) / 4
+	expectedPolys := nbPolys + qcpPolys + numComms
+	if len(proof.Values) != expectedPolys {
 		return ErrInvalidProof
 	}
 	for _, row := range proof.Values {
@@ -830,11 +1414,21 @@ func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
 			return ErrEvaluation
 		}
 	}
-	var roots [2]whir.Digest
+	var roots [2 + piop.MaxCommitments]whir.Digest
+	var nbPolysArr [2 + piop.MaxCommitments]int
+	var saltedArr [2 + piop.MaxCommitments]bool
 	roots[0] = vk.Root
-	copy(roots[1][:], proof.PIOP.WCommit)
-	nbPolysArr := [2]int{3, 1}
-	saltedArr := [2]bool{false, true}
+	nbPolysArr[0] = 3 + qcpPolys
+	saltedArr[0] = false
+	for d := range numComms {
+		copy(roots[1+d][:], proof.PIOP.BCommits[d])
+		nbPolysArr[1+d] = 1
+		saltedArr[1+d] = true
+	}
+	copy(roots[1+numComms][:], proof.PIOP.WCommit)
+	nbPolysArr[1+numComms] = 1
+	saltedArr[1+numComms] = true
+	nbTrees := 2 + numComms
 
-	return whir.VerifyBatchWithCache(tr, params, roots[:], nbPolysArr[:], saltedArr[:], forms, proof.Values, proof.Opening, vk.getRootCache(params))
+	return whir.VerifyBatchWithCache(tr, params, roots[:nbTrees], nbPolysArr[:nbTrees], saltedArr[:nbTrees], forms, proof.Values, proof.Opening, vk.getRootCache(params))
 }

@@ -1003,3 +1003,72 @@ func TestAddPowEqsFFT(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskSeedReleaseAfterCommitNoDoubleFree(t *testing.T) {
+	params, err := NewParams(10, 3, 4, 128, Johnson)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := SampleMask(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm, err := seed.Commit(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Release after Commit must be a no-op; releasing both must not put the same
+	// backing slice into the pool twice.
+	seed.Release(params)
+	cm.ReleaseWithTables()
+
+	s1 := GetFrSlice(1<<10, false)
+	s2 := GetFrSlice(1<<10, false)
+	defer PutFrSlice(s1)
+	defer PutFrSlice(s2)
+	if &s1[0] == &s2[0] {
+		t.Fatalf("double-free detected: s1 and s2 share backing array %p", &s1[0])
+	}
+}
+
+func TestPutFrSliceDoesNotWipeOrAliasSubslice(t *testing.T) {
+	parent := make([]fr.Element, 128)
+	for i := range parent {
+		parent[i].SetUint64(uint64(i + 1))
+	}
+	sub := parent[64:74] // cap(sub) == 64 (power of two in pool range), len(sub) == 10
+	putFrSlice(sub)
+
+	// Elements inside len(sub) must be wiped, elements beyond len(sub) must be untouched.
+	for i := 64; i < 74; i++ {
+		if !parent[i].IsZero() {
+			t.Fatalf("expected parent[%d] to be wiped", i)
+		}
+	}
+	for i := 74; i < 128; i++ {
+		var want fr.Element
+		want.SetUint64(uint64(i + 1))
+		if !parent[i].Equal(&want) {
+			t.Fatalf("putFrSlice corrupted parent[%d] outside len(sub)", i)
+		}
+	}
+	// Sub-slice must not have been placed into frPools[6].
+	got := GetFrSlice(64, false)
+	defer PutFrSlice(got)
+	if &got[0] == &parent[64] {
+		t.Fatalf("putFrSlice aliased parent sub-slice into pool")
+	}
+}
+
+func TestEmptyParamsRoundsRejected(t *testing.T) {
+	var empty Params
+	if _, err := Commit(empty, make(polynomial.MultiLin, 1)); err == nil {
+		t.Fatal("expected Commit to reject Params with empty Rounds")
+	}
+	if _, err := SampleMask(empty); err == nil {
+		t.Fatal("expected SampleMask to reject Params with empty Rounds")
+	}
+	if err := VerifyBatch(transcript.New("test"), empty, []Digest{{}}, []int{1}, []bool{false}, []Form{At(nil)}, [][]fr.Element{{fr.Element{}}}, &Proof{}); !errors.Is(err, ErrProofShape) {
+		t.Fatalf("expected ErrProofShape for empty Rounds, got %v", err)
+	}
+}

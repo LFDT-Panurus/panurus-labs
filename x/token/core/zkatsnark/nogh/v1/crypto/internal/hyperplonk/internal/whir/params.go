@@ -28,14 +28,21 @@ const (
 	// agreement from ePrint 2025/2110, Thm 2 (multiplicity 10); list size
 	// 1/(2η√ρ) = 10/ρ by the Johnson bound (WHIR Thm 4.3). Preprint results.
 	Johnson
+	// Capacity: δ = 1 − 1.05·ρ (η = ρ/20, conjectured list-decoding capacity,
+	// BCIKS20 Conj. 8.4 / WHIR §6.2). Conjectured list size ℓ = 1/η = 20/ρ and
+	// linear MCA error (s − 1)·20·n/(ρ·|F|). Unproven conjecture.
+	Capacity
 )
 
 func (r Regime) String() string {
-	if r == Johnson {
+	switch r {
+	case Johnson:
 		return "Johnson"
+	case Capacity:
+		return "Capacity"
+	default:
+		return "UniqueDecoding"
 	}
-
-	return "UniqueDecoding"
 }
 
 // Round describes iteration i of the protocol: the oracle f_i, a codeword of
@@ -74,7 +81,7 @@ type Params struct {
 //   - t_i is the least number of queries with (1 − δ_i)^t ≤ 2^−λ up to the
 //     additive term of ε_shift, which Check accounts for exactly.
 func NewParams(numVars, logInvRate, folding, securityBits int, regime Regime) (Params, error) {
-	if numVars < 0 || numVars > 26 || logInvRate < 1 || folding < 1 || securityBits < 1 {
+	if numVars < 0 || numVars > 26 || logInvRate < 1 || folding < 1 || securityBits < 1 || regime < UniqueDecoding || regime > Capacity {
 		return Params{}, errors.New("whir: invalid parameters")
 	}
 	p := Params{NumVars: numVars, LogInvRate: logInvRate, Folding: folding, SecurityBits: securityBits, Regime: regime}
@@ -107,20 +114,26 @@ func (p Params) rate(r Round) float64 { return math.Pow(2, -float64(r.LogInvRate
 // δ = (1 − ρ)/2 lies strictly inside the allowed range (THEORY S10).
 func (p Params) delta(r Round) float64 {
 	rho := p.rate(r)
-	if p.Regime == Johnson {
+	switch p.Regime {
+	case Johnson:
 		return 1 - 1.05*math.Sqrt(rho)
+	case Capacity:
+		return 1 - 1.05*rho
+	default:
+		return (1 - rho) / 2
 	}
-
-	return (1 - rho) / 2
 }
 
 // logListSize is log₂ of the list size bound ℓ at distance δ_i.
 func (p Params) logListSize(r Round) float64 {
-	if p.Regime == Johnson {
+	switch p.Regime {
+	case Johnson:
 		return math.Log2(10) + float64(r.LogInvRate()) // 1/(2η√ρ) = 10/ρ
+	case Capacity:
+		return math.Log2(20) + float64(r.LogInvRate()) // 1/η = 20/ρ
+	default:
+		return 0
 	}
-
-	return 0
 }
 
 // logMCA is log₂ of err*(C, s, δ) for C = RS[F, L, m'] with rate ρ_i and
@@ -131,15 +144,20 @@ func (p Params) logListSize(r Round) float64 {
 //   - Johnson: (1/|F|)·((10 + 1/2)⁷/(3·ρ^(3/2)))·(s − 1)·n² with n = |L|
 //     (ePrint 2025/2051, Def. 9.1, Thm 9.2, multiplicity 10). For s = 2 this
 //     is the bound of ePrint 2025/2110, Thm 2.
+//   - Capacity: (s − 1)·20·n/(ρ·|F|) = (s − 1)·20·2^m'/(ρ²·|F|) (conjectured
+//     list-decoding capacity, BCIKS20 Conj. 8.4 / WHIR §6.2, η = ρ/20).
 func (p Params) logMCA(r Round, vars, s int) float64 {
 	rate := float64(r.LogInvRate())
-	if p.Regime == Johnson {
+	switch p.Regime {
+	case Johnson:
 		n := float64(vars) + rate
 
 		return 7*math.Log2(10.5) - math.Log2(3) + 1.5*rate + math.Log2(float64(s-1)) + 2*n - logField
+	case Capacity:
+		return math.Log2(float64(s-1)) + math.Log2(20) + float64(vars) + 2*rate - logField
+	default:
+		return math.Log2(float64(s-1)) + float64(vars) + rate - logField
 	}
-
-	return math.Log2(float64(s-1)) + float64(vars) + rate - logField
 }
 
 // ErrorTerm is one round-by-round soundness error of WHIR Thm 5.2 (or of

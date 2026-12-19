@@ -10,6 +10,7 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 )
 
@@ -65,6 +66,13 @@ type ActionCircuit struct {
 	// CommitmentScheme selects the in-circuit hash function for note, value, and
 	// type commitments. Empty selects params.DefaultCommitmentScheme ("poseidon2").
 	CommitmentScheme string
+	// UseLookups enables LogUp lookup tables (api.Commit / BSB22) for supported
+	// in-circuit hash functions such as SHA-256.
+	UseLookups bool
+	// NativeLookup, when non-nil, enables protocol-level native LogUp-GKR
+	// lookup tables for supported in-circuit hash functions such as SHA-256.
+	// Mutually exclusive with UseLookups.
+	NativeLookup *nativelookup.Collector `gnark:"-"`
 }
 
 // NewActionCircuit returns an empty ActionCircuit sized for snarkInArity
@@ -115,19 +123,32 @@ func (c *ActionCircuit) Define(api frontend.API) error {
 		maxBits = params.DefaultMaxBits
 	}
 
+	hashOpts := gadgets.HashOptions{
+		UseLookups:   c.UseLookups,
+		NativeLookup: c.NativeLookup,
+		ValueBits:    maxBits,
+	}
+	scheme, err := params.ParseCommitmentScheme(c.CommitmentScheme)
+	if err != nil {
+		return err
+	}
+	skipValueRangeCheck := scheme == params.CommitmentSHA256Compact
+
 	var sumIn frontend.Variable = 0
 	for i := range snarkIn {
-		cm, err := gadgets.NoteCommitmentWithHash(api, c.CommitmentScheme, c.InValues[i], c.TokenType, c.InRandomness[i])
+		cm, err := gadgets.NoteCommitmentWithOptions(api, c.CommitmentScheme, hashOpts, c.InValues[i], c.TokenType, c.InRandomness[i])
 		if err != nil {
 			return err
 		}
 		api.AssertIsEqual(cm, c.CommitmentsIn[i])
-		_ = api.ToBinary(c.InValues[i], maxBits)
+		if !skipValueRangeCheck {
+			_ = api.ToBinary(c.InValues[i], maxBits)
+		}
 		sumIn = api.Add(sumIn, c.InValues[i])
 	}
 
 	for k := range migIn {
-		vh, err := gadgets.ValueHashWithHash(api, c.CommitmentScheme, c.MigValues[k], c.MigSalts[k])
+		vh, err := gadgets.ValueHashWithOptions(api, c.CommitmentScheme, hashOpts, c.MigValues[k], c.MigSalts[k])
 		if err != nil {
 			return err
 		}
@@ -137,12 +158,14 @@ func (c *ActionCircuit) Define(api frontend.API) error {
 
 	var sumOut frontend.Variable = 0
 	for j := range outArity {
-		cm, err := gadgets.NoteCommitmentWithHash(api, c.CommitmentScheme, c.OutValues[j], c.TokenType, c.OutRandomness[j])
+		cm, err := gadgets.NoteCommitmentWithOptions(api, c.CommitmentScheme, hashOpts, c.OutValues[j], c.TokenType, c.OutRandomness[j])
 		if err != nil {
 			return err
 		}
 		api.AssertIsEqual(cm, c.CommitmentsOut[j])
-		_ = api.ToBinary(c.OutValues[j], maxBits)
+		if !skipValueRangeCheck {
+			_ = api.ToBinary(c.OutValues[j], maxBits)
+		}
 		api.AssertIsDifferent(c.OutValues[j], 0)
 		sumOut = api.Add(sumOut, c.OutValues[j])
 	}
@@ -152,7 +175,7 @@ func (c *ActionCircuit) Define(api frontend.API) error {
 
 	// Single shared TypeCommitment proves type homogeneity across all SNARK
 	// inputs and all outputs.
-	tc, err := gadgets.TypeCommitmentWithHash(api, c.CommitmentScheme, c.TokenType, c.TypeRandomness)
+	tc, err := gadgets.TypeCommitmentWithOptions(api, c.CommitmentScheme, hashOpts, c.TokenType, c.TypeRandomness)
 	if err != nil {
 		return err
 	}

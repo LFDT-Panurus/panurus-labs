@@ -11,6 +11,7 @@ SPDX-License-Identifier: Apache-2.0
 //   - "poseidon2" (default): width-2 / width-3 Poseidon2 Davies-Meyer compression
 //   - "mimc": gnark-crypto MiMC over the curve's scalar field
 //   - "sha256": SHA-256 over canonical 32-byte big-endian field elements, digest reduced mod r
+//   - "sha256-compact": 1-block (<=55B) domain-separated SHA-256 over value(8B), low 26B of tokenType (208 bits, 104-bit collision resistance; top bits ignored), and low 20B of randomness/salt (160 bits), digest reduced mod r
 //   - "sha3": SHA3-256 over canonical 32-byte big-endian field elements, digest reduced mod r
 //   - "keccak256": legacy Keccak-256 over canonical 32-byte big-endian field elements, digest reduced mod r
 //
@@ -20,6 +21,7 @@ package hash
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	stdhash "hash"
 	"math/big"
 
@@ -73,6 +75,17 @@ func For(curve ecc.ID, hashFunc string) (Suite, error) {
 		}
 
 		return pedersenSuite{es: es}, nil
+	}
+
+	if hf == params.CommitmentSHA256Compact {
+		switch curve {
+		case ecc.BLS12_381:
+			return sha256CompactSuite[bls12381fr.Element, *bls12381fr.Element]{}, nil
+		case ecc.BN254:
+			return sha256CompactSuite[bn254fr.Element, *bn254fr.Element]{}, nil
+		default:
+			return nil, errors.Errorf("hash: unsupported curve %s", curve)
+		}
 	}
 
 	switch curve {
@@ -234,4 +247,127 @@ func (s pedersenSuite) ValueHashUint64(value uint64, salt []byte) ([]byte, error
 
 func (s pedersenSuite) ZeroValueHash() ([]byte, error) {
 	return s.es.ZeroValueCommit(), nil
+}
+
+// Compact 1-block SHA-256 domain separation tags and byte widths.
+// Every commitment preimage fits in <= 55 bytes (1 SHA-256 block):
+//   - NoteCommitment: 0x01 || value(8B BE) || tokenType_low26(26B BE) || randomness_low20(20B BE) = 55B
+//   - TypeCommitment: 0x02 || tokenType_low26(26B BE) || randomness_low20(20B BE) = 47B
+//   - ValueHash:      0x03 || value(8B BE) || salt_low20(20B BE) = 29B
+//
+// Security note: truncating tokenType to 208 bits provides 104-bit birthday
+// collision resistance (below 128 bits) and ignores the upper 46 bits of the
+// field element; within ActionCircuit a single shared TokenType wire binds all
+// inputs, outputs, and TypeCommitment together. Randomness/salt is truncated
+// to 160 bits (sufficient for 128-bit hiding).
+const (
+	compactTagNoteCommit byte = 0x01
+	compactTagTypeCommit byte = 0x02
+	compactTagValueHash  byte = 0x03
+
+	compactTokenTypeBytes  = 26 // 208 bits (low 26 bytes of canonical 32-byte TokenType)
+	compactRandomnessBytes = 20 // 160 bits (low 20 bytes of canonical 32-byte Randomness/Salt)
+)
+
+type sha256CompactSuite[E any, PE field[E]] struct{}
+
+func (s sha256CompactSuite[E, PE]) element(b []byte) E {
+	var e E
+	PE(&e).SetBytes(b)
+
+	return e
+}
+
+func (s sha256CompactSuite[E, PE]) hashDigest(msg []byte) []byte {
+	sum := sha256.Sum256(msg)
+	var out E
+	PE(&out).SetBytes(sum[:])
+
+	return PE(&out).Marshal()
+}
+
+func (s sha256CompactSuite[E, PE]) FieldElement(b []byte) []byte {
+	e := s.element(b)
+
+	return PE(&e).Marshal()
+}
+
+func (s sha256CompactSuite[E, PE]) RandomFieldElement() ([]byte, error) {
+	var e E
+	if _, err := PE(&e).SetRandom(); err != nil {
+		return nil, errors.Wrap(err, "hash: randomness generation failed")
+	}
+
+	return PE(&e).Marshal(), nil
+}
+
+func (s sha256CompactSuite[E, PE]) EncodeTokenType(tokenType string) []byte {
+	return s.FieldElement(poseidon2.TokenTypeBytes(tokenType))
+}
+
+func (s sha256CompactSuite[E, PE]) TypeCommitment(tokenType string, randomness []byte) ([]byte, error) {
+	tt := s.element(poseidon2.TokenTypeBytes(tokenType))
+	r := s.element(randomness)
+	ttBytes := PE(&tt).Marshal()
+	rBytes := PE(&r).Marshal()
+
+	var buf [1 + compactTokenTypeBytes + compactRandomnessBytes]byte
+	buf[0] = compactTagTypeCommit
+	copy(buf[1:1+compactTokenTypeBytes], ttBytes[32-compactTokenTypeBytes:])
+	copy(buf[1+compactTokenTypeBytes:], rBytes[32-compactRandomnessBytes:])
+
+	return s.hashDigest(buf[:]), nil
+}
+
+func (s sha256CompactSuite[E, PE]) NoteCommitment(value uint64, tokenType string, randomness []byte) ([]byte, error) {
+	tt := s.element(poseidon2.TokenTypeBytes(tokenType))
+	r := s.element(randomness)
+	ttBytes := PE(&tt).Marshal()
+	rBytes := PE(&r).Marshal()
+
+	var buf [1 + 8 + compactTokenTypeBytes + compactRandomnessBytes]byte
+	buf[0] = compactTagNoteCommit
+	binary.BigEndian.PutUint64(buf[1:9], value)
+	copy(buf[9:9+compactTokenTypeBytes], ttBytes[32-compactTokenTypeBytes:])
+	copy(buf[9+compactTokenTypeBytes:], rBytes[32-compactRandomnessBytes:])
+
+	return s.hashDigest(buf[:]), nil
+}
+
+func (s sha256CompactSuite[E, PE]) ValueHash(value []byte, salt []byte) ([]byte, error) {
+	v := s.element(value)
+	sl := s.element(salt)
+	vBytes := PE(&v).Marshal()
+	for _, b := range vBytes[:24] {
+		if b != 0 {
+			return nil, errors.New("hash: sha256-compact ValueHash value exceeds 64 bits")
+		}
+	}
+	slBytes := PE(&sl).Marshal()
+
+	var buf [1 + 8 + compactRandomnessBytes]byte
+	buf[0] = compactTagValueHash
+	copy(buf[1:9], vBytes[24:32])
+	copy(buf[9:], slBytes[32-compactRandomnessBytes:])
+
+	return s.hashDigest(buf[:]), nil
+}
+
+func (s sha256CompactSuite[E, PE]) ValueHashUint64(value uint64, salt []byte) ([]byte, error) {
+	sl := s.element(salt)
+	slBytes := PE(&sl).Marshal()
+
+	var buf [1 + 8 + compactRandomnessBytes]byte
+	buf[0] = compactTagValueHash
+	binary.BigEndian.PutUint64(buf[1:9], value)
+	copy(buf[9:], slBytes[32-compactRandomnessBytes:])
+
+	return s.hashDigest(buf[:]), nil
+}
+
+func (s sha256CompactSuite[E, PE]) ZeroValueHash() ([]byte, error) {
+	var buf [1 + 8 + compactRandomnessBytes]byte
+	buf[0] = compactTagValueHash
+
+	return s.hashDigest(buf[:]), nil
 }

@@ -176,6 +176,8 @@ type merkleTree struct {
 
 // packStdLeaf16 writes the 16 bit-reversed standard-form field elements of a
 // k=4 leaf in natural order into dst (length >= 512).
+//
+//lint:ignore U1000 pure-Go reference used on non-arm64, purego builds, and tests
 func packStdLeaf16(dst []byte, c []fr.Element) {
 	_ = dst[16*fr.Bytes-1]
 	_ = c[15]
@@ -212,7 +214,7 @@ func hashBitRevBlock(level []Digest, cw []fr.Element, k, logNb, startLeafRev, en
 			dataOff = 1 + SaltSize
 		}
 		totalLen := dataOff + 16*fr.Bytes // 513 or 545 bytes -> 9 SHA-256 blocks (576 bytes)
-		if hasARM64SHA2 {
+		if hasHWSHA256 {
 			var bufA, bufB [9 * 64]byte
 			bufA[0] = prefix
 			bufB[0] = prefix
@@ -253,7 +255,7 @@ func hashBitRevBlock(level []Digest, cw []fr.Element, k, logNb, startLeafRev, en
 			if hasSalt {
 				copy(buf[1:1+SaltSize], saltBuf[i*SaltSize:(i+1)*SaltSize])
 			}
-			packStdLeaf16(dst, cw[leafRev<<4:(leafRev<<4)+16])
+			packStdLeaf16Fast(dst, cw[leafRev<<4:(leafRev<<4)+16])
 			level[i] = sha256.Sum256(buf[:totalLen])
 		}
 
@@ -452,7 +454,7 @@ func buildMerkleLevels(level []Digest) *merkleTree {
 }
 
 func hashNodeRange(next, cur []Digest, start, end int) {
-	if hasARM64SHA2 && end-start >= 2 {
+	if hasHWSHA256 && end-start >= 2 {
 		var bufA, bufB [2 * 64]byte
 		bufA[0] = prefixNode
 		bufB[0] = prefixNode
@@ -481,25 +483,37 @@ func hashNodeRange(next, cur []Digest, start, end int) {
 
 func buildMerkleLevelsFromSlab(slab []Digest, nb int) *merkleTree {
 	depth := bits.TrailingZeros(uint(nb)) + 1
-	levels := make([][]Digest, 0, depth)
-	level := slab[:nb:nb]
-	levels = append(levels, level)
-	off := nb
-	workers := par.Workers()
-	for len(level) > 1 {
-		nextLen := len(level) / 2
-		next := slab[off : off+nextLen : off+nextLen]
-		off += nextLen
-		cur := level
-		if nextLen < 2048 || workers <= 1 {
-			hashNodeRange(next, cur, 0, nextLen)
-		} else {
-			par.Range(nextLen, 1024, func(start, end int) {
-				hashNodeRange(next, cur, start, end)
-			})
+	levels := make([][]Digest, depth)
+	off := 0
+	for l := range depth {
+		sz := nb >> l
+		levels[l] = slab[off : off+sz : off+sz]
+		off += sz
+	}
+	if nb >= 4096 && par.Workers() > 1 {
+		topLvl := 4
+		if nb >= 16384 {
+			topLvl = 6
 		}
-		levels = append(levels, next)
-		level = next
+		nbSub := 1 << topLvl
+		subDepth := depth - 1 - topLvl // levels per subtree
+		par.Range(nbSub, 1, func(start, end int) {
+			for s := start; s < end; s++ {
+				for l := range subDepth {
+					nextLen := (nb >> (l + 1)) >> topLvl
+					base := s * nextLen
+					hashNodeRange(levels[l+1], levels[l], base, base+nextLen)
+				}
+			}
+		})
+		for l := subDepth; l < depth-1; l++ {
+			hashNodeRange(levels[l+1], levels[l], 0, len(levels[l+1]))
+		}
+
+		return &merkleTree{levels: levels, slab: slab}
+	}
+	for l := range depth - 1 {
+		hashNodeRange(levels[l+1], levels[l], 0, len(levels[l+1]))
 	}
 
 	return &merkleTree{levels: levels, slab: slab}
@@ -650,6 +664,7 @@ const (
 // sibling digest along the path up to the root.
 type RootCache struct {
 	root     Digest
+	nbLeaves int
 	maxShift int
 	state    []atomic.Uint32 // 0 = empty, 1 = writing, 2 = ready
 	nodes    []Digest
@@ -661,6 +676,7 @@ func NewRootCache(root Digest, nbLeaves int) *RootCache {
 	n := max(min(2*nbLeaves, maxRootCacheNodes), 2)
 	rc := &RootCache{
 		root:     root,
+		nbLeaves: nbLeaves,
 		maxShift: bits.TrailingZeros(uint(n)),
 		state:    make([]atomic.Uint32, n),
 		nodes:    make([]Digest, n),
@@ -685,7 +701,7 @@ func (rc *RootCache) set(heapIdx int, d Digest) {
 }
 
 func verifyPathWithRootCache(rc *RootCache, fallback *merkleCache, buf []byte, root Digest, nbLeaves, idx int, leaf []fr.Element, salt []byte, path []Digest, stdForm bool) bool {
-	if rc == nil || rc.root != root {
+	if rc == nil || rc.root != root || rc.nbLeaves != nbLeaves {
 		return verifyPathWithCache(fallback, buf, root, nbLeaves, idx, leaf, salt, path, stdForm)
 	}
 	if nbLeaves <= 0 || nbLeaves&(nbLeaves-1) != 0 {

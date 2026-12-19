@@ -76,6 +76,18 @@ message PublicParameters {
   bytes plonk_srs = 17;
   // commitment_scheme selects the commitment scheme for note, value, and type
   // commitments: "poseidon2" (default, omitted on the wire when default),
-  // "mimc", "sha256", "sha3", "keccak256", or "pedersen"
+  // "mimc", "sha256", "sha256-compact", "sha3", "keccak256", or "pedersen"
   string commitment_scheme = 18;
+  // use_lookups enables LogUp lookup tables (api.Commit / BSB22) for supported
+  // in-circuit hash functions such as SHA-256 (default false, omitted on the wire)
+  bool use_lookups = 19;
+  // native_lookups enables protocol-level native LogUp-GKR lookup tables for
+  // supported in-circuit hash functions such as SHA-256 on hyperplonk and
+  // hyperplonk-johnson (default false, omitted on the wire; mutually exclusive
+  // with use_lookups)
+  bool native_lookups = 20;
+  // whir_log_inv_rate overrides the WHIR inverse rate log2(1/ρ) on hyperplonk
+  // and hyperplonk-johnson (0 = default 3 / ρ=1/8, omitted on the wire;
+  // supported non-zero values: 1, 2, 3)
+  uint32 whir_log_inv_rate = 21;
 }

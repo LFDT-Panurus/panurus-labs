@@ -22,8 +22,11 @@ import (
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/scs"
+	"github.com/consensys/gnark/std/lookup/logderivlookup"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/cbip"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/rnd"
 )
 
 // hashCommit commits to a table by hashing all of it. Binding follows from
@@ -65,16 +68,64 @@ func checkClaims(idx *Index, proof *Proof, t *Tables, claims []Claim, linear []c
 	if !bytes.Equal(hashTable(t.W), proof.WCommit) {
 		return errCommitment
 	}
+	if len(t.B) != len(proof.BCommits) {
+		return errCommitment
+	}
+	for d := range t.B {
+		if !bytes.Equal(hashTable(t.B[d]), proof.BCommits[d]) {
+			return errCommitment
+		}
+	}
 	oracles := map[Oracle]polynomial.MultiLin{
 		OracleQL: idx.QL, OracleQR: idx.QR, OracleQM: idx.QM, OracleQO: idx.QO, OracleQC: idx.QC,
 		OracleSigma: idx.Sigma, OracleW: t.W,
 	}
 	for _, c := range claims {
+		if c.Blinded {
+			n := 1 << idx.NumVars
+			nT := 1 << idx.LookupTableVars
+			mult := make(polynomial.MultiLin, nT)
+			for j := range nT {
+				mult[j] = t.W[3*n+MultRow(idx.NumVars, idx.LookupTableVars, j)]
+			}
+			got := mult.Evaluate(c.Point, nil)
+			padVal := t.W[3*n+PadRow(idx.NumVars, c.PadIdx)]
+			got.Add(&got, &padVal)
+			if !got.Equal(&c.Value) {
+				return errOracle
+			}
+
+			continue
+		}
+		var tbl polynomial.MultiLin
+		switch c.Oracle {
+		case OracleQcp:
+			tbl = idx.Qcp[c.OracleIdx]
+		case OracleB:
+			tbl = t.B[c.OracleIdx]
+		case OracleLuQ:
+			if c.OracleIdx == 0 {
+				tbl = idx.QLuSel
+			} else {
+				tbl = idx.QLuTID
+			}
+		case OracleLuT:
+			switch c.OracleIdx {
+			case 0:
+				tbl = idx.TableID
+			case 1:
+				tbl = idx.TableKey
+			default:
+				tbl = idx.TableVal
+			}
+		default:
+			tbl = oracles[c.Oracle]
+		}
 		point := c.Point
 		if c.OOD {
-			point = powers(c.Z, len(oracles[c.Oracle]))
+			point = powers(c.Z, len(tbl))
 		}
-		if got := oracles[c.Oracle].Evaluate(point, nil); !got.Equal(&c.Value) {
+		if got := tbl.Evaluate(point, nil); !got.Equal(&c.Value) {
 			return errOracle
 		}
 	}
@@ -716,4 +767,264 @@ func (f *fixedChallenger) Challenge(string) fr.Element {
 	f.i++
 
 	return f.seq[f.i-1]
+}
+
+type lookupCircuit struct {
+	Idx frontend.Variable
+	Val frontend.Variable `gnark:",public"`
+}
+
+func (c *lookupCircuit) Define(api frontend.API) error {
+	tbl := logderivlookup.New(api)
+	for i := range 16 {
+		tbl.Insert(i * i)
+	}
+	got := tbl.Lookup(c.Idx)[0]
+	api.AssertIsEqual(got, c.Val)
+
+	return nil
+}
+
+func TestBSB22CommitmentPIOP(t *testing.T) {
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &lookupCircuit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spr := ccs.(*cs.SparseR1CS)
+	idx, err := NewIndex(spr, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(idx.Qcp) == 0 || len(idx.CommitmentIndexes) == 0 {
+		t.Fatal("expected at least one BSB22 commitment")
+	}
+
+	w, err := frontend.NewWitness(&lookupCircuit{Idx: 7, Val: 49}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, _ := w.Public()
+	public := pw.Vector().(fr.Vector)
+
+	proof, tables, _, err := Prove(spr, idx, w, hashCommit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyFull(idx, public, proof, tables); err != nil {
+		t.Fatalf("honest BSB22 proof rejected: %v", err)
+	}
+
+	var one fr.Element
+	one.SetOne()
+
+	t.Run("tampered BCommits", func(t *testing.T) {
+		p, tbl, _, err := Prove(spr, idx, w, hashCommit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.BCommits[0][0] ^= 1
+		if err := verifyFull(idx, public, p, tbl); err == nil {
+			t.Fatal("accepted")
+		}
+	})
+	t.Run("tampered BOOD", func(t *testing.T) {
+		p, tbl, _, err := Prove(spr, idx, w, hashCommit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.BOOD[0].Add(&p.BOOD[0], &one)
+		if err := verifyFull(idx, public, p, tbl); err == nil {
+			t.Fatal("accepted")
+		}
+	})
+	t.Run("tampered QcpEvals", func(t *testing.T) {
+		p, tbl, _, err := Prove(spr, idx, w, hashCommit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.QcpEvals[0].Add(&p.QcpEvals[0], &one)
+		if err := verifyFull(idx, public, p, tbl); err == nil {
+			t.Fatal("accepted")
+		}
+	})
+	t.Run("tampered BEvals", func(t *testing.T) {
+		p, tbl, _, err := Prove(spr, idx, w, hashCommit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.BEvals[0].Add(&p.BEvals[0], &one)
+		if err := verifyFull(idx, public, p, tbl); err == nil {
+			t.Fatal("accepted")
+		}
+	})
+	t.Run("wrong witness", func(t *testing.T) {
+		badW, _ := frontend.NewWitness(&lookupCircuit{Idx: 7, Val: 50}, ecc.BN254.ScalarField())
+		if _, _, _, err := Prove(spr, idx, badW, hashCommit); err == nil {
+			t.Fatal("Prove succeeded on invalid witness")
+		}
+	})
+}
+
+func TestMultPointBitOrder(t *testing.T) {
+	for _, tc := range []struct{ mu, kT int }{
+		{12, 10},
+		{13, 11},
+		{14, 11},
+	} {
+		n := 1 << tc.mu
+		nT := 1 << tc.kT
+		mult := make(polynomial.MultiLin, nT)
+		if err := rnd.Fill(mult); err != nil {
+			t.Fatal(err)
+		}
+
+		// Build rotated W (column-last: W[4*row + col]) with random background,
+		// then write mult[j] at col 3, row MultRow(mu, kT, j).
+		wRot := make(polynomial.MultiLin, 4*n)
+		if err := rnd.Fill(wRot); err != nil {
+			t.Fatal(err)
+		}
+		for j := range nT {
+			row := MultRow(tc.mu, tc.kT, j)
+			wRot[4*row+3] = mult[j]
+		}
+
+		// Verify PadRow and MultRow are completely disjoint.
+		seen := make(map[int]bool, PadSizeWithLookups(tc.mu, tc.kT)+nT)
+		for j := range PadSizeWithLookups(tc.mu, tc.kT) {
+			seen[PadRow(tc.mu, j)] = true
+		}
+		for j := range nT {
+			r := MultRow(tc.mu, tc.kT, j)
+			if seen[r] {
+				t.Fatalf("mu=%d kT=%d: MultRow(%d) collides with PadRow", tc.mu, tc.kT, j)
+			}
+		}
+
+		// Verify W_rotated(MultPoint(mu, kT, qT)) == mult(qT) bit-for-bit.
+		qT := make([]fr.Element, tc.kT)
+		for range 5 {
+			if err := rnd.Fill(qT); err != nil {
+				t.Fatal(err)
+			}
+			want := mult.Evaluate(qT, nil)
+			pt := MultPoint(tc.mu, tc.kT, qT)
+			got := wRot.Evaluate(pt, nil)
+			if !got.Equal(&want) {
+				t.Fatalf("mu=%d kT=%d: W_rot(MultPoint) = %s, want %s", tc.mu, tc.kT, got.String(), want.String())
+			}
+		}
+	}
+}
+
+type nativeLookupPIOPCircuit struct {
+	K1, K2, K3 frontend.Variable
+	Sum        frontend.Variable `gnark:",public"`
+	KeySum     frontend.Variable `gnark:",public"`
+	collector  *nativelookup.Collector
+}
+
+func (c *nativeLookupPIOPCircuit) Define(api frontend.API) error {
+	nativelookup.AttachToAPI(api, c.collector)
+	sq := c.collector.RegisterTable("squares", []uint64{0, 1, 4, 9, 16, 25, 36, 49, 64, 81, 100, 121, 144, 169, 196, 225})
+	dbl := c.collector.RegisterTable("doubles", []uint64{0, 2, 4, 6, 8, 10, 12, 14})
+	api.AssertIsEqual(api.Add(c.K1, c.K2, c.K3), c.KeySum)
+	v1 := sq.Lookup(api, c.K1)
+	v2 := sq.Lookup(api, c.K2)
+	v3 := dbl.Lookup(api, c.K3)
+	api.AssertIsEqual(api.Add(v1, v2, v3), c.Sum)
+
+	return nil
+}
+
+func TestNativeLookupPIOP(t *testing.T) {
+	col := nativelookup.NewCollector()
+	circ := &nativeLookupPIOPCircuit{collector: col}
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, circ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := col.Spec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spr := ccs.(*cs.SparseR1CS)
+	idx, err := NewIndexWithLookups(spr, spec, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// K1 == K2 == 5 tests multiplicity > 1; K3 == 3 tests second table;
+	// squares[5]+squares[5]+doubles[3] = 25 + 25 + 6 = 56, KeySum = 13.
+	w, err := frontend.NewWitness(&nativeLookupPIOPCircuit{K1: 5, K2: 5, K3: 3, Sum: 56, KeySum: 13}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, _ := w.Public()
+	public := pw.Vector().(fr.Vector)
+
+	proof, tables, _, err := Prove(spr, idx, w, hashCommit)
+	if err != nil {
+		t.Fatalf("Prove: %v", err)
+	}
+	if err := verifyFull(idx, public, proof, tables); err != nil {
+		t.Fatalf("honest native-lookup PIOP proof rejected: %v", err)
+	}
+
+	var one fr.Element
+	one.SetOne()
+
+	t.Run("forged multiplicity", func(t *testing.T) {
+		n := 1 << idx.NumVars
+		badW := make(polynomial.MultiLin, len(tables.W))
+		copy(badW, tables.W)
+		badW[3*n+MultRow(idx.NumVars, idx.LookupTableVars, 0)].Add(
+			&badW[3*n+MultRow(idx.NumVars, idx.LookupTableVars, 0)], &one,
+		)
+		p, _, err := ProveWiresInPlace(idx, public, badW, hashCommit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyFull(idx, public, p, &Tables{W: badW}); err == nil {
+			t.Fatal("forged multiplicity accepted")
+		}
+	})
+
+	t.Run("forged lookup row value", func(t *testing.T) {
+		n := 1 << idx.NumVars
+		badW := make(polynomial.MultiLin, len(tables.W))
+		copy(badW, tables.W)
+		scsUsed := idx.Used - idx.NbLookupQueries
+		// Corrupt b[scsUsed] (Val of query 0) so it no longer matches the table.
+		badW[n+scsUsed].Add(&badW[n+scsUsed], &one)
+		p, _, err := ProveWiresInPlace(idx, public, badW, hashCommit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyFull(idx, public, p, &Tables{W: badW}); err == nil {
+			t.Fatal("forged lookup row value accepted")
+		}
+	})
+
+	tamperCases := map[string]func(p *Proof){
+		"Roots[0]":       func(p *Proof) { p.Lookup.Roots[0].Add(&p.Lookup.Roots[0], &one) },
+		"Roots[4]":       func(p *Proof) { p.Lookup.Roots[4].Add(&p.Lookup.Roots[4], &one) },
+		"QueryLayers[0]": func(p *Proof) { p.Lookup.QueryLayers[0].Vals[0].Add(&p.Lookup.QueryLayers[0].Vals[0], &one) },
+		"TableLayers[0]": func(p *Proof) { p.Lookup.TableLayers[0].Vals[4].Add(&p.Lookup.TableLayers[0].Vals[4], &one) },
+		"QueryEvals[2]":  func(p *Proof) { p.Lookup.QueryEvals[2].Add(&p.Lookup.QueryEvals[2], &one) },
+		"TableEvals[2]":  func(p *Proof) { p.Lookup.TableEvals[2].Add(&p.Lookup.TableEvals[2], &one) },
+		"MaskedM":        func(p *Proof) { p.Lookup.MaskedM.Add(&p.Lookup.MaskedM, &one) },
+	}
+	for name, tamper := range tamperCases {
+		t.Run("tampered "+name, func(t *testing.T) {
+			p, tbl, _, err := Prove(spr, idx, w, hashCommit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tamper(p)
+			if err := verifyFull(idx, public, p, tbl); err == nil {
+				t.Fatalf("tampered %s accepted", name)
+			}
+		})
+	}
 }

@@ -55,7 +55,9 @@ func NewParams(p *pp.PublicParams) (*Params, error) {
 	if p == nil {
 		return nil, errors.New("prepared: public parameters must not be nil")
 	}
-	b, err := backend.NewProofSystemBackend(p.ProofSystem, p.Curve)
+	b, err := backend.NewProofSystemBackendWithOptions(p.ProofSystem, p.Curve, backend.BackendOptions{
+		WHIRLogInvRate: p.WHIRLogInvRate,
+	})
 	if err != nil {
 		return nil, errors.Wrapf(err, "prepared: creating proof system backend")
 	}

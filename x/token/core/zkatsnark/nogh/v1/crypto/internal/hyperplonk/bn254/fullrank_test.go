@@ -38,7 +38,7 @@ func TestJointRank(t *testing.T) {
 	if os.Getenv("HP_JOINT_RANK") == "" {
 		t.Skip("set HP_JOINT_RANK=1 to run")
 	}
-	for _, regime := range []Regime{Johnson, UniqueDecoding} {
+	for _, regime := range []Regime{Capacity, Johnson, UniqueDecoding} {
 		for run := range 2 {
 			f := newFixture(t, regime)
 			proof, err := proveWires(f.pk, f.public, f.w)

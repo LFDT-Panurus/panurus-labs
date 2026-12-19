@@ -45,9 +45,12 @@ import (
 )
 
 var (
+	// ErrProofShape is returned when a grand-product proof has wrong layer or round counts.
 	ErrProofShape = errors.New("grandprod: proof has the wrong shape")
-	ErrRoots      = errors.New("grandprod: the two products differ")
-	ErrLayer      = errors.New("grandprod: layer values inconsistent with the sumcheck")
+	// ErrRoots is returned when the two grand-product tree roots disagree.
+	ErrRoots = errors.New("grandprod: the two products differ")
+	// ErrLayer is returned when a layer's opened values are inconsistent with its sumcheck claim.
+	ErrLayer = errors.New("grandprod: layer values inconsistent with the sumcheck")
 )
 
 // LayerProof holds the messages of one iteration.
@@ -131,6 +134,12 @@ func HalvesInto(l, r, v polynomial.MultiLin) {
 	})
 }
 
+func halvesScaledIntoPar(l, r, v polynomial.MultiLin, scale *fr.Element, half int) {
+	par.Range(half, 1<<12, func(start, end int) {
+		frvec.HalvesScaled(l[start:end], r[start:end], v[2*start:2*end], scale)
+	})
+}
+
 // HalvesScaledInto splits v into l and r of length len(v)/2, multiplying each
 // entry of l by scale.
 func HalvesScaledInto(l, r, v polynomial.MultiLin, scale fr.Element) {
@@ -140,9 +149,7 @@ func HalvesScaledInto(l, r, v polynomial.MultiLin, scale fr.Element) {
 
 		return
 	}
-	par.Range(half, 1<<12, func(start, end int) {
-		frvec.HalvesScaled(l[start:end], r[start:end], v[2*start:2*end], &scale)
-	})
+	halvesScaledIntoPar(l, r, v, &scale, half)
 }
 
 // Gate is eq·(L₁·R₁ + λ·L₂·R₂) on the values [eq, L₁, R₁, L₂, R₂].

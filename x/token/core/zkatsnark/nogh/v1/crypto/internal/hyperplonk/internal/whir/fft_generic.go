@@ -1,4 +1,4 @@
-//go:build !arm64 || purego
+//go:build (!arm64 && !amd64) || purego
 
 /*
 Copyright IBM Corp. All Rights Reserved.
@@ -7,46 +7,36 @@ SPDX-License-Identifier: Apache-2.0
 
 package whir
 
-import (
-	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
-	"github.com/consensys/gnark-crypto/ecc/bn254/fr/fft"
-)
+import "github.com/consensys/gnark-crypto/ecc/bn254/fr"
 
 func mulVecLazy(dst, src, tw []fr.Element) {
-	v := fr.Vector(dst)
-	v.Mul(src, tw)
+	mulVecLazyGeneric(dst, src, tw)
 }
 
-func mulByConstLazy(a []fr.Element, c *fr.Element) {
-	for i := range a {
-		a[i].Mul(&a[i], c)
-	}
+func fromMontLazy(a []fr.Element) {
+	fromMontLazyGeneric(a)
 }
 
-func difFFTLazy(a []fr.Element, _ [][]fr.Element, _ int) {
-	domain(len(a)).FFT(a, fft.DIF, fft.WithNbTasks(1))
+const hasRadix4Range = false
+
+func difStageRadix4LazyRange(_, _, _ []fr.Element, _, _ int) {}
+
+func difFFTLazy(a []fr.Element, twiddles [][]fr.Element, stage int) {
+	difFFTLazyGeneric(a, twiddles, stage)
 }
 
 func subVecInPlace(dst, src []fr.Element) {
-	for i := range dst {
-		dst[i].Sub(&dst[i], &src[i])
-	}
+	subVecInPlaceGeneric(dst, src)
+}
+
+func subBottom3Stages(a []fr.Element) {
+	subBottom3StagesGeneric(a)
 }
 
 func addScaledVec(dst, src []fr.Element, scalar *fr.Element) {
-	var t fr.Element
-	for i := range dst {
-		t.Mul(scalar, &src[i])
-		dst[i].Add(&dst[i], &t)
-	}
+	addScaledVecGeneric(dst, src, scalar)
 }
 
-func innerProd(a, b []fr.Element) fr.Element {
-	var acc, t fr.Element
-	for i := range a {
-		t.Mul(&a[i], &b[i])
-		acc.Add(&acc, &t)
-	}
-
-	return acc
+func addScaledVec2(dst, s0 []fr.Element, c0 *fr.Element, s1 []fr.Element, c1 *fr.Element) {
+	addScaledVec2Generic(dst, s0, c0, s1, c1)
 }

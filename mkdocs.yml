@@ -75,6 +75,7 @@ nav:
       - PQIdemix Kestrel Feasibility: services/identity-pqidemix-kestrel-feasibility.md
       - PQIdemix Same-Owner Signature Feasibility: services/identity-pqidemix-same-owner-feasibility.md
       - ZKAT-SNARK Driver: drivers/zkatsnark.md
+      - ZKAT-SNARK HyperPlonk Optimizations: drivers/zkatsnark-hyperplonk-optimizations.md
       - cfabtoken Driver: drivers/cfabtoken.md
       - hashcomm Token Type: services/tokens-hashcomm.md
   - Development:

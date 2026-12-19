@@ -24,10 +24,10 @@ func TestLogField(t *testing.T) {
 // computed by hand from (1 − δ)^t ≤ 2^−128.
 func TestRoundZeroQueries(t *testing.T) {
 	for _, tc := range []struct {
-		logInvRate int
-		ud, jb     int
-	}{{1, 309, 298}, {2, 189, 138}, {3, 155, 90}, {4, 141, 67}} {
-		for regime, want := range map[Regime]int{UniqueDecoding: tc.ud, Johnson: tc.jb} {
+		logInvRate  int
+		ud, jb, cap int
+	}{{1, 309, 298, 138}, {2, 189, 138, 67}, {3, 155, 90, 44}, {4, 141, 67, 33}} {
+		for regime, want := range map[Regime]int{UniqueDecoding: tc.ud, Johnson: tc.jb, Capacity: tc.cap} {
 			p, err := NewParams(16, tc.logInvRate, 4, 128, regime)
 			if err != nil {
 				t.Fatal(err)
@@ -42,7 +42,7 @@ func TestRoundZeroQueries(t *testing.T) {
 // Every error term of Thm 5.2 / 5.6 is at most 2^−128 for all sizes we use,
 // and the schedule accounts for every variable.
 func TestAllErrorTermsBelowTarget(t *testing.T) {
-	for _, regime := range []Regime{UniqueDecoding, Johnson} {
+	for _, regime := range []Regime{UniqueDecoding, Johnson, Capacity} {
 		for m := range 25 {
 			p, err := NewParams(m, 3, 4, 128, regime)
 			if err != nil {
@@ -78,16 +78,18 @@ func TestAllErrorTermsBelowTarget(t *testing.T) {
 // One query fewer must break the target: the counts are minimal, and the
 // check is not vacuous.
 func TestQueryCountsAreMinimal(t *testing.T) {
-	p, err := NewParams(16, 3, 4, 128, UniqueDecoding)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range p.Rounds {
-		q := p
-		q.Rounds = append([]Round(nil), p.Rounds...)
-		q.Rounds[i].Queries--
-		if q.Check() == nil {
-			t.Fatalf("round %d: one query fewer still passes the check", i)
+	for _, regime := range []Regime{UniqueDecoding, Johnson, Capacity} {
+		p, err := NewParams(16, 3, 4, 128, regime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range p.Rounds {
+			q := p
+			q.Rounds = append([]Round(nil), p.Rounds...)
+			q.Rounds[i].Queries--
+			if q.Check() == nil {
+				t.Fatalf("%v round %d: one query fewer still passes the check", regime, i)
+			}
 		}
 	}
 }

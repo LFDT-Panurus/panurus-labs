@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package hyperplonk
 
 import (
+	"bytes"
 	"sort"
 	"testing"
 	"time"
@@ -21,8 +22,11 @@ import (
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/scs"
+	"github.com/consensys/gnark/std/lookup/logderivlookup"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/piop"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/rnd"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/whir"
 )
 
@@ -209,7 +213,7 @@ func newFixtureFor(tb testing.TB, regime Regime, circuit, assignment frontend.Ci
 }
 
 func TestBothRegimes(t *testing.T) {
-	for _, regime := range []Regime{UniqueDecoding, Johnson} {
+	for _, regime := range []Regime{UniqueDecoding, Johnson, Capacity} {
 		f := newFixture(t, regime)
 		proof, err := proveWires(f.pk, f.public, f.w)
 		if err != nil {
@@ -220,11 +224,18 @@ func TestBothRegimes(t *testing.T) {
 		}
 		t.Logf("%-14v 2^%d rows: proof %d KiB", regime, f.vk.NumVars, proofSize(proof)/1024)
 	}
-	// a proof made for one regime must not verify under the other
-	ud, jb := newFixture(t, UniqueDecoding), newFixture(t, Johnson)
+	// a proof made for one regime must not verify under another
+	ud, jb, cp := newFixture(t, UniqueDecoding), newFixture(t, Johnson), newFixture(t, Capacity)
 	proof, _ := proveWires(ud.pk, ud.public, ud.w)
 	if err := Verify(proof, jb.vk, jb.public); err == nil {
 		t.Fatal("proof for unique decoding accepted under the Johnson key")
+	}
+	if err := Verify(proof, cp.vk, cp.public); err == nil {
+		t.Fatal("proof for unique decoding accepted under the Capacity key")
+	}
+	capProof, _ := proveWires(cp.pk, cp.public, cp.w)
+	if err := Verify(capProof, jb.vk, jb.public); err == nil {
+		t.Fatal("proof for capacity accepted under the Johnson key")
 	}
 }
 
@@ -585,5 +596,717 @@ func TestRotateAndSalt(t *testing.T) {
 	proof2, _ := proveWires(f.pk, f.public, f.w)
 	if string(proof.PIOP.WCommit) == string(proof2.PIOP.WCommit) || proof.Opening.MaskRoot == proof2.Opening.MaskRoot {
 		t.Fatal("commitments repeat across proofs")
+	}
+}
+
+type logDerivLookupCircuit struct {
+	Idx frontend.Variable
+	Val frontend.Variable `gnark:",public"`
+}
+
+func (c *logDerivLookupCircuit) Define(api frontend.API) error {
+	tbl := logderivlookup.New(api)
+	for i := range 16 {
+		tbl.Insert(i*i + 3)
+	}
+	got := tbl.Lookup(c.Idx)[0]
+	api.AssertIsEqual(got, c.Val)
+
+	return nil
+}
+
+// multiCommitCircuit uses 5 independent api.Commit calls (the maximum supported,
+// exercising multi-polynomial Qcp packing across 2 setup tables and 5 B trees).
+type multiCommitCircuit struct {
+	X   [5]frontend.Variable
+	Out frontend.Variable `gnark:",public"`
+}
+
+func (c *multiCommitCircuit) Define(api frontend.API) error {
+	committer, ok := api.(frontend.Committer)
+	if !ok {
+		return errors.New("api does not implement frontend.Committer")
+	}
+	sum := frontend.Variable(0)
+	for i := range 5 {
+		chal, err := committer.Commit(c.X[i])
+		if err != nil {
+			return err
+		}
+		// Bind c.X[i] with chal so the solver actually depends on the commitment.
+		sum = api.Add(sum, api.Mul(c.X[i], chal))
+		// Keep Out independent of the random Fiat-Shamir challenge by canceling it.
+		sum = api.Sub(sum, api.Mul(c.X[i], chal))
+		sum = api.Add(sum, c.X[i])
+	}
+	api.AssertIsEqual(sum, c.Out)
+
+	return nil
+}
+
+type tooManyCommitsCircuit struct {
+	X   [6]frontend.Variable
+	Out frontend.Variable `gnark:",public"`
+}
+
+func (c *tooManyCommitsCircuit) Define(api frontend.API) error {
+	committer, ok := api.(frontend.Committer)
+	if !ok {
+		return errors.New("api does not implement frontend.Committer")
+	}
+	sum := frontend.Variable(0)
+	for i := range 6 {
+		chal, err := committer.Commit(c.X[i])
+		if err != nil {
+			return err
+		}
+		sum = api.Add(sum, api.Mul(c.X[i], chal))
+		sum = api.Sub(sum, api.Mul(c.X[i], chal))
+		sum = api.Add(sum, c.X[i])
+	}
+	api.AssertIsEqual(sum, c.Out)
+
+	return nil
+}
+
+func TestBSB22LogDerivLookup(t *testing.T) {
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &logDerivLookupCircuit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spr := ccs.(*cs.SparseR1CS)
+	w, err := frontend.NewWitness(&logDerivLookupCircuit{Idx: 9, Val: 84}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, _ := w.Public()
+	public := pw.Vector().(fr.Vector)
+
+	for _, regime := range []Regime{UniqueDecoding, Johnson} {
+		t.Run(regime.String(), func(t *testing.T) {
+			pk, vk, err := Setup(spr, regime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(vk.CommitmentConstraintIndexes) == 0 {
+				t.Fatal("expected non-empty CommitmentConstraintIndexes")
+			}
+			proof, err := Prove(spr, pk, w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Verify(proof, vk, public); err != nil {
+				t.Fatalf("honest proof rejected: %v", err)
+			}
+
+			// Wrong witness rejected by Prove.
+			badW, _ := frontend.NewWitness(&logDerivLookupCircuit{Idx: 9, Val: 85}, ecc.BN254.ScalarField())
+			if _, err := Prove(spr, pk, badW); err == nil {
+				t.Fatal("Prove succeeded on invalid witness")
+			}
+
+			// Different public input rejected by Verify.
+			var one fr.Element
+			one.SetOne()
+			otherPub := append(fr.Vector(nil), public...)
+			otherPub[0].Add(&otherPub[0], &one)
+			if err := Verify(proof, vk, otherPub); err == nil {
+				t.Fatal("accepted for different public input")
+			}
+
+			// Tampering with every BSB22 field must be rejected.
+			tamperCases := map[string]func(p *Proof){
+				"BCommits": func(p *Proof) { p.PIOP.BCommits[0][0] ^= 1 },
+				"BOOD":     func(p *Proof) { p.PIOP.BOOD[0].Add(&p.PIOP.BOOD[0], &one) },
+				"QcpEvals": func(p *Proof) { p.PIOP.QcpEvals[0].Add(&p.PIOP.QcpEvals[0], &one) },
+				"BEvals":   func(p *Proof) { p.PIOP.BEvals[0].Add(&p.PIOP.BEvals[0], &one) },
+				"B leaf": func(p *Proof) {
+					p.Opening.Rounds[0].Queries[0].Leaves[1][0].Add(&p.Opening.Rounds[0].Queries[0].Leaves[1][0], &one)
+				},
+			}
+			for name, tamper := range tamperCases {
+				p, err := Prove(spr, pk, w)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tamper(p)
+				if err := Verify(p, vk, public); err == nil {
+					t.Errorf("tampered %s accepted", name)
+				}
+			}
+		})
+	}
+}
+
+func TestBSB22MultiCommitments(t *testing.T) {
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &multiCommitCircuit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spr := ccs.(*cs.SparseR1CS)
+	pk, vk, err := Setup(spr, UniqueDecoding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vk.CommitmentConstraintIndexes) != 5 {
+		t.Fatalf("expected 5 commitments, got %d", len(vk.CommitmentConstraintIndexes))
+	}
+	w, err := frontend.NewWitness(&multiCommitCircuit{
+		X:   [5]frontend.Variable{2, 3, 5, 7, 11},
+		Out: 28,
+	}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, _ := w.Public()
+	proof, err := Prove(spr, pk, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(proof, vk, pw.Vector().(fr.Vector)); err != nil {
+		t.Fatalf("5-commitment proof rejected: %v", err)
+	}
+
+	// Exceeding MaxCommitments must fail Setup with ErrCommitmentsUnsupported.
+	ccs6, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &tooManyCommitsCircuit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Setup(ccs6.(*cs.SparseR1CS), UniqueDecoding); !errors.Is(err, ErrCommitmentsUnsupported) {
+		t.Fatalf("6 commitments: got %v, want ErrCommitmentsUnsupported", err)
+	}
+}
+
+func TestLuTPointBitOrder(t *testing.T) {
+	for _, tc := range []struct{ mu, kT int }{
+		{12, 10},
+		{13, 10},
+		{14, 11},
+		{14, 12},
+	} {
+		n := 1 << tc.mu
+		nT := 1 << tc.kT
+		qC := make(polynomial.MultiLin, n)
+		qLuSel := make(polynomial.MultiLin, n)
+		qLuTID := make(polynomial.MultiLin, n)
+		tID := make(polynomial.MultiLin, nT)
+		tKey := make(polynomial.MultiLin, nT)
+		tVal := make(polynomial.MultiLin, nT)
+		for _, tbl := range []polynomial.MultiLin{qC, qLuSel, qLuTID, tID, tKey, tVal} {
+			if err := rnd.Fill(tbl); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		packedC := make(polynomial.MultiLin, 4*n)
+		for i := range n {
+			packedC[4*i] = qC[i]
+			packedC[4*i+1] = qLuSel[i]
+			packedC[4*i+2] = qLuTID[i]
+		}
+		for j := range nT {
+			packedC[4*j+3] = tID[j]
+			packedC[4*(nT+j)+3] = tKey[j]
+			packedC[4*(2*nT+j)+3] = tVal[j]
+		}
+
+		var zero, one fr.Element
+		one.SetOne()
+		qQ := make([]fr.Element, tc.mu)
+		if err := rnd.Fill(qQ); err != nil {
+			t.Fatal(err)
+		}
+		for cIdx, tcCol := range []struct {
+			tbl    polynomial.MultiLin
+			b0, b1 fr.Element
+		}{
+			{qC, zero, zero},
+			{qLuSel, zero, one},
+			{qLuTID, one, zero},
+		} {
+			pt := make([]fr.Element, tc.mu+2)
+			copy(pt, qQ)
+			pt[tc.mu] = tcCol.b0
+			pt[tc.mu+1] = tcCol.b1
+			want := tcCol.tbl.Evaluate(qQ, nil)
+			got := packedC.Evaluate(pt, nil)
+			if !got.Equal(&want) {
+				t.Fatalf("mu=%d kT=%d col=%d: polyC(pt) = %s, want %s", tc.mu, tc.kT, cIdx, got.String(), want.String())
+			}
+		}
+
+		qT := make([]fr.Element, tc.kT)
+		if err := rnd.Fill(qT); err != nil {
+			t.Fatal(err)
+		}
+		padBits := tc.mu - tc.kT
+		for cIdx, tcTbl := range []struct {
+			tbl    polynomial.MultiLin
+			b0, b1 fr.Element
+		}{
+			{tID, zero, zero},
+			{tKey, zero, one},
+			{tVal, one, zero},
+		} {
+			pt := make([]fr.Element, tc.mu+2)
+			pt[padBits-2] = tcTbl.b0
+			pt[padBits-1] = tcTbl.b1
+			copy(pt[padBits:tc.mu], qT)
+			pt[tc.mu] = one
+			pt[tc.mu+1] = one
+			want := tcTbl.tbl.Evaluate(qT, nil)
+			got := packedC.Evaluate(pt, nil)
+			if !got.Equal(&want) {
+				t.Fatalf("mu=%d kT=%d luT=%d: polyC(pt) = %s, want %s", tc.mu, tc.kT, cIdx, got.String(), want.String())
+			}
+		}
+	}
+}
+
+type nativeLookupCircuit struct {
+	K1, K2, K3 frontend.Variable
+	Sum        frontend.Variable `gnark:",public"`
+	KeySum     frontend.Variable `gnark:",public"`
+	collector  *nativelookup.Collector
+}
+
+func (c *nativeLookupCircuit) Define(api frontend.API) error {
+	nativelookup.AttachToAPI(api, c.collector)
+	sq := c.collector.RegisterTable("squares", []uint64{0, 1, 4, 9, 16, 25, 36, 49, 64, 81, 100, 121, 144, 169, 196, 225})
+	dbl := c.collector.RegisterTable("doubles", []uint64{0, 2, 4, 6, 8, 10, 12, 14})
+	api.AssertIsEqual(api.Add(c.K1, c.K2, c.K3), c.KeySum)
+	v1 := sq.Lookup(api, c.K1)
+	v2 := sq.Lookup(api, c.K2)
+	v3 := dbl.Lookup(api, c.K3)
+	api.AssertIsEqual(api.Add(v1, v2, v3), c.Sum)
+
+	return nil
+}
+
+type combinedBSB22AndLookupCircuit struct {
+	K         frontend.Variable
+	Out       frontend.Variable `gnark:",public"`
+	collector *nativelookup.Collector
+}
+
+func (c *combinedBSB22AndLookupCircuit) Define(api frontend.API) error {
+	nativelookup.AttachToAPI(api, c.collector)
+	sq := c.collector.RegisterTable("squares", []uint64{0, 1, 4, 9})
+	v := sq.Lookup(api, c.K)
+	t := logderivlookup.New(api)
+	for i := range 4 {
+		t.Insert(i * i)
+	}
+	v2 := t.Lookup(c.K)[0]
+	api.AssertIsEqual(api.Add(v, v2), c.Out)
+
+	return nil
+}
+
+func compileNativeLookupCircuit(tb testing.TB) (*cs.SparseR1CS, *nativelookup.Spec) {
+	tb.Helper()
+	col := nativelookup.NewCollector()
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &nativeLookupCircuit{collector: col})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	spec, err := col.Spec()
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	return ccs.(*cs.SparseR1CS), spec
+}
+
+func TestNativeLookupEndToEnd(t *testing.T) {
+	spr, spec := compileNativeLookupCircuit(t)
+	// squares[5] + squares[5] + doubles[3] = 25 + 25 + 6 = 56, KeySum = 13.
+	w, err := frontend.NewWitness(&nativeLookupCircuit{K1: 5, K2: 5, K3: 3, Sum: 56, KeySum: 13}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, _ := w.Public()
+	public := pw.Vector().(fr.Vector)
+
+	for _, regime := range []Regime{UniqueDecoding, Johnson, Capacity} {
+		t.Run(regime.String(), func(t *testing.T) {
+			pk, vk, err := SetupWithLookups(spr, spec, regime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if vk.LookupTableVars == 0 {
+				t.Fatal("expected non-zero LookupTableVars")
+			}
+
+			proof, err := Prove(spr, pk, w)
+			if err != nil {
+				t.Fatalf("Prove: %v", err)
+			}
+			if err := Verify(proof, vk, public); err != nil {
+				t.Fatalf("honest native-lookup proof rejected: %v", err)
+			}
+
+			var one fr.Element
+			one.SetOne()
+
+			// Different public inputs must be rejected.
+			otherPub := append(fr.Vector(nil), public...)
+			otherPub[0].Add(&otherPub[0], &one)
+			if err := Verify(proof, vk, otherPub); err == nil {
+				t.Fatal("accepted for different public input")
+			}
+
+			// Tampered vk.LookupTableVars must be rejected.
+			badVK := *vk
+			badVK.LookupTableVars = 0
+			badVK.Digest = badVK.digest()
+			if err := Verify(proof, &badVK, public); err == nil {
+				t.Fatal("accepted with zeroed vk.LookupTableVars")
+			}
+
+			// Solve honest wires to construct cheating provers.
+			sol, err := spr.Solve(w, solver.OverrideHint(
+				solver.GetHintID(nativelookup.NativeLookupHintPlaceholder),
+				pk.index.LookupSolverHint(),
+			))
+			if err != nil {
+				t.Fatal(err)
+			}
+			solution := sol.(*cs.SparseR1CSSolution)
+			wires, err := pk.index.Wires(solution.L, solution.R, solution.O)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Forged out-of-table (key, val) in lookup row must be rejected.
+			t.Run("forged out-of-table witness", func(t *testing.T) {
+				badWires := wires
+				for c := range 4 {
+					badWires[c] = append([]fr.Element(nil), wires[c]...)
+				}
+				scsUsed := pk.index.Used - pk.index.NbLookupQueries
+				badWires[1][scsUsed].Add(&badWires[1][scsUsed], &one)
+				p, err := proveWires(pk, public, badWires)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := Verify(p, vk, public); err == nil {
+					t.Fatal("forged out-of-table lookup witness accepted")
+				}
+			})
+
+			// Forged multiplicity M in column 3 must be rejected.
+			t.Run("forged multiplicity", func(t *testing.T) {
+				badWires := wires
+				for c := range 4 {
+					badWires[c] = append([]fr.Element(nil), wires[c]...)
+				}
+				mRow := piop.MultRow(pk.index.NumVars, pk.index.LookupTableVars, 0)
+				badWires[3][mRow].Add(&badWires[3][mRow], &one)
+				p, err := proveWires(pk, public, badWires)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := Verify(p, vk, public); err == nil {
+					t.Fatal("forged multiplicity accepted")
+				}
+			})
+
+			// Tampering with every LookupProof field must be rejected.
+			tamperCases := map[string]func(p *Proof){
+				"Roots[0]":       func(p *Proof) { p.PIOP.Lookup.Roots[0].Add(&p.PIOP.Lookup.Roots[0], &one) },
+				"Roots[4]":       func(p *Proof) { p.PIOP.Lookup.Roots[4].Add(&p.PIOP.Lookup.Roots[4], &one) },
+				"QueryLayers[0]": func(p *Proof) { p.PIOP.Lookup.QueryLayers[0].Vals[0].Add(&p.PIOP.Lookup.QueryLayers[0].Vals[0], &one) },
+				"TableLayers[0]": func(p *Proof) { p.PIOP.Lookup.TableLayers[0].Vals[4].Add(&p.PIOP.Lookup.TableLayers[0].Vals[4], &one) },
+				"QueryEvals[2]":  func(p *Proof) { p.PIOP.Lookup.QueryEvals[2].Add(&p.PIOP.Lookup.QueryEvals[2], &one) },
+				"TableEvals[2]":  func(p *Proof) { p.PIOP.Lookup.TableEvals[2].Add(&p.PIOP.Lookup.TableEvals[2], &one) },
+				"MaskedM":        func(p *Proof) { p.PIOP.Lookup.MaskedM.Add(&p.PIOP.Lookup.MaskedM, &one) },
+			}
+			for tcName, tamper := range tamperCases {
+				t.Run("tampered "+tcName, func(t *testing.T) {
+					p, err := Prove(spr, pk, w)
+					if err != nil {
+						t.Fatal(err)
+					}
+					tamper(p)
+					if err := Verify(p, vk, public); err == nil {
+						t.Fatalf("tampered %s accepted", tcName)
+					}
+				})
+			}
+		})
+	}
+
+	// Mutual exclusion: combining BSB22 commitments and native lookups must fail.
+	t.Run("reject BSB22 + native lookups", func(t *testing.T) {
+		col := nativelookup.NewCollector()
+		ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &combinedBSB22AndLookupCircuit{collector: col})
+		if err != nil {
+			t.Fatal(err)
+		}
+		combSpec, err := col.Spec()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := SetupWithLookups(ccs.(*cs.SparseR1CS), combSpec, UniqueDecoding); !errors.Is(err, ErrLookupsAndCommitmentsUnsupported) {
+			t.Fatalf("BSB22+lookups: got %v, want ErrLookupsAndCommitmentsUnsupported", err)
+		}
+	})
+}
+
+func TestNativeLookupHVZKRank(t *testing.T) {
+	spr, spec := compileNativeLookupCircuit(t)
+	pk, vk, err := SetupWithLookups(spr, spec, Johnson)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := frontend.NewWitness(&nativeLookupCircuit{K1: 5, K2: 5, K3: 3, Sum: 56, KeySum: 13}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, _ := w.Public()
+	public := pw.Vector().(fr.Vector)
+
+	proof, err := Prove(spr, pk, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params, err := vk.params()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, linear, tr, err := piop.Verify(vk.index(), public, proof.PIOP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forms, _, err := statementWithScratch(nil, claims, linear, tr.Challenge("constraints"), vk.NumVars, 0, vk.LookupTableVars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := make([]whir.Digest, 2)
+	roots[0] = vk.Root
+	copy(roots[1][:], proof.PIOP.WCommit)
+	rev, err := whir.Reveal(tr, params, roots, []int{3, 1}, []bool{false, true}, forms, proof.Values, proof.Opening)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := params.NumVars
+	size := 1 << m
+	var points [][]fr.Element
+	seen := map[int]bool{}
+	for _, leaf := range rev.Leaves {
+		if seen[leaf] {
+			continue
+		}
+		seen[leaf] = true
+		for _, x := range whir.LeafPoints(params, leaf) {
+			points = append(points, whir.Pow(x, m))
+		}
+	}
+	// Exclude the last two forms: blinded M(q_T)+t_{i_M} (determined by MaskedM
+	// in the transcript) and merged padForm (public constant).
+	for _, form := range forms[:len(forms)-2] {
+		points = append(points, form[0].Point)
+	}
+	points = append(points, rev.MaskPoint)
+
+	// Minimal random entries: column 3 outside pad & M, plus MinLookupRandomRows
+	// (3) random rows per wire column a, b, c.
+	n := 1 << vk.NumVars
+	var cols []int
+	for _, c := range randomColumns(pk.index) {
+		if c%4 == 3 || c/4 >= n-piop.MinLookupRandomRows {
+			cols = append(cols, c)
+		}
+	}
+	mat := make([][]fr.Element, len(points))
+	parallel(len(points), func(i int) {
+		row := make(polynomial.MultiLin, size)
+		row[0].SetOne()
+		row.Eq(points[i])
+		sub := make([]fr.Element, len(cols))
+		for j, c := range cols {
+			sub[j] = row[c]
+		}
+		mat[i] = sub
+	})
+	got := parallelRank(mat)
+	t.Logf("Johnson native-lookup HVZK rank: %d / %d (using %d random entries)", got, len(points), len(cols))
+	if got != len(points) {
+		t.Fatalf("native-lookup HVZK rank %d < %d revealed values", got, len(points))
+	}
+}
+
+func TestNativeLookupHVZKRank_LogInvRate1(t *testing.T) {
+	spr, spec := compileNativeLookupCircuit(t)
+	pk, vk, err := SetupWithOptions(spr, spec, SetupOptions{Regime: Johnson, LogInvRate: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := frontend.NewWitness(&nativeLookupCircuit{K1: 5, K2: 5, K3: 3, Sum: 56, KeySum: 13}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, _ := w.Public()
+	public := pw.Vector().(fr.Vector)
+
+	proof, err := Prove(spr, pk, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(proof, vk, public); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify blinding headroom at mu=16, k_T=14, logInvRate=1..3 for both regimes.
+	for _, reg := range []Regime{UniqueDecoding, Johnson, Capacity} {
+		for rate := MinLogInvRate; rate <= MaxLogInvRate; rate++ {
+			p16, err := whir.NewParams(16+2, rate, folding, securityBits, reg)
+			if err != nil {
+				t.Fatalf("whir.NewParams(m=18, rate=%d, reg=%v): %v", rate, reg, err)
+			}
+			avail := (1 << 16) - 2*(1<<14)
+			need := p16.Rounds[0].Queries<<p16.Rounds[0].Fold + blindingSlack
+			if avail < need {
+				t.Fatalf("insufficient blinding at mu=16 k_T=14 rate=%d reg=%v: avail=%d < need=%d", rate, reg, avail, need)
+			}
+		}
+	}
+
+	if raceDetectorEnabled || testing.Short() {
+		return
+	}
+
+	params, err := vk.params()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, linear, tr, err := piop.Verify(vk.index(), public, proof.PIOP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forms, _, err := statementWithScratch(nil, claims, linear, tr.Challenge("constraints"), vk.NumVars, 0, vk.LookupTableVars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := make([]whir.Digest, 2)
+	roots[0] = vk.Root
+	copy(roots[1][:], proof.PIOP.WCommit)
+	rev, err := whir.Reveal(tr, params, roots, []int{3, 1}, []bool{false, true}, forms, proof.Values, proof.Opening)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := params.NumVars
+	size := 1 << m
+	var points [][]fr.Element
+	seen := map[int]bool{}
+	for _, leaf := range rev.Leaves {
+		if seen[leaf] {
+			continue
+		}
+		seen[leaf] = true
+		for _, x := range whir.LeafPoints(params, leaf) {
+			points = append(points, whir.Pow(x, m))
+		}
+	}
+	for _, form := range forms[:len(forms)-2] {
+		points = append(points, form[0].Point)
+	}
+	points = append(points, rev.MaskPoint)
+
+	n := 1 << vk.NumVars
+	var cols []int
+	for _, c := range randomColumns(pk.index) {
+		if c%4 == 3 || c/4 >= n-piop.MinLookupRandomRows {
+			cols = append(cols, c)
+		}
+	}
+	mat := make([][]fr.Element, len(points))
+	parallel(len(points), func(i int) {
+		row := make(polynomial.MultiLin, size)
+		row[0].SetOne()
+		row.Eq(points[i])
+		sub := make([]fr.Element, len(cols))
+		for j, c := range cols {
+			sub[j] = row[c]
+		}
+		mat[i] = sub
+	})
+	got := parallelRank(mat)
+	t.Logf("Johnson native-lookup logInvRate=1 HVZK rank: %d / %d (using %d random entries, mu=%d, k_T=%d)",
+		got, len(points), len(cols), vk.NumVars, vk.LookupTableVars)
+	if got != len(points) {
+		t.Fatalf("native-lookup logInvRate=1 HVZK rank %d < %d revealed values", got, len(points))
+	}
+}
+
+func TestSetupWithOptions_LogInvRateRoundTrip(t *testing.T) {
+	spr, spec := compileNativeLookupCircuit(t)
+	w, err := frontend.NewWitness(&nativeLookupCircuit{K1: 5, K2: 5, K3: 3, Sum: 56, KeySum: 13}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, _ := w.Public()
+	public := pw.Vector().(fr.Vector)
+
+	// Invalid rates must fail.
+	for _, bad := range []int{-1, 4, 5} {
+		if _, _, err := SetupWithOptions(spr, spec, SetupOptions{Regime: Johnson, LogInvRate: bad}); !errors.Is(err, ErrInvalidLogInvRate) {
+			t.Fatalf("rate=%d: got %v, want ErrInvalidLogInvRate", bad, err)
+		}
+	}
+
+	for _, reg := range []Regime{UniqueDecoding, Johnson, Capacity} {
+		for _, rate := range []int{1, 2, 3} {
+			pk, vk, err := SetupWithOptions(spr, spec, SetupOptions{Regime: reg, LogInvRate: rate})
+			if err != nil {
+				t.Fatalf("reg=%v rate=%d setup: %v", reg, rate, err)
+			}
+			if vk.EffectiveLogInvRate() != rate {
+				t.Fatalf("reg=%v rate=%d: got EffectiveLogInvRate=%d", reg, rate, vk.EffectiveLogInvRate())
+			}
+
+			// Serialize & deserialize VK and PK.
+			var vkBuf, pkBuf bytes.Buffer
+			if _, err := vk.WriteTo(&vkBuf); err != nil {
+				t.Fatalf("reg=%v rate=%d vk WriteTo: %v", reg, rate, err)
+			}
+			if _, err := pk.WriteTo(&pkBuf); err != nil {
+				t.Fatalf("reg=%v rate=%d pk WriteTo: %v", reg, rate, err)
+			}
+			// Verify wire version: v7 for default rate=3, v8 for rate=1,2.
+			wantVer := byte(versionV8)
+			if rate == DefaultLogInvRate {
+				wantVer = versionV7
+			}
+			if vkBuf.Bytes()[4] != wantVer {
+				t.Fatalf("reg=%v rate=%d: vk version=%d, want %d", reg, rate, vkBuf.Bytes()[4], wantVer)
+			}
+			if pkBuf.Bytes()[4] != wantVer {
+				t.Fatalf("reg=%v rate=%d: pk version=%d, want %d", reg, rate, pkBuf.Bytes()[4], wantVer)
+			}
+
+			var vk2 VerifyingKey
+			if _, err := vk2.ReadFrom(bytes.NewReader(vkBuf.Bytes())); err != nil {
+				t.Fatalf("reg=%v rate=%d vk ReadFrom: %v", reg, rate, err)
+			}
+			if vk2.Digest != vk.Digest || vk2.EffectiveLogInvRate() != rate {
+				t.Fatalf("reg=%v rate=%d vk round-trip mismatch", reg, rate)
+			}
+			var pk2 ProvingKey
+			if _, err := pk2.ReadFrom(bytes.NewReader(pkBuf.Bytes())); err != nil {
+				t.Fatalf("reg=%v rate=%d pk ReadFrom: %v", reg, rate, err)
+			}
+
+			proof, err := Prove(spr, &pk2, w)
+			if err != nil {
+				t.Fatalf("reg=%v rate=%d prove: %v", reg, rate, err)
+			}
+			if err := Verify(proof, &vk2, public); err != nil {
+				t.Fatalf("reg=%v rate=%d verify: %v", reg, rate, err)
+			}
+		}
 	}
 }

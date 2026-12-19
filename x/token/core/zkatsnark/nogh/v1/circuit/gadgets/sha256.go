@@ -30,13 +30,21 @@ var sha256K = [64]uint32{
 
 type word32 [32]frontend.Variable // LSB-first bits
 
-func constWord32(v uint32) word32 {
+// packedWord32 holds both the 32 LSB-first bits of a 32-bit word and its
+// packed integer value Σ_{i=0}^{31} 2^i·bits[i], avoiding repeated FromBinary
+// reconstructions across rounds and message-schedule steps.
+type packedWord32 struct {
+	bits word32
+	val  frontend.Variable
+}
+
+func constPackedWord32(v uint32) packedWord32 {
 	var w word32
 	for i := range 32 {
 		w[i] = (v >> uint(i)) & 1
 	}
 
-	return w
+	return packedWord32{bits: w, val: v}
 }
 
 func rotr32(w word32, n int) word32 {
@@ -69,40 +77,65 @@ func xor3Word32(api frontend.API, a, b, c word32) word32 {
 	return out
 }
 
-func chWord32(api frontend.API, e, f, g word32) word32 {
-	var out word32
-	for i := range 32 {
-		out[i] = api.Select(e[i], f[i], g[i])
+// packBits computes Σ_i 2^i·ws[i] without adding redundant AssertIsBoolean
+// constraints (callers only pass already-constrained bits or signed bit diffs).
+func packBits(api frontend.API, ws []frontend.Variable) frontend.Variable {
+	if len(ws) == 0 {
+		return 0
+	}
+	if len(ws) == 1 {
+		return ws[0]
+	}
+	terms := make([]frontend.Variable, len(ws))
+	for i, b := range ws {
+		if i == 0 {
+			terms[i] = b
+		} else {
+			terms[i] = api.Mul(b, uint64(1)<<uint(i))
+		}
 	}
 
-	return out
+	return api.Add(terms[0], terms[1], terms[2:]...)
 }
 
-func majWord32(api frontend.API, a, b, c word32) word32 {
-	var out word32
+// chVal32 returns the packed 32-bit value of Ch(e, f, g) = g + e·(f - g),
+// reusing g.val to avoid an extra addition gate per bit.
+func chVal32(api frontend.API, e, f word32, g packedWord32) frontend.Variable {
+	var diff [32]frontend.Variable
 	for i := range 32 {
-		ab := api.Xor(a[i], b[i])
-		out[i] = api.Select(ab, c[i], a[i])
+		diff[i] = api.Mul(e[i], api.Sub(f[i], g.bits[i]))
 	}
 
-	return out
+	return api.Add(g.val, packBits(api, diff[:]))
 }
 
-func addWords32(api frontend.API, constAdd uint32, ws ...word32) word32 {
-	var sum frontend.Variable = constAdd
-	nTerms := len(ws)
-	if constAdd != 0 {
-		nTerms++
+// majVal32 returns the packed 32-bit value of Maj(a, b, c) using the boolean
+// identity a + b + c = (a ⊕ b ⊕ c) + 2·Maj(a, b, c), which costs 2 gates/bit
+// instead of 4 and reuses a.val, b.val, c.val.
+func majVal32(api frontend.API, a, b, c packedWord32) frontend.Variable {
+	xorABC := xor3Word32(api, a.bits, b.bits, c.bits)
+
+	return api.Div(api.Sub(api.Add(a.val, b.val, c.val), packBits(api, xorABC[:])), 2)
+}
+
+// reduceWord32 reduces sum (known to satisfy 0 <= sum <= nTerms*(2^32-1))
+// modulo 2^32, returning both the 32 LSB-first bits and the packed 32-bit
+// value without calling FromBinary on the 32 output bits.
+func reduceWord32(api frontend.API, sum frontend.Variable, nTerms int) packedWord32 {
+	nbBits := 32
+	if nTerms > 1 {
+		nbBits += bits.Len(uint(nTerms - 1))
 	}
-	for i := range ws {
-		sum = api.Add(sum, api.FromBinary(ws[i][:]...))
-	}
-	nbBits := 32 + bits.Len(uint(nTerms))
 	sumBits := api.ToBinary(sum, nbBits)
 	var out word32
 	copy(out[:], sumBits[:32])
+	val := sum
+	if nbBits > 32 {
+		carry := packBits(api, sumBits[32:])
+		val = api.Sub(sum, api.Mul(carry, uint64(1)<<32))
+	}
 
-	return out
+	return packedWord32{bits: out, val: val}
 }
 
 // sha256FieldElementsPlain computes SHA-256 over the canonical 32-byte
@@ -110,7 +143,7 @@ func addWords32(api frontend.API, constAdd uint32, ws ...word32) word32 {
 // native scalar field order, using only plain PLONK gates (no api.Commit).
 func sha256FieldElementsPlain(api frontend.API, inputs ...frontend.Variable) frontend.Variable {
 	// Convert each input to 8 big-endian 32-bit words (each word stored LSB-first).
-	msgWords := make([]word32, 0, len(inputs)*8)
+	msgWords := make([]packedWord32, 0, len(inputs)*8)
 	fieldBits := api.Compiler().FieldBitLen()
 	for _, x := range inputs {
 		b := api.ToBinary(x, fieldBits) // LSB-first; enforces canonical 0 <= x < r.
@@ -124,67 +157,78 @@ func sha256FieldElementsPlain(api frontend.API, inputs ...frontend.Variable) fro
 			lo := (7 - wIdx) * 32
 			var w word32
 			copy(w[:], padded[lo:lo+32])
-			msgWords = append(msgWords, w)
+			msgWords = append(msgWords, packedWord32{
+				bits: w,
+				val:  packBits(api, w[:]),
+			})
 		}
 	}
 
 	// SHA-256 padding: message length is always a multiple of 256 bits (8 words).
 	// Append 0x80000000, zero words until len ≡ 14 (mod 16), then 64-bit big-endian bit length.
 	bitLen := uint64(len(msgWords)) * 32
-	msgWords = append(msgWords, constWord32(0x80000000))
+	msgWords = append(msgWords, constPackedWord32(0x80000000))
 	for len(msgWords)%16 != 14 {
-		msgWords = append(msgWords, constWord32(0))
+		msgWords = append(msgWords, constPackedWord32(0))
 	}
-	msgWords = append(msgWords, constWord32(uint32(bitLen>>32)), constWord32(uint32(bitLen))) // #nosec G115 -- deliberate 64-bit split
+	msgWords = append(msgWords, constPackedWord32(uint32(bitLen>>32)), constPackedWord32(uint32(bitLen))) // #nosec G115 -- deliberate 64-bit split
 
-	var h [8]word32
+	return sha256CompressPlain(api, msgWords)
+}
+
+func sha256CompressPlain(api frontend.API, msgWords []packedWord32) frontend.Variable {
+	var h [8]packedWord32
 	for i := range 8 {
-		h[i] = constWord32(sha256IV[i])
+		h[i] = constPackedWord32(sha256IV[i])
 	}
 
 	for blk := 0; blk < len(msgWords); blk += 16 {
-		var w [64]word32
+		var w [64]packedWord32
 		copy(w[:16], msgWords[blk:blk+16])
 		for i := 16; i < 64; i++ {
-			s0 := xor3Word32(api, rotr32(w[i-15], 7), rotr32(w[i-15], 18), shr32(w[i-15], 3))
-			s1 := xor3Word32(api, rotr32(w[i-2], 17), rotr32(w[i-2], 19), shr32(w[i-2], 10))
-			w[i] = addWords32(api, 0, w[i-16], s0, w[i-7], s1)
+			s0 := xor3Word32(api, rotr32(w[i-15].bits, 7), rotr32(w[i-15].bits, 18), shr32(w[i-15].bits, 3))
+			s1 := xor3Word32(api, rotr32(w[i-2].bits, 17), rotr32(w[i-2].bits, 19), shr32(w[i-2].bits, 10))
+			sum := api.Add(w[i-16].val, packBits(api, s0[:]), w[i-7].val, packBits(api, s1[:]))
+			w[i] = reduceWord32(api, sum, 4)
 		}
 
 		a, b, c, d, e, f, g, hh := h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]
 		for i := range 64 {
-			S1 := xor3Word32(api, rotr32(e, 6), rotr32(e, 11), rotr32(e, 25))
-			ch := chWord32(api, e, f, g)
-			temp1 := addWords32(api, sha256K[i], hh, S1, ch, w[i])
-			S0 := xor3Word32(api, rotr32(a, 2), rotr32(a, 13), rotr32(a, 22))
-			maj := majWord32(api, a, b, c)
-			temp2 := addWords32(api, 0, S0, maj)
+			S1 := xor3Word32(api, rotr32(e.bits, 6), rotr32(e.bits, 11), rotr32(e.bits, 25))
+			chVal := chVal32(api, e.bits, f.bits, g)
+			temp1 := api.Add(sha256K[i], hh.val, packBits(api, S1[:]), chVal, w[i].val)
+			S0 := xor3Word32(api, rotr32(a.bits, 2), rotr32(a.bits, 13), rotr32(a.bits, 22))
+			majVal := majVal32(api, a, b, c)
+			temp2 := api.Add(packBits(api, S0[:]), majVal)
+
+			newE := reduceWord32(api, api.Add(d.val, temp1), 6)
+			newA := reduceWord32(api, api.Add(temp1, temp2), 7)
 
 			hh = g
 			g = f
 			f = e
-			e = addWords32(api, 0, d, temp1)
+			e = newE
 			d = c
 			c = b
 			b = a
-			a = addWords32(api, 0, temp1, temp2)
+			a = newA
 		}
 
-		h[0] = addWords32(api, 0, h[0], a)
-		h[1] = addWords32(api, 0, h[1], b)
-		h[2] = addWords32(api, 0, h[2], c)
-		h[3] = addWords32(api, 0, h[3], d)
-		h[4] = addWords32(api, 0, h[4], e)
-		h[5] = addWords32(api, 0, h[5], f)
-		h[6] = addWords32(api, 0, h[6], g)
-		h[7] = addWords32(api, 0, h[7], hh)
+		h[0] = reduceWord32(api, api.Add(h[0].val, a.val), 2)
+		h[1] = reduceWord32(api, api.Add(h[1].val, b.val), 2)
+		h[2] = reduceWord32(api, api.Add(h[2].val, c.val), 2)
+		h[3] = reduceWord32(api, api.Add(h[3].val, d.val), 2)
+		h[4] = reduceWord32(api, api.Add(h[4].val, e.val), 2)
+		h[5] = reduceWord32(api, api.Add(h[5].val, f.val), 2)
+		h[6] = reduceWord32(api, api.Add(h[6].val, g.val), 2)
+		h[7] = reduceWord32(api, api.Add(h[7].val, hh.val), 2)
 	}
 
 	// Reduce 256-bit big-endian digest H[0..7] modulo the scalar field order.
 	twoPow32 := new(big.Int).Lsh(big.NewInt(1), 32)
 	var acc frontend.Variable = 0
 	for i := range 8 {
-		acc = api.Add(api.Mul(acc, twoPow32), api.FromBinary(h[i][:]...))
+		acc = api.Add(api.Mul(acc, twoPow32), h[i].val)
 	}
 
 	return acc

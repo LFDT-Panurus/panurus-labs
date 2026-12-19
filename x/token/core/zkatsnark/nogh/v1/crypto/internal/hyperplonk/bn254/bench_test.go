@@ -43,3 +43,51 @@ func BenchmarkVerify16(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkProve16Johnson(b *testing.B) {
+	f, _ := benchSetup(b, 16, Johnson)
+	b.ResetTimer()
+	for range b.N {
+		if _, err := proveWires(f.pk, f.public, f.w); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkVerify16Johnson(b *testing.B) {
+	f, _ := benchSetup(b, 16, Johnson)
+	proof, err := proveWires(f.pk, f.public, f.w)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for range b.N {
+		if err := Verify(proof, f.vk, f.public); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkProve16Capacity(b *testing.B) {
+	f, _ := benchSetup(b, 16, Capacity)
+	b.ResetTimer()
+	for range b.N {
+		if _, err := proveWires(f.pk, f.public, f.w); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkVerify16Capacity(b *testing.B) {
+	f, _ := benchSetup(b, 16, Capacity)
+	proof, err := proveWires(f.pk, f.public, f.w)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for range b.N {
+		if err := Verify(proof, f.vk, f.public); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

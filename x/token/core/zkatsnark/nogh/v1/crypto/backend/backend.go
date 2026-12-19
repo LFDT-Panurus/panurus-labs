@@ -251,27 +251,54 @@ func (b *plonkBackend) verifyingKey(vk *VerifyingKey) (plonk.VerifyingKey, error
 
 // ── Constructor ────────────────────────────────────────────────────────────────
 
+// BackendOptions configures optional proof-system-specific parameters.
+type BackendOptions struct {
+	// WHIRLogInvRate overrides the WHIR inverse rate log2(1/ρ) for hyperplonk,
+	// hyperplonk-johnson, and hyperplonk-capacity. Zero selects the default (3, ρ = 1/8).
+	// Supported non-zero values: 1 (ρ = 1/2), 2 (ρ = 1/4), 3 (ρ = 1/8).
+	// Must be 0 for plonk and plonkfri.
+	WHIRLogInvRate int
+}
+
 // NewProofSystemBackend creates the appropriate backend for the given proof
-// system name and curve. Dispatches on proofSystem: "plonk" → plonkBackend,
-// "plonkfri" → plonkFRIBackend (bn254 only),
-// "hyperplonk" → hyperPlonkBackend (unique-decoding, bn254 only),
-// "hyperplonk-johnson" → hyperPlonkBackend (Johnson regime, bn254 only).
+// system name and curve using default options.
 //
-//nolint:ireturn // returns ProofSystemBackend interface to select between plonk and plonkfri implementations
+//nolint:ireturn // returns ProofSystemBackend interface to select between plonk, plonkfri, and hyperplonk implementations
 func NewProofSystemBackend(proofSystem string, curve ecc.ID) (ProofSystemBackend, error) {
+	return NewProofSystemBackendWithOptions(proofSystem, curve, BackendOptions{})
+}
+
+// NewProofSystemBackendWithOptions creates the appropriate backend for the
+// given proof system name, curve, and options. Dispatches on proofSystem:
+// "plonk" → plonkBackend, "plonkfri" → plonkFRIBackend (bn254 only),
+// "hyperplonk" → hyperPlonkBackend (unique-decoding, bn254 only),
+// "hyperplonk-johnson" → hyperPlonkBackend (Johnson regime, bn254 only),
+// "hyperplonk-capacity" → hyperPlonkBackend (conjectured capacity regime, bn254 only).
+//
+//nolint:ireturn // returns ProofSystemBackend interface to select between plonk, plonkfri, and hyperplonk implementations
+func NewProofSystemBackendWithOptions(proofSystem string, curve ecc.ID, opts BackendOptions) (ProofSystemBackend, error) {
 	switch proofSystem {
 	case systemPlonk:
+		if opts.WHIRLogInvRate != 0 {
+			return nil, errors.Errorf("backend: WHIRLogInvRate is not supported by proof system %q", proofSystem)
+		}
 		if curve != ecc.BLS12_381 && curve != ecc.BN254 {
 			return nil, errors.Errorf("backend: plonk does not support curve %s", curve)
 		}
 
 		return &plonkBackend{curve: curve}, nil
 	case systemPlonkFRI:
+		if opts.WHIRLogInvRate != 0 {
+			return nil, errors.Errorf("backend: WHIRLogInvRate is not supported by proof system %q", proofSystem)
+		}
+
 		return newPlonkFRIBackend(curve)
 	case systemHyperPlonk:
-		return newHyperPlonkBackend(curve)
+		return newHyperPlonkBackend(curve, opts.WHIRLogInvRate)
 	case systemHyperPlonkJohnson:
-		return newHyperPlonkJohnsonBackend(curve)
+		return newHyperPlonkJohnsonBackend(curve, opts.WHIRLogInvRate)
+	case systemHyperPlonkCapacity:
+		return newHyperPlonkCapacityBackend(curve, opts.WHIRLogInvRate)
 	default:
 		return nil, errors.Errorf("backend: unsupported proof system %q", proofSystem)
 	}
