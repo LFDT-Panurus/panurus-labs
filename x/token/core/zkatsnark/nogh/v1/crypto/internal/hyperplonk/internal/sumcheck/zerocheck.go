@@ -8,6 +8,7 @@ package sumcheck
 import (
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr/polynomial"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
 
 // Zerocheck (HyperPlonk, ePrint 2022/1355, §3.2).
@@ -99,6 +100,9 @@ func ProveZero(tr Challenger, tables []polynomial.MultiLin, g Gate) (Proof, []fr
 // VerifyZero checks the round messages. The proof is valid only if
 // ZeroResult.Check also passes.
 func VerifyZero(tr Challenger, numVars, degree int, proof Proof) (ZeroResult, error) {
+	if numVars < 0 || degree < 0 {
+		return ZeroResult{}, errors.New("sumcheck: invalid parameters")
+	}
 	tau := zeroChallenges(tr, numVars)
 	point, final, err := Verify(tr, fr.Element{}, numVars, degree+1, proof)
 	if err != nil {

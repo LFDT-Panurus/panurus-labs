@@ -51,13 +51,6 @@ func SetHyperPlonkGPUMinDomainSize(minSize int) {
 	hyperplonk.SetGPUMinDomainSize(minSize)
 }
 
-// SetHyperPlonkMaxFinalVars sets the default maximum number of final
-// variables sent in clear for newly created HyperPlonk proving/verifying keys
-// (0 = legacy folding-1 = 3; supported: 0..8, recommended 6).
-func SetHyperPlonkMaxFinalVars(v int) {
-	hyperplonk.SetDefaultMaxFinalVars(v)
-}
-
 // SetHyperPlonkOctopusProofs toggles optional Octopus batched Merkle
 // multi-proofs (versionV9 compact wire format; default false).
 func SetHyperPlonkOctopusProofs(enabled bool) {
@@ -70,9 +63,18 @@ func SetHyperPlonkOctopusProofs(enabled bool) {
 // transparent and deterministic, and proofs are honest-verifier
 // zero-knowledge. Only bn254 is supported by the vendored implementation
 // (package crypto/internal/hyperplonk/bn254), and the constraint system must
-// be a SparseR1CS (scs builder). "hyperplonk" runs WHIR in the unique-decoding
-// regime (proven sound in the WHIR paper); "hyperplonk-johnson" selects the
-// Johnson regime for smaller proofs.
+// be a SparseR1CS (scs builder).
+//
+// Proximity regimes (WHIR checks each round-by-round error term <= 2^-128
+// without PoW grinding; the aggregate union bound across all rounds is ~123 bits
+// before Fiat-Shamir loss):
+//   - "hyperplonk": unique-decoding regime (proven sound in the WHIR paper).
+//   - "hyperplonk-johnson": Johnson bound regime for smaller proofs (rests on
+//     ePrint 2025/2110 and 2025/2051 preprints).
+//   - "hyperplonk-capacity": experimental list-decoding capacity regime for the
+//     smallest proofs; rests on the UNPROVEN list-decoding capacity conjecture
+//     (BCIKS20 Conj. 8.4 / WHIR §6.2) and should NOT be used in production
+//     deployments requiring proven soundness.
 type hyperPlonkBackend struct {
 	system        string
 	regime        hyperplonk.Regime

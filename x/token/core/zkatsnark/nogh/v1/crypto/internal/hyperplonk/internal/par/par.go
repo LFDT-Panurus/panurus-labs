@@ -136,9 +136,13 @@ func initPool() {
 						w.parked.Store(false)
 					}
 				}
-				runJob(job)
-				w.job.Store(nil)
-				job.finishRef()
+				func() {
+					defer func() {
+						w.job.Store(nil)
+						job.finishRef()
+					}()
+					runJob(job)
+				}()
 			}
 		}(w)
 	}
@@ -212,7 +216,7 @@ func Range(n, minChunk int, f func(start, end int)) {
 		minChunk = 1
 	}
 	maxProcs := runtime.GOMAXPROCS(0)
-	if n < 2*minChunk || maxProcs <= 1 {
+	if minChunk > n/2 || maxProcs <= 1 {
 		f(0, n)
 
 		return

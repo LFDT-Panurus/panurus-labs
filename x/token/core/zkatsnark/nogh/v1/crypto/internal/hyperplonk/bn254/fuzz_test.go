@@ -99,6 +99,10 @@ func FuzzUnmarshalProofV7(f *testing.F) {
 		if _, err := pStream.ReadFrom(bytes.NewReader(data)); err == nil {
 			_ = Verify(&pStream, vk, pub)
 		}
+		if dp, _, err := dec.Decode(data); err == nil {
+			_ = Verify(dp, vk, pub)
+		}
+		dec.Reset()
 		if dp, _, err := dec.DecodeForVerify(data); err == nil {
 			_ = Verify(dp, vk, pub)
 		}

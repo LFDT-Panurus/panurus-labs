@@ -109,6 +109,9 @@ func difStageRadix4LazyRange(a, tw0, tw1 []fr.Element, start, count int) {
 		return
 	}
 	q := len(a) >> 2
+	if start < 0 || start+count > q {
+		panic("whir: difStageRadix4LazyRange out of bounds")
+	}
 	_ = tw0[q+start+count-1]
 	_ = tw1[start+count-1]
 	difStageRadix4LazyRangeAsm(&a[0], &tw0[0], &tw1[0], q<<5, start, count)

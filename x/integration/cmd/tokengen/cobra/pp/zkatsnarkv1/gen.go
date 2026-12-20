@@ -57,7 +57,7 @@ type GeneratorArgs struct {
 	ProofSystem string
 	// Curve is the SNARK curve, bn254 or bls12_381. Empty means bls12_381.
 	Curve string
-	// CommitmentScheme is one of poseidon2, mimc, sha256, sha3, keccak256, pedersen. Empty means poseidon2.
+	// CommitmentScheme is one of poseidon2, mimc, sha256, sha256-compact, sha3, keccak256, pedersen. Empty means poseidon2.
 	CommitmentScheme string
 	// MaxBits bounds the token value range inside the circuits (1..64).
 	MaxBits uint64
@@ -106,7 +106,7 @@ func Cmd() *cobra.Command {
 	flags.StringSliceVarP(&genArgs.LazerMSPDirs, "lazer", "l", nil, "list of lazer issuer dirs (optional; each holds msp/IssuerPublicKey; earlier entries are preferred by wallets)")
 	flags.StringVarP(&genArgs.ProofSystem, "proof-system", "p", DefaultProofSystem, "proof system: plonk, plonkfri, hyperplonk, hyperplonk-johnson or hyperplonk-capacity (transparent backends support only bn254)")
 	flags.StringVarP(&genArgs.Curve, "curve", "c", DefaultCurve, "SNARK curve: bn254 or bls12_381")
-	flags.StringVar(&genArgs.CommitmentScheme, "commitment-scheme", DefaultCommitmentScheme, "commitment scheme: poseidon2, mimc, sha256, sha3, keccak256 or pedersen")
+	flags.StringVar(&genArgs.CommitmentScheme, "commitment-scheme", DefaultCommitmentScheme, "commitment scheme: poseidon2, mimc, sha256, sha256-compact, sha3, keccak256 or pedersen")
 	flags.Uint64VarP(&genArgs.MaxBits, "bits", "b", 64, "maximum bit length of a token value (1..64); changing it changes the circuits")
 	flags.Uint64VarP(&genArgs.Precision, "precision", "", 0, "token quantity precision; 0 means equal to --bits; must not exceed --bits")
 	flags.BoolVarP(&genArgs.Aries, "aries", "r", false, "flag to indicate that aries should be used as backend for idemix")

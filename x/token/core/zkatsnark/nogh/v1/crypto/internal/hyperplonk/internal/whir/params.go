@@ -96,7 +96,7 @@ func NewParams(numVars, logInvRate, folding, securityBits int, regime Regime) (P
 // Otherwise maxFinalVars must lie in [1, MaxFinalVars], and folding stops
 // after round 0 as soon as remaining <= maxFinalVars (or remaining < folding).
 func NewParamsWithMaxFinalVars(numVars, logInvRate, folding, securityBits int, regime Regime, maxFinalVars int) (Params, error) {
-	if numVars < 0 || numVars > 26 || logInvRate < 1 || folding < 1 || securityBits < 1 || regime < UniqueDecoding || regime > Capacity || maxFinalVars < 0 || maxFinalVars > MaxFinalVars {
+	if numVars < 0 || numVars > 26 || logInvRate < 1 || numVars+logInvRate > maxLogDomain || folding < 1 || securityBits < 1 || regime < UniqueDecoding || regime > Capacity || maxFinalVars < 0 || maxFinalVars > MaxFinalVars {
 		return Params{}, errors.New("whir: invalid parameters")
 	}
 	stopAt := folding - 1
@@ -243,7 +243,7 @@ func (p Params) Check() error {
 	}
 	vars := p.NumVars
 	for _, r := range p.Rounds {
-		if r.NumVars != vars || r.LogDomain < r.NumVars || r.Fold > r.NumVars {
+		if r.NumVars != vars || r.LogDomain < r.NumVars || r.LogDomain > maxLogDomain || r.Fold > r.NumVars {
 			return errors.New("whir: inconsistent schedule")
 		}
 		vars -= r.Fold

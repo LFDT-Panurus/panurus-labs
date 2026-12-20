@@ -40,9 +40,11 @@ The highest-ROI, **zero-new-assumption** wins on the BN254 stack split cleanly b
 1. **Prover latency (< 50 ms target):**
    - **Offline `(MaskSeed, *whir.Committed)` background pool:** Eliminates one of the two full-size WHIR commitments
      from the critical path (**~25–35% faster** proving, zero protocol change).
-   - **Metal GPU pipeline & shader fixes:** Raise GPU threshold (`1<<16 -> 1<<20`), move Merkle internal levels to GPU
-     with a zero-copy slab, replace synchronous single-threaded CPU `clear()` with async GPU blit/parallel clear, and
-     switch Metal shaders to 32-bit `mulhi` + Harvey lazy `[0, 2q)` + shift/mask (**25–40% faster** Metal proving).
+   - **Metal GPU pipeline & shader fixes:** Expose a configurable GPU offload threshold (`SetHyperPlonkGPUMinDomainSize`,
+     keeping `1<<16` as the default because raising it to `1<<20` regresses 10-worker `sha256-compact` throughput by
+     29.5% — see `zkatsnark-performance-evaluation.md`), move Merkle internal levels to GPU with a zero-copy slab,
+     replace synchronous single-threaded CPU `clear()` with parallel clear, and switch Metal shaders to 32-bit `mulhi`
+     + Harvey lazy `[0, 2q)` + shift/mask (**25–40% faster** Metal proving).
    - **WHIR sumcheck, CPU RS/Merkle, and PIOP fusion:** Eliminate `s(0)` via `claim - s(1)` + fused `productEval12Asm`,
      parallelize `addPowEqsFFT`, fuse `rotate`+`fromMont`+`bitReverse` and `sha256TwoLeaves16Asm`, and eliminate 16 MiB
      PIOP Round-0 copies (**20–30%** faster CPU commit, **40–50%** faster WHIR sumcheck, **15–20%** faster PIOP).
@@ -109,10 +111,10 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
 
 ### 1.2 Metal GPU Pipeline & Shader Optimizations (`darwin && arm64 && metal`)
 
-- **Raise GPU dispatch threshold (`whir/gpu.go`):** Currently `size >= (1<<16)` dispatches small domains (`poseidon2`
-  at $N = 2^{17}$, `sha256-compact` `rate=1` at $N = 2^{19}$) to Metal where command-buffer sync overhead exceeds CPU
-  compute, causing measurable regressions (28.7→46.1 ms and 164.2→179.9 ms). Raise the threshold to `size >= (1<<20)`
-  (or gate on empirical crossover per `logDomain`).
+- **Configurable GPU dispatch threshold (`whir/gpu.go`):** Keeping `size >= (1<<16)` as the default maximizes
+  multi-worker throughput on `sha256-compact` (raising it to `1<<20` regresses 10-worker throughput by 29.5% as
+  documented in `zkatsnark-performance-evaluation.md`), while exposing `SetHyperPlonkGPUMinDomainSize` lets
+  single-worker small-domain workloads tune or disable GPU offload.
 - **Async Metal submission (`whir/internal/metal/metal_darwin_arm64.m`):** `whir_metal_encode_and_hash` currently blocks
   synchronously on `[cmd waitUntilCompleted]`. Submit `W.Commit` first; if an unpooled `M` commit runs, submit it
   asynchronously so GPU execution overlaps 100% with CPU PIOP and `EvaluationsWithMaskAndWeights`.
@@ -381,7 +383,7 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
 | **1** | Offline `(MaskSeed, *whir.Committed)` background pool (`SetHyperPlonkMaskPoolCapacity`, §1.1) | **Implemented (opt-in)** | Prover | Single-use, `vkDigest`-bound, `runtime.AddCleanup` wipe; lowers burst/1-worker latency | Done |
 | **2** | 2-way ARMv8 HW SHA-256 verifier (`SetHyperPlonkBatchVerifySHA256`) + opt-in multi-core Round-0 verify (`SetHyperPlonkParallelVerify`) + lazy CBIP `claimScale` (§2.1–2.2) | **Implemented** | Verifier | **-11–15%** `BenchmarkVerify16` (0.95 ms `Capacity`); **+10.5%** 10-worker validator throughput (**-17.5% P95**) | Done |
 | **3** | Metal GPU Merkle tree (`hash_merkle_level`), Harvey lazy `[0, 2q)` FFT, coalesced `revLeaf`, parallel buffer zeroization, configurable `SetHyperPlonkGPUMinDomainSize` (§1.2) | **Implemented** | Prover (Apple Silicon) | **13.2 ms** for $2^{21}$ RS+262k-node tree; **+4.3–4.9%** 8–10w throughput (**-59% GC pause**); *remaining: async `M` submission* | Done *(partial)* |
-| **4** | Early-stopping `MaxFinalVars` (`SetHyperPlonkMaxFinalVars`, `v11` VK binding, `versionV9`, §3.1) | **Implemented (opt-in)** | Proof size, Prover, Verifier | **-121.5 KiB** ($\mu=16$ `UniqueDecoding`), **+10.0%** 10w Metal throughput alone | Done |
+| **4** | Early-stopping `MaxFinalVars` (`SetupOptions.MaxFinalVars`, `v11` VK binding, `versionV9`, §3.1) | **Implemented (opt-in)** | Proof size, Prover, Verifier | **-121.5 KiB** ($\mu=16$ `UniqueDecoding`), **+10.0%** 10w Metal throughput alone | Done |
 | **5** | Octopus Merkle multi-proofs (`SetHyperPlonkOctopusProofs`, `RootCache`-aware cache-invariant, `versionV9` compact wire format, §3.2) | **Implemented (opt-in)** | Proof size, Prover, Verifier | **-214.2 KiB** alone (**-297.1 KiB / -30.6%** with `MaxFinalVars=6`); **+11.3%** 10w Metal throughput combined | Done |
 | **6** | WHIR `s(0)` elimination + `productEval12Asm` + parallel `addPowEqsFFT` + zero-copy Round-0 `evGateStart` + single-call `WiresInto` + L1D coset-tiled CPU RS expansion (§1.3–1.4) | **Implemented** | Prover (CPU & Metal) | **-21.3%** ARM64 CPU RS (**-10.5%** `purego`); **-11.8%** allocs/op; *remaining: `rotate` fusion, `sha256TwoLeaves16Asm`, `WiringLeaves` fusion* | Done *(partial)* |
 | **7** | Intel (`amd64`) ADX/BMI2 (`fft_amd64.s`, `frvec_amd64.s`) + SHA-NI/AVX2 (`sha256_amd64.s`) (§1.6) | **Next (Intel)** | Prover & Verifier (Intel) | Replaces pure-Go stubs on `amd64`; unlocks 2-way HW SHA-256 verifier on Intel | Medium |

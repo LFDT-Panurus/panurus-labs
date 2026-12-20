@@ -96,7 +96,6 @@ import (
 	"math/big"
 	"runtime"
 	"sync"
-	"sync/atomic"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
@@ -175,33 +174,11 @@ var (
 	ErrInvalidMaxFinalVars = errors.New("hyperplonk: invalid WHIR maxFinalVars")
 )
 
-var defaultMaxFinalVars atomic.Int64
-
-// SetDefaultMaxFinalVars sets the package-wide default WHIR early-stopping
-// threshold used by SetupWithOptions when SetupOptions.MaxFinalVars is 0.
-// Values < 0 are clamped to 0 (legacy folding-1 = 3); values > whir.MaxFinalVars
-// are clamped to whir.MaxFinalVars (8).
-func SetDefaultMaxFinalVars(v int) {
-	if v < 0 {
-		v = 0
-	}
-	if v > whir.MaxFinalVars {
-		v = whir.MaxFinalVars
-	}
-	defaultMaxFinalVars.Store(int64(v))
-}
-
-// DefaultMaxFinalVars returns the package-wide default WHIR early-stopping
-// threshold used by SetupWithOptions when SetupOptions.MaxFinalVars is 0.
-func DefaultMaxFinalVars() int {
-	return int(defaultMaxFinalVars.Load())
-}
-
 // SetupOptions configures SetupWithOptions.
 type SetupOptions struct {
 	Regime           Regime
 	LogInvRate       int // 0 selects DefaultLogInvRate (3); supported values are 1, 2, 3
-	MaxFinalVars     int // 0 uses DefaultMaxFinalVars() (default 0 = legacy folding-1 = 3); supported values are 0..whir.MaxFinalVars
+	MaxFinalVars     int // 0 = legacy folding-1 (3); supported values are 0..whir.MaxFinalVars
 	MaskPoolCapacity int // 0 uses DefaultMaskPoolCapacity() (default 0 = disabled); < 0 explicitly disables
 }
 
@@ -377,7 +354,7 @@ func (vk *VerifyingKey) digest() [sha256.Size]byte {
 	h.Write(hdr[:])
 	h.Write(vk.Circuit[:])
 	h.Write(vk.Root[:])
-	if len(vk.CommitmentConstraintIndexes) > 0 {
+	if vk.MaxFinalVars > 0 {
 		var u64 [8]byte
 		binary.BigEndian.PutUint64(u64[:], uint64(len(vk.CommitmentConstraintIndexes)))
 		h.Write(u64[:])
@@ -385,16 +362,25 @@ func (vk *VerifyingKey) digest() [sha256.Size]byte {
 			binary.BigEndian.PutUint64(u64[:], uint64(ci)) //nolint:gosec // non-negative and bounded by the circuit size
 			h.Write(u64[:])
 		}
-	}
-	if vk.LookupTableVars > 0 {
-		var u64 [8]byte
-		binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupTableVars))
+		binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupTableVars)) //nolint:gosec // non-negative and bounded by the circuit size
 		h.Write(u64[:])
-	}
-	if vk.MaxFinalVars > 0 {
-		var u64 [8]byte
-		binary.BigEndian.PutUint64(u64[:], uint64(vk.MaxFinalVars))
+		binary.BigEndian.PutUint64(u64[:], uint64(vk.MaxFinalVars)) //nolint:gosec // non-negative and bounded by whir.MaxFinalVars
 		h.Write(u64[:])
+	} else {
+		if len(vk.CommitmentConstraintIndexes) > 0 {
+			var u64 [8]byte
+			binary.BigEndian.PutUint64(u64[:], uint64(len(vk.CommitmentConstraintIndexes)))
+			h.Write(u64[:])
+			for _, ci := range vk.CommitmentConstraintIndexes {
+				binary.BigEndian.PutUint64(u64[:], uint64(ci)) //nolint:gosec // non-negative and bounded by the circuit size
+				h.Write(u64[:])
+			}
+		}
+		if vk.LookupTableVars > 0 {
+			var u64 [8]byte
+			binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupTableVars))
+			h.Write(u64[:])
+		}
 	}
 	var d [sha256.Size]byte
 	h.Sum(d[:0])
@@ -522,9 +508,6 @@ func SetupWithOptions(spr *cs.SparseR1CS, spec *nativelookup.Spec, opts SetupOpt
 		return nil, nil, errors.Wrapf(ErrInvalidLogInvRate, "got %d, want [%d, %d]", logRate, MinLogInvRate, MaxLogInvRate)
 	}
 	maxFinalVars := opts.MaxFinalVars
-	if maxFinalVars == 0 {
-		maxFinalVars = DefaultMaxFinalVars()
-	}
 	if maxFinalVars < 0 || maxFinalVars > whir.MaxFinalVars {
 		return nil, nil, errors.Wrapf(ErrInvalidMaxFinalVars, "got %d, want [0, %d]", maxFinalVars, whir.MaxFinalVars)
 	}
@@ -1086,7 +1069,6 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 	bCommitted := make([]*whir.Committed, numComms)
 	bTables := make([][]fr.Element, numComms)
 	bCol0 := make([][]fr.Element, numComms)
-	bRoots := make([][]byte, numComms)
 	bComms := make([]piop.BCommitment, numComms)
 	defer func() {
 		for d := range bCommitted {
@@ -1103,6 +1085,7 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 
 	m := params.NumVars
 	nbPub := pk.Vk.NbPublic
+	bTr := piop.NewTranscript(pk.Vk.Digest, public)
 	bsb22Hint := func(_ *big.Int, ins, outs []*big.Int) error {
 		if len(ins) < 1 || len(outs) < 1 || !ins[0].IsInt64() {
 			return errors.New("hyperplonk: invalid BSB22 hint arguments")
@@ -1140,29 +1123,29 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 			return err
 		}
 		bCommitted[d] = c
-		bRoots[d] = c.Root[:]
 		col0 := whir.GetFrSlice(n, false)
 		for i := range n {
 			col0[i] = bTable[4*i]
 		}
 		bCol0[d] = col0
 		tRef := polynomial.MultiLin(bTable)
+		oodFn := func(z fr.Element) fr.Element { return whir.EvalMultiLin(tRef, whir.Pow(z, m)) }
 		bComms[d] = piop.BCommitment{
 			Bytes: c.Root[:],
-			OOD:   func(z fr.Element) fr.Element { return whir.EvalMultiLin(tRef, whir.Pow(z, m)) },
+			OOD:   oodFn,
 			Table: col0,
 		}
-		chal := piop.BSB22Challenge(pk.Vk.Digest, public, d, bRoots[:d+1])
+		_, chal := piop.BSB22Step(bTr, c.Root[:], oodFn)
 		chal.BigInt(outs[0])
 
 		return nil
 	}
 
-	// Run single-threaded by default (matching the numComms == 0 path) so
-	// bsb22Hint's shared slices are never mutated concurrently across solver tasks.
+	// Enforce single-threaded solving AFTER caller SolverOpts so bsb22Hint's
+	// shared slices and transcript are never mutated concurrently across tasks.
 	solverOpts := make([]solver.Option, 0, len(opt.SolverOpts)+2)
-	solverOpts = append(solverOpts, solver.WithNbTasks(1))
 	solverOpts = append(solverOpts, opt.SolverOpts...)
+	solverOpts = append(solverOpts, solver.WithNbTasks(1))
 	solverOpts = append(solverOpts, solver.OverrideHint(
 		solver.GetHintID(fcs.Bsb22CommitmentComputePlaceholder),
 		bsb22Hint,
@@ -1409,7 +1392,7 @@ func proveWiresSlabLockedWithPreMask(pk *ProvingKey, public []fr.Element, wSlab 
 
 // Verify checks a proof against the public inputs.
 func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
-	if vk == nil {
+	if vk == nil || vk.NumVars <= 0 || vk.NbPublic < 0 {
 		return ErrInvalidKey
 	}
 	if vk.LookupTableVars < 0 || (vk.LookupTableVars > 0 && vk.LookupTableVars > vk.NumVars-2) {

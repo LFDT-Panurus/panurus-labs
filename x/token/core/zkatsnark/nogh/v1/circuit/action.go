@@ -128,7 +128,11 @@ func (c *ActionCircuit) Define(api frontend.API) error {
 		NativeLookup: c.NativeLookup,
 		ValueBits:    maxBits,
 	}
-	scheme, err := params.ParseCommitmentScheme(c.CommitmentScheme)
+	commitmentScheme := c.CommitmentScheme
+	if commitmentScheme == "" {
+		commitmentScheme = params.DefaultCommitmentScheme
+	}
+	scheme, err := params.ParseCommitmentScheme(commitmentScheme)
 	if err != nil {
 		return err
 	}

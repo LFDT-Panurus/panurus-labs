@@ -375,9 +375,7 @@ func PadSize(numVars int) int {
 
 // PadSizeWithLookups returns the exact number of CBIP pad coordinates consumed
 // by run for a circuit with 2^numVars rows and a native lookup table of
-// PadSizeWithLookups returns the pad length when native LogUp-GKR lookups are
-// active with a lookup table of 2^tableVars entries. When tableVars <= 0, it
-// equals PadSize(numVars).
+// 2^tableVars entries. When tableVars <= 0, it equals PadSize(numVars).
 func PadSizeWithLookups(numVars, tableVars int) int {
 	base := PadSize(numVars)
 	if tableVars <= 0 {

@@ -166,9 +166,31 @@ func getWS() *workspace {
 	return &workspace{}
 }
 
+func (ws *workspace) totalBytes() int {
+	var total int
+	if ws.scratch != nil {
+		total += ws.scratch.bytes
+	}
+	if ws.salt != nil {
+		total += ws.salt.bytes
+	}
+	if ws.digest != nil {
+		total += ws.digest.bytes
+	}
+
+	return total
+}
+
 func putWS(ws *workspace) {
+	// Cap retained workspaces by memory footprint so large domains cannot
+	// pin gigabytes of unified GPU memory across concurrent provers.
+	const maxRetainedWSBytes = 64 << 20 // 64 MiB
+	limit := 16
+	if ws.totalBytes() >= maxRetainedWSBytes {
+		limit = 2
+	}
 	wsMu.Lock()
-	if len(wsFree) < 16 {
+	if len(wsFree) < limit {
 		wsFree = append(wsFree, ws)
 		wsMu.Unlock()
 
@@ -343,6 +365,9 @@ func EncodeBitRevAndHash(
 	subTwiddles [][]fr.Element,
 	twPrefixFn func(logDom, n int) []fr.Element,
 ) bool {
+	if logDomain < 0 || logDomain > 28 || len(coeffsDst) < (1<<logDomain) {
+		return false
+	}
 	cw, rel, ok := EncodeBitRevAndHashZeroCopy(table, logDomain, foldK, levelDst, saltBuf, stdForm, subTwiddles, twPrefixFn)
 	if !ok {
 		return false
@@ -461,7 +486,11 @@ func encodeBitRevZeroCopy(
 	}()
 
 	digestBytes := wantDigests * 32
-	if !ws.ensure(n, len(saltBuf), digestBytes) {
+	saltBytes := 0
+	if wantDigests > 0 {
+		saltBytes = len(saltBuf)
+	}
+	if !ws.ensure(n, saltBytes, digestBytes) {
 		return nil, nil, nil, false
 	}
 	coeffsBuf := getCoeffsBuf(size)

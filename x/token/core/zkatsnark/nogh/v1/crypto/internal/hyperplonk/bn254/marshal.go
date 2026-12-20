@@ -690,6 +690,9 @@ func (vk *VerifyingKey) read(r *reader, ver byte) {
 		if r.err == nil && vk.LogInvRate < MinLogInvRate {
 			r.fail("v%d LogInvRate out of range [%d, %d]", ver, MinLogInvRate, MaxLogInvRate)
 		}
+		if r.err == nil && ver == versionV8 && vk.LogInvRate == DefaultLogInvRate {
+			r.fail("v8 verifying key must not use default LogInvRate %d", DefaultLogInvRate)
+		}
 	} else {
 		vk.LogInvRate = DefaultLogInvRate
 	}
