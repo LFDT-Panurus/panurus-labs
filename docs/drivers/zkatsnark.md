@@ -42,14 +42,14 @@ Key architectural properties of the current implementation:
    - [Unified Variable-Arity `ActionCircuit`](#unified-variable-arity-actioncircuit)
    - [`PedersenActionCircuit` Specialization](#pedersenactioncircuit-specialization)
    - [Lookup Acceleration (`UseLookups` vs. `NativeLookups`)](#lookup-acceleration-uselookups-vs-nativelookups)
-   - [Zero-Fork `SparseR1CS` Extension (Native Lookups & BSB22 Commitments)](#zero-fork-sparser1cs-extension-native-lookups-bsb22-commitments)
+   - [Zero-Fork `SparseR1CS` Extension (Native Lookups and BSB22 Commitments)](#zero-fork-sparser1cs-extension-native-lookups-and-bsb22-commitments)
    - [`MigrationCircuit` & `PedersenMigrationCircuit`](#migrationcircuit-and-pedersenmigrationcircuit)
 4. [Proof System Backends](#proof-system-backends)
    - [Comparison Matrix](#comparison-matrix)
    - [`plonk` (Universal KZG SRS)](#plonk-universal-kzg-srs)
-   - [`plonkfri` (Transparent PLONK + FRI)](#plonkfri-transparent-plonk-fri)
-   - [`hyperplonk`, `hyperplonk-johnson`, and `hyperplonk-capacity` (Transparent HyperPlonk + WHIR)](#hyperplonk-hyperplonk-johnson-and-hyperplonk-capacity-transparent-hyperplonk-whir)
-   - [HyperPlonk + WHIR Engineering Optimizations](#hyperplonk-whir-engineering-optimizations)
+   - [`plonkfri` (Transparent PLONK with FRI)](#plonkfri-transparent-plonk-with-fri)
+   - [`hyperplonk`, `hyperplonk-johnson`, and `hyperplonk-capacity` (Transparent HyperPlonk with WHIR)](#hyperplonk-hyperplonk-johnson-and-hyperplonk-capacity-transparent-hyperplonk-with-whir)
+   - [HyperPlonk and WHIR Engineering Optimizations](#hyperplonk-and-whir-engineering-optimizations)
    - [Hardware Acceleration](#hardware-acceleration)
    - [WHIR Small-Field 128-Bit Soundness (`UniqueDecoding` vs. `Johnson`)](#whir-small-field-128-bit-soundness-uniquedecoding-vs-johnson)
    - [Decoding Hardening & Parameter Bounds](#decoding-hardening-and-parameter-bounds)
@@ -440,7 +440,7 @@ mutually exclusive lookup modes to accelerate them (both default to `false` for 
     into a layered GKR sumcheck over the multilinear witness columns, dramatically shrinking the hypercube dimension
     $\mu$ (e.g., fitting a 2×2 `sha256-compact` transfer into $\mu = 16$ rows).
 
-### Zero-Fork `SparseR1CS` Extension (Native Lookups & BSB22 Commitments)
+### Zero-Fork `SparseR1CS` Extension (Native Lookups and BSB22 Commitments)
 
 Upstream `gnark`'s `SparseR1CS` defines only standard PLONKish arithmetic gates
 ($q_L a + q_R b + q_M ab + q_O c + q_C + \text{PI} = 0$) and optional BSB22 `PlonkCommitments`—it has no native
@@ -578,7 +578,7 @@ $2^{15}$ for `poseidon2`/`mimc`, $2^{17}$ for `pedersen`, $2^{21}$ for bit-orien
     is generated in-process). For any non-development deployment, `PublicParams.PlonkSRS` must be populated from a
     multi-party Powers-of-Tau ceremony before calling `SetupAll`.
 
-### `plonkfri` (Transparent PLONK + FRI)
+### `plonkfri` (Transparent PLONK with FRI)
 
 Replaces KZG with FRI ([BBHR18](#bibliography)) over BN254. `Setup` is deterministic and transparent—no SRS is stored
 in `PublicParams`.
@@ -601,7 +601,7 @@ p.Curve = ecc.BN254
 p, err := setup.SetupAll(p)
 ```
 
-### `hyperplonk`, `hyperplonk-johnson`, and `hyperplonk-capacity` (Transparent HyperPlonk + WHIR)
+### `hyperplonk`, `hyperplonk-johnson`, and `hyperplonk-capacity` (Transparent HyperPlonk with WHIR)
 
 Implements **HyperPlonk** ([CBBZ23](#bibliography)) with **WHIR** ([ACFY25](#bibliography)) as the multilinear
 polynomial commitment scheme over BN254 (`nogh/v1/crypto/internal/hyperplonk`, ported from
@@ -641,7 +641,7 @@ p.Curve = ecc.BN254
 p, err := setup.SetupAll(p)
 ```
 
-### HyperPlonk + WHIR Engineering Optimizations
+### HyperPlonk and WHIR Engineering Optimizations
 
 Beyond the baseline HyperPlonk + WHIR construction, the in-tree backend (`nogh/v1/crypto/internal/hyperplonk` and
 `nogh/v1/crypto/backend/hyperplonk.go`) incorporates six layers of prover and verifier optimizations:
