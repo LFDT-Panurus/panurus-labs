@@ -97,13 +97,10 @@ func TestSHA256TwoPaddedMatchesStdlib(t *testing.T) {
 		binary.BigEndian.PutUint64(bufA[nBlocks*64-8:], tc.bits)
 		binary.BigEndian.PutUint64(bufB[nBlocks*64-8:], tc.bits)
 
-		wantA := sha256.Sum256(bufA[:msgLen])
-		wantB := sha256.Sum256(bufB[:msgLen])
-
 		var gotA, gotB Digest
 		sha256TwoPadded(&gotA, &gotB, bufA, bufB, nBlocks)
-		require.Equal(t, wantA, gotA, "msgLen=%d stream A", msgLen)
-		require.Equal(t, wantB, gotB, "msgLen=%d stream B", msgLen)
+		require.Equal(t, sha256.Sum256(bufA[:msgLen]), gotA, "msgLen=%d stream A", msgLen)
+		require.Equal(t, sha256.Sum256(bufB[:msgLen]), gotB, "msgLen=%d stream B", msgLen)
 	}
 }
 
