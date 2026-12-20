@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"math/bits"
+	"slices"
 	"sync/atomic"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
@@ -120,7 +121,82 @@ func hashLeafBuf(buf []byte, vals []fr.Element, salt []byte, stdForm bool) Diges
 
 // maxStackLeafBuf covers up to 64 field elements + prefix + 32-byte salt
 // (HyperPlonk leaves hold at most 3*16 = 48 elements).
-const maxStackLeafBuf = 1 + SaltSize + 64*fr.Bytes
+const (
+	maxStackLeafBuf  = 1 + SaltSize + 64*fr.Bytes
+	maxPaddedLeafBuf = ((maxStackLeafBuf + 72) / 64) * 64
+)
+
+var batchVerifySHA256 atomic.Bool
+
+func init() {
+	batchVerifySHA256.Store(hasHWSHA256)
+}
+
+// SetBatchVerifySHA256 enables or disables 2-way hardware SHA-256 batching
+// during Merkle query verification. It defaults to true when hardware SHA-256
+// is available.
+func SetBatchVerifySHA256(enabled bool) {
+	batchVerifySHA256.Store(enabled)
+}
+
+// BatchVerifySHA256 reports whether 2-way hardware SHA-256 batching is enabled
+// for Merkle query verification.
+func BatchVerifySHA256() bool {
+	return batchVerifySHA256.Load()
+}
+
+func fillLeafPadded(buf []byte, vals []fr.Element, salt []byte, stdForm bool) (int, bool) {
+	totalLen := 1 + len(salt) + len(vals)*fr.Bytes
+	nBlocks := (totalLen + 72) / 64
+	paddedLen := nBlocks * 64
+	if paddedLen > len(buf) {
+		return 0, false
+	}
+	off := 1
+	if salt == nil {
+		buf[0] = prefixLeaf
+	} else {
+		buf[0] = prefixSaltedLeaf
+		off += copy(buf[1:], salt)
+	}
+	if stdForm {
+		for i := range vals {
+			putStdElement(buf[off:off+fr.Bytes], &vals[i])
+			off += fr.Bytes
+		}
+	} else {
+		for i := range vals {
+			fr.BigEndian.PutElement((*[fr.Bytes]byte)(buf[off:off+fr.Bytes]), vals[i])
+			off += fr.Bytes
+		}
+	}
+	buf[totalLen] = 0x80
+	clear(buf[totalLen+1 : paddedLen-8])
+	binary.BigEndian.PutUint64(buf[paddedLen-8:paddedLen], uint64(totalLen)*8)
+
+	return nBlocks, true
+}
+
+func hashLeafPairBuf(
+	bufA, bufB []byte,
+	valsA []fr.Element, saltA []byte, stdA bool,
+	valsB []fr.Element, saltB []byte, stdB bool,
+) (Digest, Digest) {
+	if hasHWSHA256 {
+		nBlocksA, okA := fillLeafPadded(bufA, valsA, saltA, stdA)
+		if okA {
+			nBlocksB, okB := fillLeafPadded(bufB, valsB, saltB, stdB)
+			if okB && nBlocksA == nBlocksB {
+				var dA, dB Digest
+				sha256TwoPadded(&dA, &dB, bufA, bufB, nBlocksA)
+
+				return dA, dB
+			}
+		}
+	}
+
+	return hashLeafBuf(bufA, valsA, saltA, stdA), hashLeafBuf(bufB, valsB, saltB, stdB)
+}
 
 func hashLeaf(vals []fr.Element, salt []byte) Digest {
 	need := 1 + len(salt) + len(vals)*fr.Bytes
@@ -481,6 +557,21 @@ func hashNodeRange(next, cur []Digest, start, end int) {
 	}
 }
 
+// wrapPrebuiltMerkleSlab builds a merkleTree view over a slab whose leaf and
+// internal levels have already been populated (e.g., on GPU).
+func wrapPrebuiltMerkleSlab(slab []Digest, nb int) *merkleTree {
+	depth := bits.TrailingZeros(uint(nb)) + 1
+	levels := make([][]Digest, depth)
+	off := 0
+	for l := range depth {
+		sz := nb >> l
+		levels[l] = slab[off : off+sz : off+sz]
+		off += sz
+	}
+
+	return &merkleTree{levels: levels, slab: slab}
+}
+
 func buildMerkleLevelsFromSlab(slab []Digest, nb int) *merkleTree {
 	depth := bits.TrailingZeros(uint(nb)) + 1
 	levels := make([][]Digest, depth)
@@ -532,6 +623,51 @@ func (t *merkleTree) path(idx int) []Digest {
 	}
 
 	return p
+}
+
+// octopusPath appends the canonical Octopus batched Merkle co-path for the
+// sorted, strictly ascending unique leaf indices sortedUniqIdx into dst and
+// returns the extended slice. posBuf is a scratch buffer of length >=
+// len(sortedUniqIdx).
+//
+// At each level lvl = 0..depth-1, active node positions are kept sorted and
+// deduplicated; for each active position pos whose sibling pos^1 is not in the
+// active set, t.levels[lvl][pos^1] is emitted in ascending pos order.
+func (t *merkleTree) octopusPath(dst []Digest, posBuf []int, sortedUniqIdx []int) []Digest {
+	depth := len(t.levels) - 1
+	if depth <= 0 || len(sortedUniqIdx) == 0 {
+		return dst
+	}
+	cur := posBuf[:len(sortedUniqIdx)]
+	copy(cur, sortedUniqIdx)
+	for lvl := range depth {
+		level := t.levels[lvl]
+		nNext := 0
+		for i := 0; i < len(cur); {
+			pos := cur[i]
+			if pos&1 == 0 {
+				if i+1 < len(cur) && cur[i+1] == pos+1 {
+					cur[nNext] = pos >> 1
+					nNext++
+					i += 2
+
+					continue
+				}
+				dst = append(dst, level[pos^1])
+				cur[nNext] = pos >> 1
+				nNext++
+				i++
+			} else {
+				dst = append(dst, level[pos^1])
+				cur[nNext] = pos >> 1
+				nNext++
+				i++
+			}
+		}
+		cur = cur[:nNext]
+	}
+
+	return dst
 }
 
 // merkleCacheSize is the number of heap-indexed entries cached per Merkle tree
@@ -768,4 +904,548 @@ func verifyPathWithRootCache(rc *RootCache, fallback *merkleCache, buf []byte, r
 	}
 
 	return true
+}
+
+// verifyPathPairWithCache verifies two Merkle paths of the same tree depth
+// together, batching leaf and internal-node SHA-256 compressions via 2-way
+// hardware SHA-256 while preserving exact merkleCache and root semantics.
+// cacheA and cacheB may alias the same merkleCache (for two queries on one
+// tree) or refer to distinct caches (e.g., W and M in Round 0).
+func verifyPathPairWithCache(
+	cacheA, cacheB *merkleCache,
+	bufA, bufB []byte,
+	rootA, rootB Digest,
+	nbLeaves, idxA, idxB int,
+	leafA, leafB []fr.Element,
+	saltA, saltB []byte,
+	pathA, pathB []Digest,
+	stdA, stdB bool,
+) bool {
+	if nbLeaves <= 0 || nbLeaves&(nbLeaves-1) != 0 {
+		return false
+	}
+	depth := bits.TrailingZeros(uint(nbLeaves))
+	if len(pathA) != depth || len(pathB) != depth ||
+		idxA < 0 || idxA >= nbLeaves || idxB < 0 || idxB >= nbLeaves {
+		return false
+	}
+	curA, curB := hashLeafPairBuf(bufA, bufB, leafA, saltA, stdA, leafB, saltB, stdB)
+
+	type pendingEntry struct {
+		heapIdx int
+		lvl     int
+		cur     Digest
+	}
+	var pendingA, pendingB [9]pendingEntry
+	nPendingA, nPendingB := 0, 0
+	doneA, doneB := false, false
+
+	var nodeBufA, nodeBufB [2 * 64]byte
+	if hasHWSHA256 && depth > 0 {
+		nodeBufA[0] = prefixNode
+		nodeBufB[0] = prefixNode
+		nodeBufA[1+2*sha256.Size] = 0x80
+		nodeBufB[1+2*sha256.Size] = 0x80
+		binary.BigEndian.PutUint64(nodeBufA[2*64-8:], uint64(1+2*sha256.Size)*8)
+		binary.BigEndian.PutUint64(nodeBufB[2*64-8:], uint64(1+2*sha256.Size)*8)
+	}
+
+	posA, posB := idxA, idxB
+	for lvl := range depth {
+		shift := depth - lvl
+		if shift < 9 {
+			if !doneA && cacheA != nil {
+				heapIdx := (1 << shift) + posA
+				if cacheA.has(heapIdx) {
+					if curA != cacheA.nodes[heapIdx] {
+						return false
+					}
+					for h, rem := heapIdx, lvl; h > 1; h, rem = h>>1, rem+1 {
+						if pathA[rem] != cacheA.nodes[h^1] {
+							return false
+						}
+					}
+					for i := range nPendingA {
+						e := &pendingA[i]
+						cacheA.set(e.heapIdx, e.cur)
+						cacheA.set(e.heapIdx^1, pathA[e.lvl])
+					}
+					doneA = true
+				} else {
+					pendingA[nPendingA] = pendingEntry{heapIdx: heapIdx, lvl: lvl, cur: curA}
+					nPendingA++
+				}
+			}
+			if !doneB && cacheB != nil {
+				heapIdx := (1 << shift) + posB
+				if cacheB.has(heapIdx) {
+					if curB != cacheB.nodes[heapIdx] {
+						return false
+					}
+					for h, rem := heapIdx, lvl; h > 1; h, rem = h>>1, rem+1 {
+						if pathB[rem] != cacheB.nodes[h^1] {
+							return false
+						}
+					}
+					for i := range nPendingB {
+						e := &pendingB[i]
+						cacheB.set(e.heapIdx, e.cur)
+						cacheB.set(e.heapIdx^1, pathB[e.lvl])
+					}
+					doneB = true
+				} else {
+					pendingB[nPendingB] = pendingEntry{heapIdx: heapIdx, lvl: lvl, cur: curB}
+					nPendingB++
+				}
+			}
+			if doneA && doneB {
+				return true
+			}
+		}
+		if !doneA && !doneB && hasHWSHA256 {
+			if posA&1 == 0 {
+				copy(nodeBufA[1:1+sha256.Size], curA[:])
+				copy(nodeBufA[1+sha256.Size:1+2*sha256.Size], pathA[lvl][:])
+			} else {
+				copy(nodeBufA[1:1+sha256.Size], pathA[lvl][:])
+				copy(nodeBufA[1+sha256.Size:1+2*sha256.Size], curA[:])
+			}
+			if posB&1 == 0 {
+				copy(nodeBufB[1:1+sha256.Size], curB[:])
+				copy(nodeBufB[1+sha256.Size:1+2*sha256.Size], pathB[lvl][:])
+			} else {
+				copy(nodeBufB[1:1+sha256.Size], pathB[lvl][:])
+				copy(nodeBufB[1+sha256.Size:1+2*sha256.Size], curB[:])
+			}
+			sha256TwoPadded(&curA, &curB, nodeBufA[:], nodeBufB[:], 2)
+			posA >>= 1
+			posB >>= 1
+		} else {
+			if !doneA {
+				if posA&1 == 0 {
+					curA = hashNode(&curA, &pathA[lvl])
+				} else {
+					curA = hashNode(&pathA[lvl], &curA)
+				}
+				posA >>= 1
+			}
+			if !doneB {
+				if posB&1 == 0 {
+					curB = hashNode(&curB, &pathB[lvl])
+				} else {
+					curB = hashNode(&pathB[lvl], &curB)
+				}
+				posB >>= 1
+			}
+		}
+	}
+	if !doneA && curA != rootA {
+		return false
+	}
+	if !doneB && curB != rootB {
+		return false
+	}
+	if !doneA && cacheA != nil {
+		for i := range nPendingA {
+			e := &pendingA[i]
+			cacheA.set(e.heapIdx, e.cur)
+			cacheA.set(e.heapIdx^1, pathA[e.lvl])
+		}
+	}
+	if !doneB && cacheB != nil {
+		for i := range nPendingB {
+			e := &pendingB[i]
+			cacheB.set(e.heapIdx, e.cur)
+			cacheB.set(e.heapIdx^1, pathB[e.lvl])
+		}
+	}
+
+	return true
+}
+
+// verifyPathPairWithRootCache verifies two Merkle paths against the same root
+// and concurrency-safe RootCache using 2-way hardware SHA-256 batching while
+// preserving exact RootCache byte-for-byte sibling checks.
+func verifyPathPairWithRootCache(
+	rc *RootCache,
+	fallback *merkleCache,
+	bufA, bufB []byte,
+	root Digest,
+	nbLeaves, idxA, idxB int,
+	leafA, leafB []fr.Element,
+	saltA, saltB []byte,
+	pathA, pathB []Digest,
+	stdA, stdB bool,
+) bool {
+	if rc == nil || rc.root != root || rc.nbLeaves != nbLeaves {
+		return verifyPathPairWithCache(fallback, fallback, bufA, bufB, root, root, nbLeaves, idxA, idxB, leafA, leafB, saltA, saltB, pathA, pathB, stdA, stdB)
+	}
+	if nbLeaves <= 0 || nbLeaves&(nbLeaves-1) != 0 {
+		return false
+	}
+	depth := bits.TrailingZeros(uint(nbLeaves))
+	if len(pathA) != depth || len(pathB) != depth ||
+		idxA < 0 || idxA >= nbLeaves || idxB < 0 || idxB >= nbLeaves {
+		return false
+	}
+	curA, curB := hashLeafPairBuf(bufA, bufB, leafA, saltA, stdA, leafB, saltB, stdB)
+
+	type pendingEntry struct {
+		heapIdx int
+		lvl     int
+		cur     Digest
+	}
+	var pendingA, pendingB [maxRootCacheShift]pendingEntry
+	nPendingA, nPendingB := 0, 0
+	doneA, doneB := false, false
+
+	var nodeBufA, nodeBufB [2 * 64]byte
+	if hasHWSHA256 && depth > 0 {
+		nodeBufA[0] = prefixNode
+		nodeBufB[0] = prefixNode
+		nodeBufA[1+2*sha256.Size] = 0x80
+		nodeBufB[1+2*sha256.Size] = 0x80
+		binary.BigEndian.PutUint64(nodeBufA[2*64-8:], uint64(1+2*sha256.Size)*8)
+		binary.BigEndian.PutUint64(nodeBufB[2*64-8:], uint64(1+2*sha256.Size)*8)
+	}
+
+	posA, posB := idxA, idxB
+	for lvl := range depth {
+		shift := depth - lvl
+		if shift < rc.maxShift {
+			if !doneA {
+				heapIdx := (1 << shift) + posA
+				if rc.state[heapIdx].Load() == 2 {
+					if curA != rc.nodes[heapIdx] {
+						return false
+					}
+					allMatched := true
+					for h, rem := heapIdx, lvl; h > 1; h, rem = h>>1, rem+1 {
+						if rc.state[h^1].Load() != 2 || pathA[rem] != rc.nodes[h^1] {
+							allMatched = false
+
+							break
+						}
+					}
+					if allMatched {
+						for i := nPendingA - 1; i >= 0; i-- {
+							e := &pendingA[i]
+							rc.set(e.heapIdx^1, pathA[e.lvl])
+							rc.set(e.heapIdx, e.cur)
+						}
+						doneA = true
+					}
+				}
+				if !doneA {
+					pendingA[nPendingA] = pendingEntry{heapIdx: heapIdx, lvl: lvl, cur: curA}
+					nPendingA++
+				}
+			}
+			if !doneB {
+				heapIdx := (1 << shift) + posB
+				if rc.state[heapIdx].Load() == 2 {
+					if curB != rc.nodes[heapIdx] {
+						return false
+					}
+					allMatched := true
+					for h, rem := heapIdx, lvl; h > 1; h, rem = h>>1, rem+1 {
+						if rc.state[h^1].Load() != 2 || pathB[rem] != rc.nodes[h^1] {
+							allMatched = false
+
+							break
+						}
+					}
+					if allMatched {
+						for i := nPendingB - 1; i >= 0; i-- {
+							e := &pendingB[i]
+							rc.set(e.heapIdx^1, pathB[e.lvl])
+							rc.set(e.heapIdx, e.cur)
+						}
+						doneB = true
+					}
+				}
+				if !doneB {
+					pendingB[nPendingB] = pendingEntry{heapIdx: heapIdx, lvl: lvl, cur: curB}
+					nPendingB++
+				}
+			}
+			if doneA && doneB {
+				return true
+			}
+		}
+		if !doneA && !doneB && hasHWSHA256 {
+			if posA&1 == 0 {
+				copy(nodeBufA[1:1+sha256.Size], curA[:])
+				copy(nodeBufA[1+sha256.Size:1+2*sha256.Size], pathA[lvl][:])
+			} else {
+				copy(nodeBufA[1:1+sha256.Size], pathA[lvl][:])
+				copy(nodeBufA[1+sha256.Size:1+2*sha256.Size], curA[:])
+			}
+			if posB&1 == 0 {
+				copy(nodeBufB[1:1+sha256.Size], curB[:])
+				copy(nodeBufB[1+sha256.Size:1+2*sha256.Size], pathB[lvl][:])
+			} else {
+				copy(nodeBufB[1:1+sha256.Size], pathB[lvl][:])
+				copy(nodeBufB[1+sha256.Size:1+2*sha256.Size], curB[:])
+			}
+			sha256TwoPadded(&curA, &curB, nodeBufA[:], nodeBufB[:], 2)
+			posA >>= 1
+			posB >>= 1
+		} else {
+			if !doneA {
+				if posA&1 == 0 {
+					curA = hashNode(&curA, &pathA[lvl])
+				} else {
+					curA = hashNode(&pathA[lvl], &curA)
+				}
+				posA >>= 1
+			}
+			if !doneB {
+				if posB&1 == 0 {
+					curB = hashNode(&curB, &pathB[lvl])
+				} else {
+					curB = hashNode(&pathB[lvl], &curB)
+				}
+				posB >>= 1
+			}
+		}
+	}
+	if !doneA && curA != root {
+		return false
+	}
+	if !doneB && curB != root {
+		return false
+	}
+	if !doneA {
+		for i := nPendingA - 1; i >= 0; i-- {
+			e := &pendingA[i]
+			rc.set(e.heapIdx^1, pathA[e.lvl])
+			rc.set(e.heapIdx, e.cur)
+		}
+	}
+	if !doneB {
+		for i := nPendingB - 1; i >= 0; i-- {
+			e := &pendingB[i]
+			rc.set(e.heapIdx^1, pathB[e.lvl])
+			rc.set(e.heapIdx, e.cur)
+		}
+	}
+
+	return true
+}
+
+type octopusPendingRC struct {
+	heapIdx int
+	d       Digest
+}
+
+// verifyOctopusTree verifies a canonical Octopus batched Merkle multi-proof
+// for one tree against root (and optional concurrency-safe RootCache rc).
+//
+// sortedUniqIdx must be strictly ascending, non-empty, and in [0, nbLeaves).
+// firstQ[u] gives the index in queries whose Leaves[tree] and Salts[tree] hold
+// the opened leaf for sortedUniqIdx[u].
+//
+// RootCache cache-invariance: when rc is bound to (root, nbLeaves), every wire
+// digest in coPath is still consumed and verified byte-for-byte against
+// rc.nodes[sibHeapIdx] whenever that sibling is cached, and every active node
+// at a cached level is verified against rc.nodes[heapIdx]. Newly verified nodes
+// are committed to rc only after both the final root and coPath exhaustion
+// checks succeed.
+func verifyOctopusTree(
+	rc *RootCache,
+	bufA, bufB []byte,
+	posScratch []int,
+	hashScratch []Digest,
+	pendingScratch []octopusPendingRC,
+	root Digest,
+	nbLeaves int,
+	sortedUniqIdx []int,
+	firstQ []int,
+	queries []Query,
+	tree int,
+	salted bool,
+	coPath []Digest,
+	useBatchSHA bool,
+) ([]int, []Digest, []octopusPendingRC, bool) {
+	if nbLeaves <= 0 || nbLeaves&(nbLeaves-1) != 0 {
+		return posScratch, hashScratch, pendingScratch, false
+	}
+	m := len(sortedUniqIdx)
+	if m == 0 {
+		return posScratch, hashScratch, pendingScratch, len(coPath) == 0
+	}
+	if sortedUniqIdx[0] < 0 || sortedUniqIdx[m-1] >= nbLeaves {
+		return posScratch, hashScratch, pendingScratch, false
+	}
+	depth := bits.TrailingZeros(uint(nbLeaves))
+
+	if cap(posScratch) < m {
+		posScratch = make([]int, m)
+	}
+	pos := posScratch[:m]
+	copy(pos, sortedUniqIdx)
+
+	if cap(hashScratch) < m {
+		hashScratch = make([]Digest, m)
+	}
+	hashes := hashScratch[:m]
+
+	// Step 1: Hash each unique queried leaf (2-way batched when hardware SHA-256 is enabled).
+	if useBatchSHA && hasHWSHA256 {
+		u := 0
+		for ; u+1 < m; u += 2 {
+			qA := queries[firstQ[u]]
+			qB := queries[firstQ[u+1]]
+			var saltA, saltB []byte
+			if salted {
+				saltA = qA.Salts[tree]
+				saltB = qB.Salts[tree]
+			}
+			hashes[u], hashes[u+1] = hashLeafPairBuf(
+				bufA, bufB,
+				qA.Leaves[tree], saltA, qA.StdLeaves,
+				qB.Leaves[tree], saltB, qB.StdLeaves,
+			)
+		}
+		if u < m {
+			qA := queries[firstQ[u]]
+			var saltA []byte
+			if salted {
+				saltA = qA.Salts[tree]
+			}
+			hashes[u] = hashLeafBuf(bufA, qA.Leaves[tree], saltA, qA.StdLeaves)
+		}
+	} else {
+		for u := range m {
+			q := queries[firstQ[u]]
+			var salt []byte
+			if salted {
+				salt = q.Salts[tree]
+			}
+			hashes[u] = hashLeafBuf(bufA, q.Leaves[tree], salt, q.StdLeaves)
+		}
+	}
+
+	// Step 2: Walk upward level-by-level, combining active sibling pairs and
+	// consuming co-path digests in canonical ascending position order.
+	useRC := rc != nil && rc.root == root && rc.nbLeaves == nbLeaves
+	pendingRC := pendingScratch[:0]
+
+	var nodeBufA, nodeBufB [2 * 64]byte
+	batchNodes := useBatchSHA && hasHWSHA256 && depth > 0
+	if batchNodes {
+		nodeBufA[0] = prefixNode
+		nodeBufB[0] = prefixNode
+		nodeBufA[1+2*sha256.Size] = 0x80
+		nodeBufB[1+2*sha256.Size] = 0x80
+		binary.BigEndian.PutUint64(nodeBufA[2*64-8:], uint64(1+2*sha256.Size)*8)
+		binary.BigEndian.PutUint64(nodeBufB[2*64-8:], uint64(1+2*sha256.Size)*8)
+	}
+
+	coIdx := 0
+	for lvl := range depth {
+		shift := depth - lvl
+		checkRC := useRC && shift < rc.maxShift
+		nNext := 0
+		hasPend := false
+		pendSlot := 0
+
+		for i := 0; i < len(pos); {
+			p := pos[i]
+			var left, right Digest
+			parentPos := p >> 1
+			if p&1 == 0 {
+				if i+1 < len(pos) && pos[i+1] == p+1 {
+					left = hashes[i]
+					right = hashes[i+1]
+					i += 2
+				} else {
+					if coIdx >= len(coPath) {
+						return posScratch, hashScratch, pendingRC, false
+					}
+					left = hashes[i]
+					right = coPath[coIdx]
+					coIdx++
+					i++
+				}
+			} else {
+				if coIdx >= len(coPath) {
+					return posScratch, hashScratch, pendingRC, false
+				}
+				left = coPath[coIdx]
+				coIdx++
+				right = hashes[i]
+				i++
+			}
+
+			parentCached := false
+			if checkRC {
+				leftHeap := (1 << shift) + (parentPos << 1)
+				rightHeap := leftHeap | 1
+				var leftCached, rightCached bool
+				if rc.state[leftHeap].Load() == 2 {
+					if left != rc.nodes[leftHeap] {
+						return posScratch, hashScratch, pendingRC, false
+					}
+					leftCached = true
+				} else {
+					pendingRC = append(pendingRC, octopusPendingRC{heapIdx: leftHeap, d: left})
+				}
+				if rc.state[rightHeap].Load() == 2 {
+					if right != rc.nodes[rightHeap] {
+						return posScratch, hashScratch, pendingRC, false
+					}
+					rightCached = true
+				} else {
+					pendingRC = append(pendingRC, octopusPendingRC{heapIdx: rightHeap, d: right})
+				}
+				if leftCached && rightCached {
+					parentHeap := leftHeap >> 1
+					if rc.state[parentHeap].Load() == 2 {
+						hashes[nNext] = rc.nodes[parentHeap]
+						parentCached = true
+					}
+				}
+			}
+
+			if !parentCached {
+				if batchNodes {
+					if !hasPend {
+						copy(nodeBufA[1:1+sha256.Size], left[:])
+						copy(nodeBufA[1+sha256.Size:1+2*sha256.Size], right[:])
+						pendSlot = nNext
+						hasPend = true
+					} else {
+						copy(nodeBufB[1:1+sha256.Size], left[:])
+						copy(nodeBufB[1+sha256.Size:1+2*sha256.Size], right[:])
+						sha256TwoPadded(&hashes[pendSlot], &hashes[nNext], nodeBufA[:], nodeBufB[:], 2)
+						hasPend = false
+					}
+				} else {
+					hashes[nNext] = hashNode(&left, &right)
+				}
+			}
+			pos[nNext] = parentPos
+			nNext++
+		}
+		if hasPend {
+			hashes[pendSlot] = sha256.Sum256(nodeBufA[:1+2*sha256.Size])
+		}
+		pos = pos[:nNext]
+		hashes = hashes[:nNext]
+	}
+
+	if len(pos) != 1 || pos[0] != 0 || hashes[0] != root || coIdx != len(coPath) {
+		return posScratch, hashScratch, pendingRC, false
+	}
+
+	// Commit newly verified nodes top-down only after the full proof passed.
+	if useRC {
+		for _, p := range slices.Backward(pendingRC) {
+			rc.set(p.heapIdx, p.d)
+		}
+	}
+
+	return posScratch, hashScratch, pendingRC, true
 }

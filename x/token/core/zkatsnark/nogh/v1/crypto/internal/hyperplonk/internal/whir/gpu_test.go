@@ -18,7 +18,7 @@ func TestGPUDispatchFallback(t *testing.T) {
 	// CUDA backend is a scaffold and must report unavailable and fall back cleanly.
 	require.False(t, cuda.Available())
 
-	// Small inputs below the GPU dispatch threshold (n < 512 or size < 2^16)
+	// Small inputs below the GPU dispatch threshold (n < 512 or size < GPUMinDomainSize())
 	// must return ok=false on every platform (including -tags metal).
 	small := make(polynomial.MultiLin, 16)
 	for i := range small {
@@ -42,4 +42,36 @@ func TestGPUDispatchFallback(t *testing.T) {
 		}
 	}
 	require.True(t, nonZero, "encoded codeword should be non-zero")
+}
+
+func TestGPUMinDomainSize(t *testing.T) {
+	prev := GPUMinDomainSize()
+	t.Cleanup(func() { SetGPUMinDomainSize(prev) })
+
+	// Default threshold must be 1 << 16.
+	require.Equal(t, 1<<16, prev)
+
+	table := make(polynomial.MultiLin, 1<<15)
+	for i := range table {
+		table[i].SetUint64(uint64(i + 1))
+	}
+
+	// Raising threshold to 2^20 keeps domain 2^16 on CPU.
+	SetGPUMinDomainSize(1 << 20)
+	require.Equal(t, 1<<20, GPUMinDomainSize())
+	coeffs, rel, ok := gpuEncodeBitRevAndHashZeroCopy(table, 16, 4, nil, nil, true)
+	require.False(t, ok)
+	require.Nil(t, coeffs)
+	require.Nil(t, rel)
+
+	// Setting minSize <= 0 disables GPU offload completely.
+	for _, disabled := range []int{0, -1} {
+		SetGPUMinDomainSize(disabled)
+		require.Equal(t, disabled, GPUMinDomainSize())
+
+		coeffs, rel, ok = gpuEncodeBitRevAndHashZeroCopy(table, 16, 4, nil, nil, true)
+		require.False(t, ok)
+		require.Nil(t, coeffs)
+		require.Nil(t, rel)
+	}
 }

@@ -96,6 +96,7 @@ import (
 	"math/big"
 	"runtime"
 	"sync"
+	"sync/atomic"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
@@ -170,12 +171,38 @@ var (
 	ErrConstraint = errors.New("hyperplonk: the committed pad does not satisfy the verifier's constraints")
 	// ErrInvalidLogInvRate is returned when a WHIR logInvRate is outside [MinLogInvRate, MaxLogInvRate].
 	ErrInvalidLogInvRate = errors.New("hyperplonk: invalid WHIR logInvRate")
+	// ErrInvalidMaxFinalVars is returned when a WHIR maxFinalVars is outside [0, whir.MaxFinalVars].
+	ErrInvalidMaxFinalVars = errors.New("hyperplonk: invalid WHIR maxFinalVars")
 )
+
+var defaultMaxFinalVars atomic.Int64
+
+// SetDefaultMaxFinalVars sets the package-wide default WHIR early-stopping
+// threshold used by SetupWithOptions when SetupOptions.MaxFinalVars is 0.
+// Values < 0 are clamped to 0 (legacy folding-1 = 3); values > whir.MaxFinalVars
+// are clamped to whir.MaxFinalVars (8).
+func SetDefaultMaxFinalVars(v int) {
+	if v < 0 {
+		v = 0
+	}
+	if v > whir.MaxFinalVars {
+		v = whir.MaxFinalVars
+	}
+	defaultMaxFinalVars.Store(int64(v))
+}
+
+// DefaultMaxFinalVars returns the package-wide default WHIR early-stopping
+// threshold used by SetupWithOptions when SetupOptions.MaxFinalVars is 0.
+func DefaultMaxFinalVars() int {
+	return int(defaultMaxFinalVars.Load())
+}
 
 // SetupOptions configures SetupWithOptions.
 type SetupOptions struct {
-	Regime     Regime
-	LogInvRate int // 0 selects DefaultLogInvRate (3); supported values are 1, 2, 3
+	Regime           Regime
+	LogInvRate       int // 0 selects DefaultLogInvRate (3); supported values are 1, 2, 3
+	MaxFinalVars     int // 0 uses DefaultMaxFinalVars() (default 0 = legacy folding-1 = 3); supported values are 0..whir.MaxFinalVars
+	MaskPoolCapacity int // 0 uses DefaultMaskPoolCapacity() (default 0 = disabled); < 0 explicitly disables
 }
 
 // VerifyingKey is what the verifier needs: sizes, the commitment to the
@@ -185,6 +212,7 @@ type VerifyingKey struct {
 	NbPublic                    int
 	Regime                      Regime
 	LogInvRate                  int               // log₂(1/ρ₀); 0 means DefaultLogInvRate (3)
+	MaxFinalVars                int               // early-stopping threshold m_M; 0 means legacy folding-1 (3)
 	Circuit                     [sha256.Size]byte // hash of the preprocessed tables
 	Root                        whir.Digest       // commitment to Q, C, S (and packed Qcp when present; C packs LuQ/LuT when LookupTableVars > 0)
 	CommitmentConstraintIndexes []int             // BSB22 commitment constraint indexes (nil when none)
@@ -259,6 +287,7 @@ type ProvingKey struct {
 	Vk        *VerifyingKey
 	index     *piop.Index
 	committed *whir.Committed
+	maskPool  *maskPool
 }
 
 // Proof is the PIOP transcript, the value of every committed polynomial at
@@ -277,22 +306,25 @@ func (p *Proof) Release() {
 	}
 }
 
-// cachedParams caches WHIR parameters for valid (regime, logInvRate, numVars)
-// triples so Verify does not recompute NewParams/Check on every call.
-var cachedParams = func() [3][MaxLogInvRate + 1][MaxLogSize + 3]struct {
+// cachedParams caches WHIR parameters for valid (regime, logInvRate,
+// maxFinalVars, numVars) tuples so Verify does not recompute NewParams/Check
+// on every call.
+var cachedParams = func() [3][MaxLogInvRate + 1][whir.MaxFinalVars + 1][MaxLogSize + 3]struct {
 	p  whir.Params
 	ok bool
 } {
-	var table [3][MaxLogInvRate + 1][MaxLogSize + 3]struct {
+	var table [3][MaxLogInvRate + 1][whir.MaxFinalVars + 1][MaxLogSize + 3]struct {
 		p  whir.Params
 		ok bool
 	}
 	for reg := range 3 {
 		for rate := MinLogInvRate; rate <= MaxLogInvRate; rate++ {
-			for m := range len(table[reg][rate]) {
-				if p, err := whir.NewParams(m, rate, folding, securityBits, Regime(reg)); err == nil {
-					table[reg][rate][m].p = p
-					table[reg][rate][m].ok = true
+			for mfv := 0; mfv <= whir.MaxFinalVars; mfv++ {
+				for m := range len(table[reg][rate][mfv]) {
+					if p, err := whir.NewParamsWithMaxFinalVars(m, rate, folding, securityBits, Regime(reg), mfv); err == nil {
+						table[reg][rate][mfv][m].p = p
+						table[reg][rate][mfv][m].ok = true
+					}
 				}
 			}
 		}
@@ -307,13 +339,16 @@ func (vk *VerifyingKey) params() (whir.Params, error) {
 	if rate < MinLogInvRate || rate > MaxLogInvRate {
 		return whir.Params{}, ErrInvalidLogInvRate
 	}
+	if vk.MaxFinalVars < 0 || vk.MaxFinalVars > whir.MaxFinalVars {
+		return whir.Params{}, ErrInvalidMaxFinalVars
+	}
 	m := vk.NumVars + 2
-	if (vk.Regime == UniqueDecoding || vk.Regime == Johnson || vk.Regime == Capacity) && m >= 0 && m < len(cachedParams[vk.Regime][rate]) {
-		if entry := cachedParams[vk.Regime][rate][m]; entry.ok {
+	if (vk.Regime == UniqueDecoding || vk.Regime == Johnson || vk.Regime == Capacity) && m >= 0 && m < len(cachedParams[vk.Regime][rate][vk.MaxFinalVars]) {
+		if entry := cachedParams[vk.Regime][rate][vk.MaxFinalVars][m]; entry.ok {
 			return entry.p, nil
 		}
 	}
-	p, err := whir.NewParams(m, rate, folding, securityBits, vk.Regime)
+	p, err := whir.NewParamsWithMaxFinalVars(m, rate, folding, securityBits, vk.Regime, vk.MaxFinalVars)
 	if err != nil {
 		return p, ErrTooLarge
 	}
@@ -326,6 +361,8 @@ func (vk *VerifyingKey) params() (whir.Params, error) {
 func (vk *VerifyingKey) digest() [sha256.Size]byte {
 	h := sha256.New()
 	switch {
+	case vk.MaxFinalVars > 0:
+		h.Write([]byte("gnark/hyperplonk/bn254/vk/v11"))
 	case vk.LookupTableVars > 0:
 		h.Write([]byte("gnark/hyperplonk/bn254/vk/v10"))
 	case len(vk.CommitmentConstraintIndexes) > 0:
@@ -352,6 +389,11 @@ func (vk *VerifyingKey) digest() [sha256.Size]byte {
 	if vk.LookupTableVars > 0 {
 		var u64 [8]byte
 		binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupTableVars))
+		h.Write(u64[:])
+	}
+	if vk.MaxFinalVars > 0 {
+		var u64 [8]byte
+		binary.BigEndian.PutUint64(u64[:], uint64(vk.MaxFinalVars))
 		h.Write(u64[:])
 	}
 	var d [sha256.Size]byte
@@ -479,6 +521,13 @@ func SetupWithOptions(spr *cs.SparseR1CS, spec *nativelookup.Spec, opts SetupOpt
 	if logRate < MinLogInvRate || logRate > MaxLogInvRate {
 		return nil, nil, errors.Wrapf(ErrInvalidLogInvRate, "got %d, want [%d, %d]", logRate, MinLogInvRate, MaxLogInvRate)
 	}
+	maxFinalVars := opts.MaxFinalVars
+	if maxFinalVars == 0 {
+		maxFinalVars = DefaultMaxFinalVars()
+	}
+	if maxFinalVars < 0 || maxFinalVars > whir.MaxFinalVars {
+		return nil, nil, errors.Wrapf(ErrInvalidMaxFinalVars, "got %d, want [0, %d]", maxFinalVars, whir.MaxFinalVars)
+	}
 	regime := opts.Regime
 	rows, err := minRows(regime, logRate)
 	if err != nil {
@@ -493,7 +542,7 @@ func SetupWithOptions(spr *cs.SparseR1CS, spec *nativelookup.Spec, opts SetupOpt
 		if idx.LookupTableVars == 0 {
 			break
 		}
-		p, err := whir.NewParams(idx.NumVars+2, logRate, folding, securityBits, regime)
+		p, err := whir.NewParamsWithMaxFinalVars(idx.NumVars+2, logRate, folding, securityBits, regime, maxFinalVars)
 		if err != nil {
 			return nil, nil, ErrTooLarge
 		}
@@ -513,6 +562,7 @@ func SetupWithOptions(spr *cs.SparseR1CS, spec *nativelookup.Spec, opts SetupOpt
 		NbPublic:                    idx.NbPublic,
 		Regime:                      regime,
 		LogInvRate:                  logRate,
+		MaxFinalVars:                maxFinalVars,
 		Circuit:                     idx.Digest,
 		CommitmentConstraintIndexes: commIdxs,
 		LookupTableVars:             idx.LookupTableVars,
@@ -524,6 +574,14 @@ func SetupWithOptions(spr *cs.SparseR1CS, spec *nativelookup.Spec, opts SetupOpt
 	vk.Root = pk.committed.Root
 	vk.Digest = vk.digest()
 	idx.Digest = vk.Digest // the PIOP binds the full verifying key
+
+	poolCap := opts.MaskPoolCapacity
+	if poolCap == 0 {
+		poolCap = DefaultMaskPoolCapacity()
+	}
+	if poolCap > 0 {
+		pk.EnableMaskPool(poolCap)
+	}
 
 	return pk, vk, nil
 }
@@ -955,7 +1013,10 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 
 		var preMaskCh chan preMaskResult
 		if rnd.Reader == rand.Reader {
-			if params, perr := pk.Vk.params(); perr == nil && par.Claim(1) > 0 {
+			if seed, mc, ok := pk.popMask(); ok {
+				preMaskCh = make(chan preMaskResult, 1)
+				preMaskCh <- preMaskResult{seed: seed, c: mc}
+			} else if params, perr := pk.Vk.params(); perr == nil && par.Claim(1) > 0 {
 				preMaskCh = make(chan preMaskResult, 1)
 				go func() {
 					defer par.Release(1)
@@ -1181,7 +1242,15 @@ type preMaskResult struct {
 }
 
 func proveWiresSlabLocked(pk *ProvingKey, public []fr.Element, wSlab polynomial.MultiLin, bCommitted []*whir.Committed, bComms []piop.BCommitment) (*Proof, error) {
-	return proveWiresSlabLockedWithPreMask(pk, public, wSlab, bCommitted, bComms, nil)
+	var preMaskCh chan preMaskResult
+	if rnd.Reader == rand.Reader {
+		if seed, mc, ok := pk.popMask(); ok {
+			preMaskCh = make(chan preMaskResult, 1)
+			preMaskCh <- preMaskResult{seed: seed, c: mc}
+		}
+	}
+
+	return proveWiresSlabLockedWithPreMask(pk, public, wSlab, bCommitted, bComms, preMaskCh)
 }
 
 func proveWiresSlabLockedWithPreMask(pk *ProvingKey, public []fr.Element, wSlab polynomial.MultiLin, bCommitted []*whir.Committed, bComms []piop.BCommitment, preMaskCh chan preMaskResult) (*Proof, error) {
@@ -1344,6 +1413,9 @@ func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
 		return ErrInvalidKey
 	}
 	if vk.LookupTableVars < 0 || (vk.LookupTableVars > 0 && vk.LookupTableVars > vk.NumVars-2) {
+		return ErrInvalidKey
+	}
+	if vk.MaxFinalVars < 0 || vk.MaxFinalVars > whir.MaxFinalVars {
 		return ErrInvalidKey
 	}
 	if vk.Digest != vk.digest() {

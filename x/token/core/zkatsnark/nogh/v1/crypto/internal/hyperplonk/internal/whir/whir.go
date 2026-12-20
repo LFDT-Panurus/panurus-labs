@@ -363,20 +363,24 @@ type Query struct {
 
 // RoundProof holds the messages of iteration i ≥ 1.
 type RoundProof struct {
-	Root     Digest         // commitment to f_i
-	OOD      fr.Element     // f̂_i at the out-of-domain point
-	Queries  []Query        // openings of f_{i−1}
-	Sumcheck [][]fr.Element // k_i sumcheck rounds
+	Root         Digest         // commitment to f_i
+	OOD          fr.Element     // f̂_i at the out-of-domain point
+	Queries      []Query        // openings of f_{i−1}
+	OctopusPaths [][]Digest     // optional deduplicated batched Merkle co-paths (one per tree); nil when per-query Paths are used
+	Sumcheck     [][]fr.Element // k_i sumcheck rounds
 }
 
 type querySlab struct {
-	queries    []Query
-	leafSlices [][]fr.Element
-	pathSlices [][]Digest
-	saltSlices [][]byte
-	leavesFlat []fr.Element
-	pathsFlat  []Digest
-	saltsFlat  []byte
+	queries       []Query
+	leafSlices    [][]fr.Element
+	pathSlices    [][]Digest
+	saltSlices    [][]byte
+	leavesFlat    []fr.Element
+	pathsFlat     []Digest
+	saltsFlat     []byte
+	octopusSlices [][]Digest
+	octopusIdx    []int
+	octopusPos    []int
 }
 
 type proofArena struct {
@@ -389,14 +393,15 @@ var proofArenaPool = sync.Pool{
 
 // Proof is an opening proof.
 type Proof struct {
-	MaskRoot     Digest              // commitment to the mask polynomial M
-	MaskValues   []fr.Element        // M on every form, then M at its own out-of-domain point
-	MaskOOD      []fr.Element        // every committed polynomial at M's out-of-domain point
-	Initial      [][]fr.Element      // k₀ sumcheck rounds
-	Rounds       []RoundProof        // iterations 1..M−1
-	Final        polynomial.MultiLin // f̂_M on the hypercube
-	FinalQueries []Query             // openings of f_{M−1}
-	arena        *proofArena         // pooled query backing memory, released via Release
+	MaskRoot          Digest              // commitment to the mask polynomial M
+	MaskValues        []fr.Element        // M on every form, then M at its own out-of-domain point
+	MaskOOD           []fr.Element        // every committed polynomial at M's out-of-domain point
+	Initial           [][]fr.Element      // k₀ sumcheck rounds
+	Rounds            []RoundProof        // iterations 1..M−1
+	Final             polynomial.MultiLin // f̂_M on the hypercube
+	FinalQueries      []Query             // openings of f_{M−1}
+	FinalOctopusPaths [][]Digest          // optional deduplicated batched Merkle co-paths for FinalQueries
+	arena             *proofArena         // pooled query backing memory, released via Release
 }
 
 // Release returns pooled query backing slices owned by this Proof. Call only
@@ -409,13 +414,16 @@ func (p *Proof) Release() {
 	p.arena = nil
 	for i := range p.Rounds {
 		p.Rounds[i].Queries = nil
+		p.Rounds[i].OctopusPaths = nil
 	}
 	p.FinalQueries = nil
+	p.FinalOctopusPaths = nil
 	for i := range a.slabs {
 		clear(a.slabs[i].queries)
 		clear(a.slabs[i].leafSlices)
 		clear(a.slabs[i].pathSlices)
 		clear(a.slabs[i].saltSlices)
+		clear(a.slabs[i].octopusSlices)
 	}
 	putProofArena(a)
 }
@@ -516,8 +524,13 @@ func commit(p Params, salted bool, saltBytes []byte, tables []polynomial.MultiLi
 		level := slab[:nbLeaves:nbLeaves]
 		var cw []fr.Element
 		var rel func()
+		treeBuilt := false
 		if salted {
-			cw, rel = encodeBitRevAndHashWithRelease(tables[0], r0.LogDomain, r0.Fold, level, c.saltBuf, true)
+			if gcw, grel, ok := gpuEncodeBitRevAndBuildTreeZeroCopy(tables[0], r0.LogDomain, r0.Fold, slab, c.saltBuf, true); ok {
+				cw, rel, treeBuilt = gcw, grel, true
+			} else {
+				cw, rel = encodeBitRevAndHashWithRelease(tables[0], r0.LogDomain, r0.Fold, level, c.saltBuf, true)
+			}
 		} else {
 			// Unsalted commitments may be long-lived (e.g., proving key preprocessed
 			// commitments) and never call Release(); keep their codewords in Go-managed
@@ -529,7 +542,11 @@ func commit(p Params, salted bool, saltBytes []byte, tables []polynomial.MultiLi
 			c.cwReleases = []func(){rel}
 			runtime.AddCleanup(c, func(fn func()) { fn() }, rel)
 		}
-		c.tree = buildMerkleLevelsFromSlab(slab, nbLeaves)
+		if treeBuilt {
+			c.tree = wrapPrebuiltMerkleSlab(slab, nbLeaves)
+		} else {
+			c.tree = buildMerkleLevelsFromSlab(slab, nbLeaves)
+		}
 		c.Root = c.tree.root()
 
 		return c, nil
@@ -548,12 +565,23 @@ func commitOne(table polynomial.MultiLin, r Round) *Committed {
 	nbLeaves := r.Leaves()
 	slab := getDigestSlab(nbLeaves)
 	level := slab[:nbLeaves:nbLeaves]
-	cw, rel := encodeBitRevAndHashWithRelease(table, r.LogDomain, r.Fold, level, nil, true)
+	var cw []fr.Element
+	var rel func()
+	treeBuilt := false
+	if gcw, grel, ok := gpuEncodeBitRevAndBuildTreeZeroCopy(table, r.LogDomain, r.Fold, slab, nil, true); ok {
+		cw, rel, treeBuilt = gcw, grel, true
+	} else {
+		cw, rel = encodeBitRevAndHashWithRelease(table, r.LogDomain, r.Fold, level, nil, true)
+	}
 	c := &Committed{tables: []polynomial.MultiLin{table}, codewords: [][]fr.Element{cw}, bitRev: true, stdForm: true}
 	if rel != nil {
 		c.cwReleases = []func(){rel}
 	}
-	c.tree = buildMerkleLevelsFromSlab(slab, nbLeaves)
+	if treeBuilt {
+		c.tree = wrapPrebuiltMerkleSlab(slab, nbLeaves)
+	} else {
+		c.tree = buildMerkleLevelsFromSlab(slab, nbLeaves)
+	}
 	c.Root = c.tree.root()
 
 	return c
@@ -1234,11 +1262,30 @@ func queryIndices(tr Transcript, t, nbLeaves int) []int {
 	return queryIndicesInto(nil, tr, t, nbLeaves)
 }
 
-func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int) []Query {
+var octopusProofs atomic.Bool
+
+// SetOctopusProofs enables or disables Octopus batched Merkle multi-proofs
+// during proof generation. It is opt-in and defaults to false so existing
+// proofs and wire formats are unchanged unless enabled.
+func SetOctopusProofs(enabled bool) {
+	octopusProofs.Store(enabled)
+}
+
+// OctopusProofs reports whether Octopus batched Merkle multi-proofs are
+// enabled for proof generation.
+func OctopusProofs() bool {
+	return octopusProofs.Load()
+}
+
+func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int, useOctopus bool) ([]Query, [][]Digest) {
 	nq := len(idx)
 	nt := len(cs)
 	if nq == 0 || nt == 0 {
-		return make([]Query, nq)
+		if useOctopus {
+			return make([]Query, nq), make([][]Digest, nt)
+		}
+
+		return make([]Query, nq), nil
 	}
 	stride := 1 << k
 	totalLeafElems := 0
@@ -1259,6 +1306,9 @@ func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int) []Query
 	var leavesFlat []fr.Element
 	var pathsFlat []Digest
 	var saltsFlat []byte
+	var octopusSlices [][]Digest
+	var octopusIdx []int
+	var octopusPos []int
 	if slab != nil {
 		if cap(slab.queries) < nq {
 			slab.queries = make([]Query, nq)
@@ -1269,10 +1319,25 @@ func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int) []Query
 			slab.leafSlices = make([][]fr.Element, nq*nt)
 		}
 		leafSlices = slab.leafSlices[: nq*nt : nq*nt]
-		if cap(slab.pathSlices) < nq*nt {
-			slab.pathSlices = make([][]Digest, nq*nt)
+		if !useOctopus {
+			if cap(slab.pathSlices) < nq*nt {
+				slab.pathSlices = make([][]Digest, nq*nt)
+			}
+			pathSlices = slab.pathSlices[: nq*nt : nq*nt]
+		} else {
+			if cap(slab.octopusSlices) < nt {
+				slab.octopusSlices = make([][]Digest, nt)
+			}
+			octopusSlices = slab.octopusSlices[:nt:nt]
+			if cap(slab.octopusIdx) < nq {
+				slab.octopusIdx = make([]int, nq)
+			}
+			octopusIdx = slab.octopusIdx[:nq]
+			if cap(slab.octopusPos) < nq {
+				slab.octopusPos = make([]int, nq)
+			}
+			octopusPos = slab.octopusPos[:nq]
 		}
-		pathSlices = slab.pathSlices[: nq*nt : nq*nt]
 		if cap(slab.saltSlices) < nq*nt {
 			slab.saltSlices = make([][]byte, nq*nt)
 		}
@@ -1295,7 +1360,13 @@ func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int) []Query
 	} else {
 		q = make([]Query, nq)
 		leafSlices = make([][]fr.Element, nq*nt)
-		pathSlices = make([][]Digest, nq*nt)
+		if !useOctopus {
+			pathSlices = make([][]Digest, nq*nt)
+		} else {
+			octopusSlices = make([][]Digest, nt)
+			octopusIdx = make([]int, nq)
+			octopusPos = make([]int, nq)
+		}
 		saltSlices = make([][]byte, nq*nt)
 		leavesFlat = make([]fr.Element, nq*totalLeafElems)
 		pathsFlat = make([]Digest, nq*totalPathDigests)
@@ -1318,7 +1389,9 @@ func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int) []Query
 	for j, i := range idx {
 		base := j * nt
 		q[j].Leaves = leafSlices[base : base+nt : base+nt]
-		q[j].Paths = pathSlices[base : base+nt : base+nt]
+		if !useOctopus {
+			q[j].Paths = pathSlices[base : base+nt : base+nt]
+		}
 		q[j].Salts = saltSlices[base : base+nt : base+nt]
 		q[j].StdLeaves = allStd
 		for t, c := range cs {
@@ -1358,15 +1431,17 @@ func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int) []Query
 			}
 			q[j].Leaves[t] = dstLeaf
 
-			depth := len(c.tree.levels) - 1
-			dstPath := pathsFlat[pathOff : pathOff+depth : pathOff+depth]
-			pathOff += depth
-			pIdx := i
-			for lvl := range depth {
-				dstPath[lvl] = c.tree.levels[lvl][pIdx^1]
-				pIdx >>= 1
+			if !useOctopus {
+				depth := len(c.tree.levels) - 1
+				dstPath := pathsFlat[pathOff : pathOff+depth : pathOff+depth]
+				pathOff += depth
+				pIdx := i
+				for lvl := range depth {
+					dstPath[lvl] = c.tree.levels[lvl][pIdx^1]
+					pIdx >>= 1
+				}
+				q[j].Paths[t] = dstPath
 			}
-			q[j].Paths[t] = dstPath
 
 			if c.saltBuf != nil {
 				dstSalt := saltsFlat[saltOff : saltOff+SaltSize : saltOff+SaltSize]
@@ -1377,7 +1452,22 @@ func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int) []Query
 		}
 	}
 
-	return q
+	if !useOctopus {
+		return q, nil
+	}
+
+	copy(octopusIdx, idx)
+	slices.Sort(octopusIdx)
+	uniqIdx := slices.Compact(octopusIdx)
+
+	octoOff := 0
+	for t, c := range cs {
+		co := c.tree.octopusPath(pathsFlat[octoOff:octoOff:len(pathsFlat)], octopusPos, uniqIdx)
+		octopusSlices[t] = co[:len(co):len(co)]
+		octoOff += len(co)
+	}
+
+	return q, octopusSlices
 }
 
 func checkShape(p Params, nbPolys int, forms []Form, values [][]fr.Element) error {
@@ -1730,8 +1820,34 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 	}
 	tables := []polynomial.MultiLin{f, w}
 
-	proof.Initial, _ = sumcheck.ProveRounds(tr, tables, product, p.Rounds[0].Fold)
+	var claim, tClaim fr.Element
+	nbCommit := len(values)
+	for k := range last {
+		var sigma fr.Element
+		for j := range values {
+			tClaim.Mul(&batch[j], &values[j][k])
+			sigma.Add(&sigma, &tClaim)
+		}
+		tClaim.Mul(&batch[nbCommit], &proof.MaskValues[k])
+		sigma.Add(&sigma, &tClaim)
+		tClaim.Mul(&combine[k], &sigma)
+		claim.Add(&claim, &tClaim)
+	}
+	{
+		var sigma fr.Element
+		for j := range proof.MaskOOD {
+			tClaim.Mul(&batch[j], &proof.MaskOOD[j])
+			sigma.Add(&sigma, &tClaim)
+		}
+		tClaim.Mul(&batch[nbCommit], &proof.MaskValues[last])
+		sigma.Add(&sigma, &tClaim)
+		tClaim.Mul(&combine[last], &sigma)
+		claim.Add(&claim, &tClaim)
+	}
 
+	proof.Initial, _, claim = sumcheck.ProveRoundsWithClaim(tr, &tables[0], &tables[1], p.Rounds[0].Fold, claim)
+
+	useOctopus := octopusProofs.Load()
 	prev := cs
 	var prevOne [1]*Committed
 	roundCommitted := make([]*Committed, 0, max(0, len(p.Rounds)-1))
@@ -1768,7 +1884,7 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 		// shift queries on f_{i−1} and combination challenge
 		idx := queryIndices(tr, rPrev.Queries, rPrev.Leaves())
 		gamma := tr.Challenge("whir/gamma")
-		rp.Queries = openQueriesInto(&arena.slabs[i-1], prev, rPrev.Fold, idx)
+		rp.Queries, rp.OctopusPaths = openQueriesInto(&arena.slabs[i-1], prev, rPrev.Fold, idx, useOctopus)
 
 		// W_i = W_{i−1}(α_{i−1}, ·) + Σ_j γ^(j+1)·eq(pow(z_j), ·)
 		// Deduplicate repeated query indices (summing their coefficients).
@@ -1832,7 +1948,31 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 			addEqs(tables[1], pts, coefs)
 		}
 
-		rp.Sumcheck, _ = sumcheck.ProveRounds(tr, tables, product, r.Fold)
+		// Update running claim with the OOD and shift query constraints:
+		// σ_i = claim + γ·rp.OOD + Σ_u uniqCoefs[u]·f_i(ω_{logLq}^uniqIdx[u]).
+		// When r.LogDomain >= logLq (always true for NewParams), ω_{logLq}^ix is
+		// in L_i at bit-reversed index bitRevIdx(ix, logLq) of cur.codewords[0].
+		tClaim.Mul(&oodCoef, &rp.OOD)
+		claim.Add(&claim, &tClaim)
+		for u, ix := range uniqIdx {
+			var val fr.Element
+			if r.LogDomain >= logLq {
+				if cur.bitRev {
+					val = cur.codewords[0][bitRevIdx(ix, logLq)]
+				} else {
+					val = cur.codewords[0][ix<<(r.LogDomain-logLq)]
+				}
+				if cur.stdForm {
+					val.Mul(&val, &twoInvPowsStdToMont[0])
+				}
+			} else {
+				val = evalMultiLin(tables[0], pow(domainElement(logLq, ix), r.NumVars))
+			}
+			tClaim.Mul(&uniqCoefs[u], &val)
+			claim.Add(&claim, &tClaim)
+		}
+
+		rp.Sumcheck, _, claim = sumcheck.ProveRoundsWithClaim(tr, &tables[0], &tables[1], r.Fold, claim)
 		proof.Rounds = append(proof.Rounds, rp)
 		prevOne[0] = cur
 		prev = prevOne[:]
@@ -1842,7 +1982,7 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 	lastRound := p.Rounds[len(p.Rounds)-1]
 	proof.Final = tables[0].Clone()
 	tr.AppendElements("whir/final", proof.Final...)
-	proof.FinalQueries = openQueriesInto(&arena.slabs[len(p.Rounds)-1], prev, lastRound.Fold, queryIndices(tr, lastRound.Queries, lastRound.Leaves()))
+	proof.FinalQueries, proof.FinalOctopusPaths = openQueriesInto(&arena.slabs[len(p.Rounds)-1], prev, lastRound.Fold, queryIndices(tr, lastRound.Queries, lastRound.Leaves()), useOctopus)
 
 	return proof, nil
 }
@@ -1861,17 +2001,43 @@ type term struct {
 	hasPow  bool
 }
 
+var parallelVerify atomic.Bool
+
+// SetParallelVerify enables or disables multi-core sharding of Round-0 query
+// verification. It is opt-in and defaults to false.
+func SetParallelVerify(enabled bool) {
+	parallelVerify.Store(enabled)
+}
+
+// ParallelVerify reports whether multi-core Round-0 query verification is
+// enabled.
+func ParallelVerify() bool {
+	return parallelVerify.Load()
+}
+
+type octoIdxPair struct {
+	idx int
+	q   int
+}
+
 // verifyScratch holds reusable per-goroutine buffers for verifyBatch so
 // repeated verifications do not re-allocate or zero large stack arrays.
 type verifyScratch struct {
-	caches  [3]merkleCache
-	hashBuf [maxStackLeafBuf]byte
-	elemBuf [2]fr.Element
-	terms   []term
-	idxBuf  []int
-	valsBuf []fr.Element
-	ysBuf   []fr.Element
-	seen    []int
+	caches      [3]merkleCache
+	hashBuf     [maxPaddedLeafBuf]byte
+	hashBuf2    [maxPaddedLeafBuf]byte
+	elemBuf     [2]fr.Element
+	terms       []term
+	idxBuf      []int
+	valsBuf     []fr.Element
+	ysBuf       []fr.Element
+	seen        []int
+	octoPairs   []octoIdxPair
+	octoUniq    []int
+	octoFirstQ  []int
+	octoPos     []int
+	octoHashes  []Digest
+	octoPending []octopusPendingRC
 }
 
 var verifyScratchPool = sync.Pool{
@@ -1944,7 +2110,7 @@ func checkQueries(o oracle, r Round, idx []int, queries []Query, alphas []fr.Ele
 		sc.terms = sc.terms[:0]
 		verifyScratchPool.Put(sc)
 	}()
-	vals, ys, err := checkQueriesWithScratch(sc, nil, o, r, idx, queries, alphas)
+	vals, ys, err := checkQueriesWithScratch(sc, nil, o, r, idx, queries, nil, alphas, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1952,19 +2118,221 @@ func checkQueries(o oracle, r Round, idx []int, queries []Query, alphas []fr.Ele
 	return append([]fr.Element(nil), vals...), append([]fr.Element(nil), ys...), nil
 }
 
-func checkQueriesWithScratch(sc *verifyScratch, root0Cache *RootCache, o oracle, r Round, idx []int, queries []Query, alphas []fr.Element) ([]fr.Element, []fr.Element, error) {
+func validateQueryShape(q Query, o oracle, size int) bool {
+	if len(q.Leaves) != len(o.roots) || len(q.Paths) != len(o.roots) || len(q.Salts) != len(o.roots) {
+		return false
+	}
+	for tree := range o.roots {
+		if len(q.Leaves[tree]) != o.widths[tree]*size {
+			return false
+		}
+		salt := q.Salts[tree]
+		if o.salted[tree] != (len(salt) == SaltSize) || (!o.salted[tree] && len(salt) != 0) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func validateOctopusQueryShape(q Query, o oracle, size int) bool {
+	if len(q.Leaves) != len(o.roots) || len(q.Salts) != len(o.roots) {
+		return false
+	}
+	for _, p := range q.Paths {
+		if len(p) != 0 {
+			return false
+		}
+	}
+	for tree := range o.roots {
+		if len(q.Leaves[tree]) != o.widths[tree]*size {
+			return false
+		}
+		salt := q.Salts[tree]
+		if o.salted[tree] != (len(salt) == SaltSize) || (!o.salted[tree] && len(salt) != 0) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func queriesLeavesSaltsEqual(a, b Query) bool {
+	if a.StdLeaves != b.StdLeaves || len(a.Leaves) != len(b.Leaves) || len(a.Salts) != len(b.Salts) {
+		return false
+	}
+	for t := range a.Leaves {
+		if !slices.Equal(a.Leaves[t], b.Leaves[t]) || !bytes.Equal(a.Salts[t], b.Salts[t]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func querySalt(q Query, o oracle, tree int) []byte {
+	if !o.salted[tree] {
+		return nil
+	}
+
+	return q.Salts[tree]
+}
+
+func combineAndFoldQuery(combined []fr.Element, o oracle, size int, firstOne bool, q Query, alphas []fr.Element, logDomain, ix int) fr.Element {
+	if !firstOne {
+		clear(combined)
+	}
+	var t fr.Element
+	poly := 0
+	for tree := range o.roots {
+		leaf := q.Leaves[tree]
+		for w := range o.widths[tree] {
+			if poly == 0 && firstOne {
+				copy(combined, leaf[w*size:(w+1)*size])
+			} else {
+				c := &o.coefs[poly]
+				src := leaf[w*size : (w+1)*size]
+				_ = combined[size-1]
+				for i := range size {
+					t.Mul(c, &src[i])
+					combined[i].Add(&combined[i], &t)
+				}
+			}
+			poly++
+		}
+	}
+
+	return foldLeafInPlace(combined, alphas, logDomain, ix, q.StdLeaves)
+}
+
+func checkQueriesWithScratch(sc *verifyScratch, root0Cache *RootCache, o oracle, r Round, idx []int, queries []Query, octopusPaths [][]Digest, alphas []fr.Element, allowParallel bool) ([]fr.Element, []fr.Element, error) {
 	if len(queries) != len(idx) {
 		return nil, nil, ErrProofShape
 	}
+	n := len(idx)
+	if cap(sc.valsBuf) < n {
+		sc.valsBuf = make([]fr.Element, n)
+	}
+	vals := sc.valsBuf[:n]
+	if cap(sc.ysBuf) < n {
+		sc.ysBuf = make([]fr.Element, n)
+	}
+	ys := sc.ysBuf[:n]
+
+	if octopusPaths != nil {
+		if err := checkQueriesOctopus(sc, vals, ys, root0Cache, o, r, idx, queries, octopusPaths, alphas); err != nil {
+			return nil, nil, err
+		}
+
+		return vals, ys, nil
+	}
+
+	if allowParallel && parallelVerify.Load() && n >= 8 && par.Workers() > 1 {
+		want := min(4, par.Workers())
+		extra := par.Claim(want - 1)
+		if extra > 0 {
+			defer par.Release(extra)
+			numShards := 1 + extra
+			var errs [4]error
+			var wg sync.WaitGroup
+			for s := 1; s < numShards; s++ {
+				start := (s * n) / numShards
+				end := ((s + 1) * n) / numShards
+				wg.Add(1)
+				go func(shard, start, end int) {
+					defer wg.Done()
+					wsc := verifyScratchPool.Get().(*verifyScratch)
+					defer verifyScratchPool.Put(wsc)
+					errs[shard] = checkQueriesRange(wsc, vals[start:end], ys[start:end], root0Cache, o, r, idx[start:end], queries[start:end], alphas)
+				}(s, start, end)
+			}
+			end0 := n / numShards
+			errs[0] = checkQueriesRange(sc, vals[:end0], ys[:end0], root0Cache, o, r, idx[:end0], queries[:end0], alphas)
+			wg.Wait()
+			for s := range numShards {
+				if errs[s] != nil {
+					return nil, nil, errs[s]
+				}
+			}
+
+			return vals, ys, nil
+		}
+	}
+
+	if err := checkQueriesRange(sc, vals, ys, root0Cache, o, r, idx, queries, alphas); err != nil {
+		return nil, nil, err
+	}
+
+	return vals, ys, nil
+}
+
+func checkQueriesOctopus(sc *verifyScratch, vals, ys []fr.Element, root0Cache *RootCache, o oracle, r Round, idx []int, queries []Query, octopusPaths [][]Digest, alphas []fr.Element) error {
+	if len(octopusPaths) != len(o.roots) {
+		return ErrProofShape
+	}
 	size := 1 << r.Fold
-	if cap(sc.valsBuf) < len(idx) {
-		sc.valsBuf = make([]fr.Element, len(idx))
+	n := len(idx)
+	for j := range n {
+		if !validateOctopusQueryShape(queries[j], o, size) {
+			return ErrProofShape
+		}
 	}
-	vals := sc.valsBuf[:len(idx)]
-	if cap(sc.ysBuf) < len(idx) {
-		sc.ysBuf = make([]fr.Element, len(idx))
+	if n == 0 {
+		for t := range octopusPaths {
+			if len(octopusPaths[t]) != 0 {
+				return ErrMerkle
+			}
+		}
+
+		return nil
 	}
-	ys := sc.ysBuf[:len(idx)]
+
+	// Sort (idx[j], j) pairs to obtain canonical ascending unique indices, and
+	// verify that any duplicate query index carries identical leaves and salts.
+	if cap(sc.octoPairs) < n {
+		sc.octoPairs = make([]octoIdxPair, n)
+	}
+	pairs := sc.octoPairs[:n]
+	for j := range n {
+		pairs[j] = octoIdxPair{idx: idx[j], q: j}
+	}
+	slices.SortFunc(pairs, func(a, b octoIdxPair) int {
+		if a.idx != b.idx {
+			return a.idx - b.idx
+		}
+
+		return a.q - b.q
+	})
+
+	sc.octoUniq = sc.octoUniq[:0]
+	sc.octoFirstQ = sc.octoFirstQ[:0]
+	for i := range n {
+		if i == 0 || pairs[i].idx != pairs[i-1].idx {
+			sc.octoUniq = append(sc.octoUniq, pairs[i].idx)
+			sc.octoFirstQ = append(sc.octoFirstQ, pairs[i].q)
+		} else if !queriesLeavesSaltsEqual(queries[pairs[i].q], queries[sc.octoFirstQ[len(sc.octoFirstQ)-1]]) {
+			return ErrMerkle
+		}
+	}
+
+	nbLeaves := r.Leaves()
+	useBatchSHA := hasHWSHA256 && batchVerifySHA256.Load()
+	for t := range o.roots {
+		var rc *RootCache
+		if t == 0 {
+			rc = root0Cache
+		}
+		var ok bool
+		sc.octoPos, sc.octoHashes, sc.octoPending, ok = verifyOctopusTree(
+			rc, sc.hashBuf[:], sc.hashBuf2[:],
+			sc.octoPos, sc.octoHashes, sc.octoPending,
+			o.roots[t], nbLeaves, sc.octoUniq, sc.octoFirstQ,
+			queries, t, o.salted[t], octopusPaths[t], useBatchSHA,
+		)
+		if !ok {
+			return ErrMerkle
+		}
+	}
 
 	var combinedBuf [16]fr.Element
 	var combined []fr.Element
@@ -1975,6 +2343,41 @@ func checkQueriesWithScratch(sc *verifyScratch, root0Cache *RootCache, o oracle,
 	}
 	singleOne := len(o.roots) == 1 && o.widths[0] == 1 && o.coefs[0].IsOne()
 	firstOne := len(o.coefs) > 0 && o.coefs[0].IsOne()
+
+	for i := 0; i < n; {
+		ix := pairs[i].idx
+		q := queries[pairs[i].q]
+		var val fr.Element
+		if singleOne {
+			copy(combined, q.Leaves[0])
+			val = foldLeafInPlace(combined, alphas, r.LogDomain, ix, q.StdLeaves)
+		} else {
+			val = combineAndFoldQuery(combined, o, size, firstOne, q, alphas, r.LogDomain, ix)
+		}
+		y := domainElement(r.LogDomain-r.Fold, ix)
+		for i < n && pairs[i].idx == ix {
+			vals[pairs[i].q] = val
+			ys[pairs[i].q] = y
+			i++
+		}
+	}
+
+	return nil
+}
+
+func checkQueriesRange(sc *verifyScratch, vals, ys []fr.Element, root0Cache *RootCache, o oracle, r Round, idx []int, queries []Query, alphas []fr.Element) error {
+	size := 1 << r.Fold
+	var combinedBuf [16]fr.Element
+	var combined []fr.Element
+	if size <= len(combinedBuf) {
+		combined = combinedBuf[:size]
+	} else {
+		combined = make([]fr.Element, size)
+	}
+	singleOne := len(o.roots) == 1 && o.widths[0] == 1 && o.coefs[0].IsOne()
+	firstOne := len(o.coefs) > 0 && o.coefs[0].IsOne()
+	useBatchSHA := hasHWSHA256 && batchVerifySHA256.Load()
+
 	var caches []merkleCache
 	if len(o.roots) <= len(sc.caches) {
 		caches = sc.caches[:len(o.roots)]
@@ -1996,93 +2399,188 @@ func checkQueriesWithScratch(sc *verifyScratch, root0Cache *RootCache, o oracle,
 		clear(seen)
 	}
 
-	var t fr.Element
-	for j, ix := range idx {
-		q := queries[j]
-		if seen != nil {
-			if prev := seen[ix]; prev != 0 {
-				if queriesEqual(q, queries[prev-1]) {
+	if singleOne {
+		for j := 0; j < len(idx); {
+			ix := idx[j]
+			q := queries[j]
+			if seen != nil {
+				if prev := seen[ix]; prev != 0 && queriesEqual(q, queries[prev-1]) {
 					vals[j] = vals[prev-1]
 					ys[j] = ys[prev-1]
+					j++
 
 					continue
 				}
 			}
-		}
-		if len(q.Leaves) != len(o.roots) || len(q.Paths) != len(o.roots) || len(q.Salts) != len(o.roots) {
-			return nil, nil, ErrProofShape
-		}
-		if singleOne {
-			leaf := q.Leaves[0]
-			if len(leaf) != size {
-				return nil, nil, ErrProofShape
+			if !validateQueryShape(q, o, size) {
+				return ErrProofShape
 			}
-			salt := q.Salts[0]
-			if o.salted[0] != (len(salt) == SaltSize) || (!o.salted[0] && len(salt) != 0) {
-				return nil, nil, ErrProofShape
+			if useBatchSHA && j+1 < len(idx) {
+				ix1 := idx[j+1]
+				q1 := queries[j+1]
+				q1Dup := (seen != nil && seen[ix1] != 0 && queriesEqual(q1, queries[seen[ix1]-1])) ||
+					(ix1 == ix && queriesEqual(q1, q))
+				if !q1Dup && validateQueryShape(q1, o, size) {
+					if !verifyPathPairWithCache(
+						&caches[0], &caches[0], sc.hashBuf[:], sc.hashBuf2[:],
+						o.roots[0], o.roots[0], nbLeaves, ix, ix1,
+						q.Leaves[0], q1.Leaves[0],
+						querySalt(q, o, 0), querySalt(q1, o, 0),
+						q.Paths[0], q1.Paths[0], q.StdLeaves, q1.StdLeaves,
+					) {
+						return ErrMerkle
+					}
+					copy(combined, q.Leaves[0])
+					vals[j] = foldLeafInPlace(combined, alphas, r.LogDomain, ix, q.StdLeaves)
+					ys[j] = domainElement(r.LogDomain-r.Fold, ix)
+					copy(combined, q1.Leaves[0])
+					vals[j+1] = foldLeafInPlace(combined, alphas, r.LogDomain, ix1, q1.StdLeaves)
+					ys[j+1] = domainElement(r.LogDomain-r.Fold, ix1)
+					if seen != nil {
+						seen[ix] = j + 1
+						seen[ix1] = j + 2
+					}
+					j += 2
+
+					continue
+				}
 			}
-			if !o.salted[0] {
-				salt = nil
+			if !verifyPathWithCache(&caches[0], sc.hashBuf[:], o.roots[0], nbLeaves, ix, q.Leaves[0], querySalt(q, o, 0), q.Paths[0], q.StdLeaves) {
+				return ErrMerkle
 			}
-			if !verifyPathWithCache(&caches[0], sc.hashBuf[:], o.roots[0], nbLeaves, ix, leaf, salt, q.Paths[0], q.StdLeaves) {
-				return nil, nil, ErrMerkle
-			}
-			copy(combined, leaf)
+			copy(combined, q.Leaves[0])
 			vals[j] = foldLeafInPlace(combined, alphas, r.LogDomain, ix, q.StdLeaves)
 			ys[j] = domainElement(r.LogDomain-r.Fold, ix)
 			if seen != nil {
 				seen[ix] = j + 1
 			}
+			j++
+		}
 
-			continue
+		return nil
+	}
+
+	for j := 0; j < len(idx); {
+		ix := idx[j]
+		q := queries[j]
+		if seen != nil {
+			if prev := seen[ix]; prev != 0 && queriesEqual(q, queries[prev-1]) {
+				vals[j] = vals[prev-1]
+				ys[j] = ys[prev-1]
+				j++
+
+				continue
+			}
 		}
-		if !firstOne {
-			clear(combined)
+		if !validateQueryShape(q, o, size) {
+			return ErrProofShape
 		}
-		poly := 0
-		for tree := range o.roots {
-			leaf := q.Leaves[tree]
-			if len(leaf) != o.widths[tree]*size {
-				return nil, nil, ErrProofShape
-			}
-			salt := q.Salts[tree]
-			if o.salted[tree] != (len(salt) == SaltSize) || (!o.salted[tree] && len(salt) != 0) {
-				return nil, nil, ErrProofShape
-			}
-			if !o.salted[tree] {
-				salt = nil
-			}
-			if tree == 0 && root0Cache != nil {
-				if !verifyPathWithRootCache(root0Cache, &caches[tree], sc.hashBuf[:], o.roots[tree], nbLeaves, ix, leaf, salt, q.Paths[tree], q.StdLeaves) {
-					return nil, nil, ErrMerkle
+		if useBatchSHA && j+1 < len(idx) {
+			ix1 := idx[j+1]
+			q1 := queries[j+1]
+			q1Dup := (seen != nil && seen[ix1] != 0 && queriesEqual(q1, queries[seen[ix1]-1])) ||
+				(ix1 == ix && queriesEqual(q1, q))
+			if !q1Dup && validateQueryShape(q1, o, size) {
+				if root0Cache != nil {
+					if !verifyPathPairWithRootCache(
+						root0Cache, &caches[0], sc.hashBuf[:], sc.hashBuf2[:],
+						o.roots[0], nbLeaves, ix, ix1,
+						q.Leaves[0], q1.Leaves[0],
+						querySalt(q, o, 0), querySalt(q1, o, 0),
+						q.Paths[0], q1.Paths[0], q.StdLeaves, q1.StdLeaves,
+					) {
+						return ErrMerkle
+					}
+				} else if !verifyPathPairWithCache(
+					&caches[0], &caches[0], sc.hashBuf[:], sc.hashBuf2[:],
+					o.roots[0], o.roots[0], nbLeaves, ix, ix1,
+					q.Leaves[0], q1.Leaves[0],
+					querySalt(q, o, 0), querySalt(q1, o, 0),
+					q.Paths[0], q1.Paths[0], q.StdLeaves, q1.StdLeaves,
+				) {
+					return ErrMerkle
 				}
-			} else if !verifyPathWithCache(&caches[tree], sc.hashBuf[:], o.roots[tree], nbLeaves, ix, leaf, salt, q.Paths[tree], q.StdLeaves) {
-				return nil, nil, ErrMerkle
-			}
-			// the oracle's value is the combination of the polynomials' values
-			for w := range o.widths[tree] {
-				if poly == 0 && firstOne {
-					copy(combined, leaf[w*size:(w+1)*size])
+				if len(o.roots) == 3 {
+					// Round 0 (vk.Root, W, M): W and M open the exact same index and depth;
+					// hash their leaves and climb their paths in 2-way lockstep.
+					if !verifyPathPairWithCache(
+						&caches[1], &caches[2], sc.hashBuf[:], sc.hashBuf2[:],
+						o.roots[1], o.roots[2], nbLeaves, ix, ix,
+						q.Leaves[1], q.Leaves[2],
+						querySalt(q, o, 1), querySalt(q, o, 2),
+						q.Paths[1], q.Paths[2], q.StdLeaves, q.StdLeaves,
+					) {
+						return ErrMerkle
+					}
+					if !verifyPathPairWithCache(
+						&caches[1], &caches[2], sc.hashBuf[:], sc.hashBuf2[:],
+						o.roots[1], o.roots[2], nbLeaves, ix1, ix1,
+						q1.Leaves[1], q1.Leaves[2],
+						querySalt(q1, o, 1), querySalt(q1, o, 2),
+						q1.Paths[1], q1.Paths[2], q1.StdLeaves, q1.StdLeaves,
+					) {
+						return ErrMerkle
+					}
 				} else {
-					c := &o.coefs[poly]
-					src := leaf[w*size : (w+1)*size]
-					_ = combined[size-1]
-					for i := range size {
-						t.Mul(c, &src[i])
-						combined[i].Add(&combined[i], &t)
+					for tree := 1; tree < len(o.roots); tree++ {
+						if !verifyPathPairWithCache(
+							&caches[tree], &caches[tree], sc.hashBuf[:], sc.hashBuf2[:],
+							o.roots[tree], o.roots[tree], nbLeaves, ix, ix1,
+							q.Leaves[tree], q1.Leaves[tree],
+							querySalt(q, o, tree), querySalt(q1, o, tree),
+							q.Paths[tree], q1.Paths[tree], q.StdLeaves, q1.StdLeaves,
+						) {
+							return ErrMerkle
+						}
 					}
 				}
-				poly++
+				vals[j] = combineAndFoldQuery(combined, o, size, firstOne, q, alphas, r.LogDomain, ix)
+				ys[j] = domainElement(r.LogDomain-r.Fold, ix)
+				vals[j+1] = combineAndFoldQuery(combined, o, size, firstOne, q1, alphas, r.LogDomain, ix1)
+				ys[j+1] = domainElement(r.LogDomain-r.Fold, ix1)
+				if seen != nil {
+					seen[ix] = j + 1
+					seen[ix1] = j + 2
+				}
+				j += 2
+
+				continue
 			}
 		}
-		vals[j] = foldLeafInPlace(combined, alphas, r.LogDomain, ix, q.StdLeaves)
+
+		if root0Cache != nil {
+			if !verifyPathWithRootCache(root0Cache, &caches[0], sc.hashBuf[:], o.roots[0], nbLeaves, ix, q.Leaves[0], querySalt(q, o, 0), q.Paths[0], q.StdLeaves) {
+				return ErrMerkle
+			}
+		} else if !verifyPathWithCache(&caches[0], sc.hashBuf[:], o.roots[0], nbLeaves, ix, q.Leaves[0], querySalt(q, o, 0), q.Paths[0], q.StdLeaves) {
+			return ErrMerkle
+		}
+		if useBatchSHA && len(o.roots) == 3 {
+			if !verifyPathPairWithCache(
+				&caches[1], &caches[2], sc.hashBuf[:], sc.hashBuf2[:],
+				o.roots[1], o.roots[2], nbLeaves, ix, ix,
+				q.Leaves[1], q.Leaves[2],
+				querySalt(q, o, 1), querySalt(q, o, 2),
+				q.Paths[1], q.Paths[2], q.StdLeaves, q.StdLeaves,
+			) {
+				return ErrMerkle
+			}
+		} else {
+			for tree := 1; tree < len(o.roots); tree++ {
+				if !verifyPathWithCache(&caches[tree], sc.hashBuf[:], o.roots[tree], nbLeaves, ix, q.Leaves[tree], querySalt(q, o, tree), q.Paths[tree], q.StdLeaves) {
+					return ErrMerkle
+				}
+			}
+		}
+		vals[j] = combineAndFoldQuery(combined, o, size, firstOne, q, alphas, r.LogDomain, ix)
 		ys[j] = domainElement(r.LogDomain-r.Fold, ix)
 		if seen != nil {
 			seen[ix] = j + 1
 		}
+		j++
 	}
 
-	return vals, ys, nil
+	return nil
 }
 
 // Verify checks an opening proof for a commitment to a single polynomial.
@@ -2308,7 +2806,7 @@ func verifyBatch(tr Transcript, p Params, roots []Digest, nbPolys []int, salted 
 		if i == 1 {
 			rc = root0Cache
 		}
-		folded, ys, err := checkQueriesWithScratch(sc, rc, prev, rPrev, idx, rp.Queries, alphas)
+		folded, ys, err := checkQueriesWithScratch(sc, rc, prev, rPrev, idx, rp.Queries, rp.OctopusPaths, alphas, i == 1)
 		if err != nil {
 			return errors.Errorf("whir: iteration %d: %w", i, err)
 		}
@@ -2359,7 +2857,7 @@ func verifyBatch(tr Transcript, p Params, roots []Digest, nbPolys []int, salted 
 	if len(p.Rounds) == 1 {
 		finalRC = root0Cache
 	}
-	folded, ys, err := checkQueriesWithScratch(sc, finalRC, prev, last, idx, proof.FinalQueries, alphas)
+	folded, ys, err := checkQueriesWithScratch(sc, finalRC, prev, last, idx, proof.FinalQueries, proof.FinalOctopusPaths, alphas, len(p.Rounds) == 1)
 	if err != nil {
 		return errors.Errorf("whir: final queries: %w", err)
 	}

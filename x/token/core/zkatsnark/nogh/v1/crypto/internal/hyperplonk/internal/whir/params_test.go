@@ -93,3 +93,61 @@ func TestQueryCountsAreMinimal(t *testing.T) {
 		}
 	}
 }
+
+func TestNewParamsWithMaxFinalVars(t *testing.T) {
+	// Invalid maxFinalVars values must be rejected.
+	for _, bad := range []int{-1, MaxFinalVars + 1, 100} {
+		if _, err := NewParamsWithMaxFinalVars(16, 3, 4, 128, UniqueDecoding, bad); err == nil {
+			t.Fatalf("maxFinalVars=%d: expected error, got nil", bad)
+		}
+	}
+
+	// maxFinalVars=0 must match NewParams identically.
+	for _, regime := range []Regime{UniqueDecoding, Johnson, Capacity} {
+		for _, m := range []int{0, 3, 4, 8, 12, 16, 18} {
+			p0, err := NewParams(m, 3, 4, 128, regime)
+			if err != nil {
+				t.Fatalf("NewParams(m=%d, %v): %v", m, regime, err)
+			}
+			p1, err := NewParamsWithMaxFinalVars(m, 3, 4, 128, regime, 0)
+			if err != nil {
+				t.Fatalf("NewParamsWithMaxFinalVars(m=%d, %v, 0): %v", m, regime, err)
+			}
+			if p0.FinalVars != p1.FinalVars || len(p0.Rounds) != len(p1.Rounds) {
+				t.Fatalf("m=%d %v: maxFinalVars=0 differs from NewParams: %+v vs %+v", m, regime, p1, p0)
+			}
+		}
+	}
+
+	// m=16 -> FinalVars=4 (3 rounds vs 4); m=18 -> FinalVars=6 (3 rounds vs 4).
+	for _, tc := range []struct {
+		m         int
+		wantFinal int
+	}{
+		{16, 4},
+		{18, 6},
+	} {
+		for _, regime := range []Regime{UniqueDecoding, Johnson, Capacity} {
+			for _, logRate := range []int{1, 2, 3} {
+				base, err := NewParams(tc.m, logRate, 4, 128, regime)
+				if err != nil {
+					t.Fatalf("base m=%d rate=%d %v: %v", tc.m, logRate, regime, err)
+				}
+				early, err := NewParamsWithMaxFinalVars(tc.m, logRate, 4, 128, regime, 6)
+				if err != nil {
+					t.Fatalf("early m=%d rate=%d %v: %v", tc.m, logRate, regime, err)
+				}
+				if err := early.Check(); err != nil {
+					t.Fatalf("early.Check() m=%d rate=%d %v: %v", tc.m, logRate, regime, err)
+				}
+				if early.FinalVars != tc.wantFinal {
+					t.Fatalf("m=%d rate=%d %v: FinalVars=%d, want %d", tc.m, logRate, regime, early.FinalVars, tc.wantFinal)
+				}
+				if len(early.Rounds) != len(base.Rounds)-1 {
+					t.Fatalf("m=%d rate=%d %v: rounds=%d, want %d (1 fewer than %d)",
+						tc.m, logRate, regime, len(early.Rounds), len(base.Rounds)-1, len(base.Rounds))
+				}
+			}
+		}
+	}
+}

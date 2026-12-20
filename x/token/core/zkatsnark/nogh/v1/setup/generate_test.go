@@ -125,8 +125,8 @@ func TestGeneratePublicParams(t *testing.T) {
 
 func TestParseProofSystem(t *testing.T) {
 	for in, want := range map[string]string{
-		"PLONK":                "plonk",
-		" PlonkFRI ":           "plonkfri",
+		"PLONK":                 "plonk",
+		" PlonkFRI ":            "plonkfri",
 		"HyperPlonk":            "hyperplonk",
 		" HyperPlonk-Johnson ":  "hyperplonk-johnson",
 		" HyperPlonk-Capacity ": "hyperplonk-capacity",

@@ -6,7 +6,9 @@ SPDX-License-Identifier: Apache-2.0
 package whir
 
 import (
+	"fmt"
 	"math/bits"
+	"sync"
 	"testing"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
@@ -168,8 +170,12 @@ func TestComplete(t *testing.T) {
 }
 
 func cloneProof(p *Proof) *Proof {
-	q := &Proof{Final: p.Final.Clone(), MaskRoot: p.MaskRoot,
-		MaskValues: append([]fr.Element(nil), p.MaskValues...), MaskOOD: append([]fr.Element(nil), p.MaskOOD...)}
+	q := &Proof{
+		Final:      p.Final.Clone(),
+		MaskRoot:   p.MaskRoot,
+		MaskValues: append([]fr.Element(nil), p.MaskValues...),
+		MaskOOD:    append([]fr.Element(nil), p.MaskOOD...),
+	}
 	cp := func(r [][]fr.Element) [][]fr.Element {
 		out := make([][]fr.Element, len(r))
 		for i := range r {
@@ -178,12 +184,26 @@ func cloneProof(p *Proof) *Proof {
 
 		return out
 	}
+	co := func(op [][]Digest) [][]Digest {
+		if op == nil {
+			return nil
+		}
+		out := make([][]Digest, len(op))
+		for i := range op {
+			out[i] = append([]Digest(nil), op[i]...)
+		}
+
+		return out
+	}
 	cq := func(qs []Query) []Query {
 		out := make([]Query, len(qs))
 		for i := range qs {
+			out[i].StdLeaves = qs[i].StdLeaves
 			for t := range qs[i].Leaves {
 				out[i].Leaves = append(out[i].Leaves, append([]fr.Element(nil), qs[i].Leaves[t]...))
-				out[i].Paths = append(out[i].Paths, append([]Digest(nil), qs[i].Paths[t]...))
+				if t < len(qs[i].Paths) {
+					out[i].Paths = append(out[i].Paths, append([]Digest(nil), qs[i].Paths[t]...))
+				}
 				out[i].Salts = append(out[i].Salts, append([]byte(nil), qs[i].Salts[t]...))
 			}
 		}
@@ -192,8 +212,15 @@ func cloneProof(p *Proof) *Proof {
 	}
 	q.Initial = cp(p.Initial)
 	q.FinalQueries = cq(p.FinalQueries)
+	q.FinalOctopusPaths = co(p.FinalOctopusPaths)
 	for _, r := range p.Rounds {
-		q.Rounds = append(q.Rounds, RoundProof{r.Root, r.OOD, cq(r.Queries), cp(r.Sumcheck)})
+		q.Rounds = append(q.Rounds, RoundProof{
+			Root:         r.Root,
+			OOD:          r.OOD,
+			Queries:      cq(r.Queries),
+			OctopusPaths: co(r.OctopusPaths),
+			Sumcheck:     cp(r.Sumcheck),
+		})
 	}
 
 	return q
@@ -225,11 +252,13 @@ func TestCheaters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("false evaluation claim: initial sumcheck", func(t *testing.T) {
+	t.Run("false evaluation claim: final constraint", func(t *testing.T) {
 		bad := append([]Claim(nil), claims...)
 		bad[1].Value.Add(&bad[1].Value, &one)
 		err := verify(c.Root, bad, open(c, bad))
-		if !errors.Is(err, sumcheck.ErrRoundSum) {
+		// The prover derives s(0) = claim - s(1) from the stated claim, so
+		// round sums hold and the false claim is caught at the final check.
+		if !errors.Is(err, ErrConstraint) {
 			t.Fatalf("got %v", err)
 		}
 	})
@@ -401,22 +430,28 @@ func proofSize(p *Proof) int {
 			n += 32 * len(m)
 		}
 	}
-	queries := func(qs []Query) {
+	queries := func(qs []Query, octo [][]Digest) {
 		for _, q := range qs {
 			for t := range q.Leaves {
-				n += 32*(len(q.Leaves[t])+len(q.Paths[t])) + len(q.Salts[t])
+				n += 32*len(q.Leaves[t]) + len(q.Salts[t])
+				if t < len(q.Paths) {
+					n += 32 * len(q.Paths[t])
+				}
 			}
+		}
+		for _, co := range octo {
+			n += 32 * len(co)
 		}
 	}
 	n += 32 * (1 + len(p.MaskValues) + len(p.MaskOOD))
 	rounds(p.Initial)
 	for _, r := range p.Rounds {
 		n += 64
-		queries(r.Queries)
+		queries(r.Queries, r.OctopusPaths)
 		rounds(r.Sumcheck)
 	}
 	n += 32 * len(p.Final)
-	queries(p.FinalQueries)
+	queries(p.FinalQueries, p.FinalOctopusPaths)
 
 	return n
 }
@@ -596,7 +631,9 @@ func TestBatchCheaters(t *testing.T) {
 				bad[i] = append([]fr.Element(nil), values[i]...)
 			}
 			bad[j][k].Add(&bad[j][k], &one)
-			if err := verify(roots, nb, bad, open(bad)); !errors.Is(err, sumcheck.ErrRoundSum) {
+			// With s(0) = claim - s(1), round sums stay consistent and the false
+			// claim is caught by the final constraint check.
+			if err := verify(roots, nb, bad, open(bad)); !errors.Is(err, ErrConstraint) {
 				t.Fatalf("false value [%d][%d]: got %v", j, k, err)
 			}
 		}
@@ -609,7 +646,8 @@ func TestBatchCheaters(t *testing.T) {
 		bad := [][]fr.Element{append([]fr.Element(nil), values[0]...), append([]fr.Element(nil), values[1]...), values[2]}
 		bad[0][0].Add(&bad[0][0], &one)
 		bad[1][0].Sub(&bad[1][0], &one)
-		if err := verify(roots, nb, bad, open(bad)); !errors.Is(err, sumcheck.ErrRoundSum) {
+		// With s(0) = claim - s(1), false claims are caught at the final check.
+		if err := verify(roots, nb, bad, open(bad)); !errors.Is(err, ErrConstraint) {
 			t.Fatalf("got %v", err)
 		}
 	})
@@ -647,7 +685,8 @@ func TestBatchCheaters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := verify([]Digest{c1.Root, c2b.Root}, nb, values, proof); !errors.Is(err, sumcheck.ErrRoundSum) {
+		// With s(0) = claim - s(1), false initial claims are caught at the final check.
+		if err := verify([]Digest{c1.Root, c2b.Root}, nb, values, proof); !errors.Is(err, ErrConstraint) {
 			t.Fatalf("got %v", err)
 		}
 	})
@@ -980,6 +1019,7 @@ func TestAddPowEqsFFT(t *testing.T) {
 		{8, 11, 155},
 		{10, 13, 155},
 		{7, 8, 20},
+		{12, 14, 60},
 	}
 	for _, tc := range cases {
 		n := 1 << tc.numVars
@@ -1070,5 +1110,593 @@ func TestEmptyParamsRoundsRejected(t *testing.T) {
 	}
 	if err := VerifyBatch(transcript.New("test"), empty, []Digest{{}}, []int{1}, []bool{false}, []Form{At(nil)}, [][]fr.Element{{fr.Element{}}}, &Proof{}); !errors.Is(err, ErrProofShape) {
 		t.Fatalf("expected ErrProofShape for empty Rounds, got %v", err)
+	}
+}
+
+func TestVerifierAccelerationModesAndTampering(t *testing.T) {
+	origBatch := BatchVerifySHA256()
+	origParallel := ParallelVerify()
+	defer func() {
+		SetBatchVerifySHA256(origBatch)
+		SetParallelVerify(origParallel)
+	}()
+
+	// m=12 with fold=4, rate=1/8 gives nbLeaves = 2^11 = 2048 (depth=11):
+	// merkleCache caches top 8 levels (lvl 3..10), leaving lvl 0..2 uncached,
+	// and Round 0 has >= 8 queries so multi-core sharding is exercised.
+	const m = 12
+	p := mustParams(t, m, UniqueDecoding)
+
+	// 3-tree Round-0 layout matching HyperPlonk:
+	// tree 0: vk.Root (3 unsalted polys), tree 1: W (1 salted poly), tree 2: M (implicit salted mask).
+	vk, err := Commit(p, randomTable(m), randomTable(m), randomTable(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := CommitSalted(p, randomTable(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Release()
+
+	cs := []*Committed{vk, w}
+	roots := []Digest{vk.Root, w.Root}
+	nbPolys := []int{3, 1}
+	salted := []bool{false, true}
+	forms := Points([][]fr.Element{randomPoint(m), randomPoint(m)})
+	values := Evaluations(cs, forms)
+
+	honest, err := OpenBatch(transcript.New("accel-test"), p, cs, forms, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer honest.Release()
+
+	var one fr.Element
+	one.SetOne()
+
+	r0Queries := honest.Rounds[0].Queries
+	if len(r0Queries) < 8 {
+		t.Fatalf("expected >= 8 Round-0 queries, got %d", len(r0Queries))
+	}
+	r0Depth := len(r0Queries[0].Paths[0])
+	if r0Depth < 10 {
+		t.Fatalf("expected Round-0 Merkle depth >= 10, got %d", r0Depth)
+	}
+
+	type tamperCase struct {
+		name   string
+		mutate func(q *Proof)
+	}
+	tampers := []tamperCase{
+		{
+			name: "R0 tree0 leaf even query",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[0].Leaves[0][0].Add(&q.Rounds[0].Queries[0].Leaves[0][0], &one)
+			},
+		},
+		{
+			name: "R0 tree0 leaf odd query",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[1].Leaves[0][15].Add(&q.Rounds[0].Queries[1].Leaves[0][15], &one)
+			},
+		},
+		{
+			name: "R0 tree0 path uncached lvl 0",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[0].Paths[0][0][0] ^= 0x01
+			},
+		},
+		{
+			name: "R0 tree0 path cached top lvl",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[1].Paths[0][r0Depth-1][0] ^= 0x80
+			},
+		},
+		{
+			name: "R0 tree0 path cached mid lvl",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[len(r0Queries)-1].Paths[0][r0Depth-3][3] ^= 0x40
+			},
+		},
+		{
+			name: "R0 W leaf",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[2].Leaves[1][4].Add(&q.Rounds[0].Queries[2].Leaves[1][4], &one)
+			},
+		},
+		{
+			name: "R0 W salt",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[2].Salts[1][0] ^= 0x01
+			},
+		},
+		{
+			name: "R0 W path uncached lvl 0",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[3].Paths[1][0][0] ^= 0x02
+			},
+		},
+		{
+			name: "R0 W path cached top lvl",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[3].Paths[1][r0Depth-1][0] ^= 0x04
+			},
+		},
+		{
+			name: "R0 M leaf",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[len(r0Queries)-1].Leaves[2][7].Add(&q.Rounds[0].Queries[len(r0Queries)-1].Leaves[2][7], &one)
+			},
+		},
+		{
+			name: "R0 M salt",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[0].Salts[2][SaltSize-1] ^= 0x80
+			},
+		},
+		{
+			name: "R0 M path uncached lvl 0",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[1].Paths[2][0][1] ^= 0x10
+			},
+		},
+		{
+			name: "R0 M path cached top lvl",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[4].Paths[2][r0Depth-1][2] ^= 0x20
+			},
+		},
+		{
+			name: "R1 singleOne leaf odd query",
+			mutate: func(q *Proof) {
+				qs := q.FinalQueries
+				if len(q.Rounds) > 1 {
+					qs = q.Rounds[1].Queries
+				}
+				qs[1].Leaves[0][0].Add(&qs[1].Leaves[0][0], &one)
+			},
+		},
+		{
+			name: "R1 singleOne path cached lvl",
+			mutate: func(q *Proof) {
+				qs := q.FinalQueries
+				if len(q.Rounds) > 1 {
+					qs = q.Rounds[1].Queries
+				}
+				d := len(qs[0].Paths[0])
+				qs[len(qs)-1].Paths[0][d-1][0] ^= 0x01
+			},
+		},
+	}
+
+	modes := []struct {
+		batch    bool
+		parallel bool
+	}{
+		{false, false},
+		{true, false},
+		{false, true},
+		{true, true},
+	}
+
+	for _, mode := range modes {
+		name := fmt.Sprintf("batch=%v/parallel=%v", mode.batch, mode.parallel)
+		t.Run(name, func(t *testing.T) {
+			SetBatchVerifySHA256(mode.batch)
+			SetParallelVerify(mode.parallel)
+
+			// 1. No RootCache.
+			if err := VerifyBatchWithCache(transcript.New("accel-test"), p, roots, nbPolys, salted, forms, values, honest, nil); err != nil {
+				t.Fatalf("nil RootCache: honest proof rejected: %v", err)
+			}
+
+			// 2. Cold RootCache, then warm RootCache.
+			rc := NewRootCache(vk.Root, p.Rounds[0].Leaves())
+			if err := VerifyBatchWithCache(transcript.New("accel-test"), p, roots, nbPolys, salted, forms, values, honest, rc); err != nil {
+				t.Fatalf("cold RootCache: honest proof rejected: %v", err)
+			}
+			if err := VerifyBatchWithCache(transcript.New("accel-test"), p, roots, nbPolys, salted, forms, values, honest, rc); err != nil {
+				t.Fatalf("warm RootCache: honest proof rejected: %v", err)
+			}
+
+			// 3. All tampered proofs must fail with ErrMerkle against both nil and warm RootCache.
+			for _, tc := range tampers {
+				bad := cloneProof(honest)
+				tc.mutate(bad)
+				if err := VerifyBatchWithCache(transcript.New("accel-test"), p, roots, nbPolys, salted, forms, values, bad, nil); !errors.Is(err, ErrMerkle) {
+					t.Fatalf("%s (nil cache): expected ErrMerkle, got %v", tc.name, err)
+				}
+				if err := VerifyBatchWithCache(transcript.New("accel-test"), p, roots, nbPolys, salted, forms, values, bad, rc); !errors.Is(err, ErrMerkle) {
+					t.Fatalf("%s (warm cache): expected ErrMerkle, got %v", tc.name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestConcurrentVerifyWithSharedRootCache(t *testing.T) {
+	origBatch := BatchVerifySHA256()
+	origParallel := ParallelVerify()
+	defer func() {
+		SetBatchVerifySHA256(origBatch)
+		SetParallelVerify(origParallel)
+	}()
+
+	const m = 11
+	p := mustParams(t, m, UniqueDecoding)
+	vk, err := Commit(p, randomTable(m), randomTable(m), randomTable(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := CommitSalted(p, randomTable(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Release()
+
+	cs := []*Committed{vk, w}
+	roots := []Digest{vk.Root, w.Root}
+	nbPolys := []int{3, 1}
+	salted := []bool{false, true}
+	forms := Points([][]fr.Element{randomPoint(m)})
+	values := Evaluations(cs, forms)
+
+	honest, err := OpenBatch(transcript.New("race-test"), p, cs, forms, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer honest.Release()
+
+	bad := cloneProof(honest)
+	bad.Rounds[0].Queries[0].Paths[0][len(bad.Rounds[0].Queries[0].Paths[0])-1][0] ^= 0x01
+
+	for _, parallel := range []bool{false, true} {
+		SetBatchVerifySHA256(true)
+		SetParallelVerify(parallel)
+		rc := NewRootCache(vk.Root, p.Rounds[0].Leaves())
+
+		const workers = 8
+		const iters = 4
+		var wg sync.WaitGroup
+		errCh := make(chan error, workers*iters)
+		for g := range workers {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				for i := range iters {
+					if (id+i)%4 == 0 {
+						err := VerifyBatchWithCache(transcript.New("race-test"), p, roots, nbPolys, salted, forms, values, bad, rc)
+						if !errors.Is(err, ErrMerkle) {
+							errCh <- errors.Errorf("worker %d iter %d: expected ErrMerkle, got %v", id, i, err)
+						}
+					} else {
+						if err := VerifyBatchWithCache(transcript.New("race-test"), p, roots, nbPolys, salted, forms, values, honest, rc); err != nil {
+							errCh <- errors.Errorf("worker %d iter %d: honest proof rejected: %v", id, i, err)
+						}
+					}
+				}
+			}(g)
+		}
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestOctopusRoundTripAndRegimes(t *testing.T) {
+	origOcto := OctopusProofs()
+	origBatch := BatchVerifySHA256()
+	defer func() {
+		SetOctopusProofs(origOcto)
+		SetBatchVerifySHA256(origBatch)
+	}()
+	if origOcto {
+		t.Fatal("OctopusProofs should default to false")
+	}
+
+	SetOctopusProofs(true)
+	for _, regime := range []Regime{UniqueDecoding, Johnson, Capacity} {
+		for _, m := range []int{0, 4, 10, 12} {
+			p := mustParams(t, m, regime)
+			vk, err := Commit(p, randomTable(m), randomTable(m))
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, err := CommitSalted(p, randomTable(m))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cs := []*Committed{vk, w}
+			roots := []Digest{vk.Root, w.Root}
+			nbPolys := []int{2, 1}
+			salted := []bool{false, true}
+			forms := Points([][]fr.Element{randomPoint(m), randomPoint(m)})
+			values := Evaluations(cs, forms)
+
+			proof, err := OpenBatch(transcript.New("octo-test"), p, cs, forms, values)
+			if err != nil {
+				w.Release()
+				t.Fatalf("m=%d %v: OpenBatch: %v", m, regime, err)
+			}
+			// Verify per-query paths are omitted and OctopusPaths are populated.
+			for ri, rp := range proof.Rounds {
+				if rp.OctopusPaths == nil {
+					t.Fatalf("m=%d %v round %d: OctopusPaths is nil", m, regime, ri)
+				}
+				for qi, q := range rp.Queries {
+					if len(q.Paths) != 0 {
+						t.Fatalf("m=%d %v round %d query %d: unexpected per-query Paths", m, regime, ri, qi)
+					}
+				}
+			}
+			if proof.FinalOctopusPaths == nil {
+				t.Fatalf("m=%d %v: FinalOctopusPaths is nil", m, regime)
+			}
+			for qi, q := range proof.FinalQueries {
+				if len(q.Paths) != 0 {
+					t.Fatalf("m=%d %v final query %d: unexpected per-query Paths", m, regime, qi)
+				}
+			}
+
+			for _, batch := range []bool{false, true} {
+				SetBatchVerifySHA256(batch)
+				// nil RootCache
+				if err := VerifyBatchWithCache(transcript.New("octo-test"), p, roots, nbPolys, salted, forms, values, proof, nil); err != nil {
+					t.Fatalf("m=%d %v batch=%v nil cache: %v", m, regime, batch, err)
+				}
+				// cold + warm RootCache
+				rc := NewRootCache(vk.Root, p.Rounds[0].Leaves())
+				if err := VerifyBatchWithCache(transcript.New("octo-test"), p, roots, nbPolys, salted, forms, values, proof, rc); err != nil {
+					t.Fatalf("m=%d %v batch=%v cold cache: %v", m, regime, batch, err)
+				}
+				if err := VerifyBatchWithCache(transcript.New("octo-test"), p, roots, nbPolys, salted, forms, values, proof, rc); err != nil {
+					t.Fatalf("m=%d %v batch=%v warm cache: %v", m, regime, batch, err)
+				}
+			}
+
+			proof.Release()
+			w.Release()
+		}
+	}
+}
+
+func TestOctopusTamperCacheInvariance(t *testing.T) {
+	origOcto := OctopusProofs()
+	origBatch := BatchVerifySHA256()
+	defer func() {
+		SetOctopusProofs(origOcto)
+		SetBatchVerifySHA256(origBatch)
+	}()
+
+	// m=16 with logInvRate=3, fold=4 gives nbLeaves = 2^15 = maxRootCacheNodes,
+	// so lvl=0 (shift=15 == rc.maxShift) is uncached while lvl>=1 (shift<15)
+	// is cached in RootCache!
+	const m = 16
+	p := mustParams(t, m, UniqueDecoding)
+	vk, err := Commit(p, randomTable(m), randomTable(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := CommitSalted(p, randomTable(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Release()
+
+	cs := []*Committed{vk, w}
+	roots := []Digest{vk.Root, w.Root}
+	nbPolys := []int{2, 1}
+	salted := []bool{false, true}
+	forms := Points([][]fr.Element{randomPoint(m)})
+	values := Evaluations(cs, forms)
+
+	SetOctopusProofs(true)
+	honest, err := OpenBatch(transcript.New("octo-tamper"), p, cs, forms, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer honest.Release()
+
+	var one fr.Element
+	one.SetOne()
+
+	type tamperCase struct {
+		name   string
+		mutate func(*Proof)
+	}
+	tampers := []tamperCase{
+		{
+			name: "R0 Tree0 leaf",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[0].Leaves[0][0].Add(&q.Rounds[0].Queries[0].Leaves[0][0], &one)
+			},
+		},
+		{
+			name: "R0 Tree1 leaf",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[1].Leaves[1][2].Add(&q.Rounds[0].Queries[1].Leaves[1][2], &one)
+			},
+		},
+		{
+			name: "R0 Tree1 salt",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[0].Salts[1][0] ^= 0x01
+			},
+		},
+		{
+			name: "R0 Mask salt",
+			mutate: func(q *Proof) {
+				q.Rounds[0].Queries[0].Salts[2][SaltSize-1] ^= 0x80
+			},
+		},
+		{
+			name: "R0 Tree0 Octopus digest uncached lvl 0",
+			mutate: func(q *Proof) {
+				q.Rounds[0].OctopusPaths[0][0][0] ^= 0x01
+			},
+		},
+		{
+			name: "R0 Tree0 Octopus digest RootCache-cached top lvl",
+			mutate: func(q *Proof) {
+				co := q.Rounds[0].OctopusPaths[0]
+				co[len(co)-1][0] ^= 0x02
+			},
+		},
+		{
+			name: "R0 Tree0 Octopus digest RootCache-cached mid lvl",
+			mutate: func(q *Proof) {
+				co := q.Rounds[0].OctopusPaths[0]
+				co[len(co)/2][3] ^= 0x04
+			},
+		},
+		{
+			name: "R0 Tree0 Octopus truncated",
+			mutate: func(q *Proof) {
+				co := q.Rounds[0].OctopusPaths[0]
+				q.Rounds[0].OctopusPaths[0] = co[:len(co)-1]
+			},
+		},
+		{
+			name: "R0 Tree0 Octopus trailing extra digest",
+			mutate: func(q *Proof) {
+				q.Rounds[0].OctopusPaths[0] = append(q.Rounds[0].OctopusPaths[0], Digest{0x42})
+			},
+		},
+		{
+			name: "R0 Tree1 Octopus digest",
+			mutate: func(q *Proof) {
+				co := q.Rounds[0].OctopusPaths[1]
+				co[len(co)-1][1] ^= 0x10
+			},
+		},
+		{
+			name: "Final Octopus digest",
+			mutate: func(q *Proof) {
+				co := q.FinalOctopusPaths[0]
+				co[0][0] ^= 0x20
+			},
+		},
+		{
+			name: "Final Octopus truncated",
+			mutate: func(q *Proof) {
+				co := q.FinalOctopusPaths[0]
+				q.FinalOctopusPaths[0] = co[:len(co)-1]
+			},
+		},
+		{
+			name: "Final Octopus trailing extra digest",
+			mutate: func(q *Proof) {
+				q.FinalOctopusPaths[0] = append(q.FinalOctopusPaths[0], Digest{0x99})
+			},
+		},
+	}
+
+	for _, batch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("batch=%v", batch), func(t *testing.T) {
+			SetBatchVerifySHA256(batch)
+
+			// Cold and warm RootCache must both accept the honest proof.
+			rc := NewRootCache(vk.Root, p.Rounds[0].Leaves())
+			if err := VerifyBatchWithCache(transcript.New("octo-tamper"), p, roots, nbPolys, salted, forms, values, honest, rc); err != nil {
+				t.Fatalf("cold RootCache rejected honest proof: %v", err)
+			}
+			if err := VerifyBatchWithCache(transcript.New("octo-tamper"), p, roots, nbPolys, salted, forms, values, honest, rc); err != nil {
+				t.Fatalf("warm RootCache rejected honest proof: %v", err)
+			}
+
+			for _, tc := range tampers {
+				bad := cloneProof(honest)
+				tc.mutate(bad)
+				// Fresh cold RootCache
+				coldRC := NewRootCache(vk.Root, p.Rounds[0].Leaves())
+				if err := VerifyBatchWithCache(transcript.New("octo-tamper"), p, roots, nbPolys, salted, forms, values, bad, coldRC); !errors.Is(err, ErrMerkle) {
+					t.Fatalf("%s (cold RootCache): expected ErrMerkle, got %v", tc.name, err)
+				}
+				// Warm RootCache (populated by honest proof)
+				if err := VerifyBatchWithCache(transcript.New("octo-tamper"), p, roots, nbPolys, salted, forms, values, bad, rc); !errors.Is(err, ErrMerkle) {
+					t.Fatalf("%s (warm RootCache): expected ErrMerkle, got %v", tc.name, err)
+				}
+				// nil RootCache
+				if err := VerifyBatchWithCache(transcript.New("octo-tamper"), p, roots, nbPolys, salted, forms, values, bad, nil); !errors.Is(err, ErrMerkle) {
+					t.Fatalf("%s (nil RootCache): expected ErrMerkle, got %v", tc.name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestOctopusProofSizeMu16(t *testing.T) {
+	origOcto := OctopusProofs()
+	defer SetOctopusProofs(origOcto)
+
+	const m = 16
+	pDefault := mustParams(t, m, UniqueDecoding)
+	vk, err := Commit(pDefault, randomTable(m), randomTable(m), randomTable(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := CommitSalted(pDefault, randomTable(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Release()
+	cs := []*Committed{vk, w}
+	forms := Points([][]fr.Element{randomPoint(m)})
+	values := Evaluations(cs, forms)
+
+	SetOctopusProofs(false)
+	plainProof, err := OpenBatch(transcript.New("size-test"), pDefault, cs, forms, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainSz := proofSize(plainProof)
+	plainProof.Release()
+
+	SetOctopusProofs(true)
+	octoProof, err := OpenBatch(transcript.New("size-test"), pDefault, cs, forms, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	octoSz := proofSize(octoProof)
+	octoProof.Release()
+
+	dropKiB := float64(plainSz-octoSz) / 1024.0
+	t.Logf("m=16 UniqueDecoding: plain=%.1f KiB, octopus=%.1f KiB, drop=%.1f KiB",
+		float64(plainSz)/1024.0, float64(octoSz)/1024.0, dropKiB)
+	if dropKiB < 100.0 {
+		t.Fatalf("expected substantial Octopus proof size drop at m=16, got %.1f KiB", dropKiB)
+	}
+
+	// Combined with MaxFinalVars = 6.
+	pFinal6, err := NewParamsWithMaxFinalVars(m, 3, 4, 128, UniqueDecoding, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vk6, err := Commit(pFinal6, randomTable(m), randomTable(m), randomTable(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w6, err := CommitSalted(pFinal6, randomTable(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w6.Release()
+	cs6 := []*Committed{vk6, w6}
+	vals6 := Evaluations(cs6, forms)
+	octo6Proof, err := OpenBatch(transcript.New("size-test"), pFinal6, cs6, forms, vals6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	octo6Sz := proofSize(octo6Proof)
+	octo6Proof.Release()
+
+	combDropKiB := float64(plainSz-octo6Sz) / 1024.0
+	t.Logf("m=16 UniqueDecoding + MaxFinalVars=6 + Octopus: %.1f KiB (combined drop=%.1f KiB)",
+		float64(octo6Sz)/1024.0, combDropKiB)
+	if combDropKiB <= dropKiB {
+		t.Fatalf("expected MaxFinalVars=6 + Octopus to reduce size further (%.1f vs %.1f KiB)", combDropKiB, dropKiB)
 	}
 }

@@ -27,6 +27,43 @@ const (
 	systemHyperPlonkCapacity = "hyperplonk-capacity"
 )
 
+// SetHyperPlonkMaskPoolCapacity sets the default offline WHIR mask pool
+// capacity for newly created HyperPlonk proving keys (0 disables; default 0).
+func SetHyperPlonkMaskPoolCapacity(capacity int) {
+	hyperplonk.SetDefaultMaskPoolCapacity(capacity)
+}
+
+// SetHyperPlonkParallelVerify toggles optional multi-core Round-0 WHIR query
+// verification (default false).
+func SetHyperPlonkParallelVerify(enabled bool) {
+	hyperplonk.SetParallelVerify(enabled)
+}
+
+// SetHyperPlonkBatchVerifySHA256 toggles 2-way hardware SHA-256 batching during
+// WHIR Merkle verification (enabled by default on ARM64 with SHA-256).
+func SetHyperPlonkBatchVerifySHA256(enabled bool) {
+	hyperplonk.SetBatchVerifySHA256(enabled)
+}
+
+// SetHyperPlonkGPUMinDomainSize sets the minimum WHIR RS domain size for GPU
+// offload (<= 0 disables GPU offload; default 1<<16).
+func SetHyperPlonkGPUMinDomainSize(minSize int) {
+	hyperplonk.SetGPUMinDomainSize(minSize)
+}
+
+// SetHyperPlonkMaxFinalVars sets the default maximum number of final
+// variables sent in clear for newly created HyperPlonk proving/verifying keys
+// (0 = legacy folding-1 = 3; supported: 0..8, recommended 6).
+func SetHyperPlonkMaxFinalVars(v int) {
+	hyperplonk.SetDefaultMaxFinalVars(v)
+}
+
+// SetHyperPlonkOctopusProofs toggles optional Octopus batched Merkle
+// multi-proofs (versionV9 compact wire format; default false).
+func SetHyperPlonkOctopusProofs(enabled bool) {
+	hyperplonk.SetOctopusProofs(enabled)
+}
+
 // hyperPlonkBackend implements ProofSystemBackend for HyperPlonk (ePrint
 // 2022/1355) with WHIR (ePrint 2024/1586) as the commitment to every
 // multilinear polynomial. Like plonkfri it needs no SRS: the setup is

@@ -645,20 +645,24 @@ func (idx *Index) WiresInto(slab, l, r, o []fr.Element) ([4][]fr.Element, error)
 	if len(slab) != 4*n {
 		return w, errors.Errorf("hyperplonk: wire slab must have %d entries", 4*n)
 	}
+	// Fill all 3*(n-scsUsed) + n random slots in a single rnd.Fill call at
+	// slab[3*scsUsed : 4*n], preserving exact stream order
+	// (col0[scsUsed:], col1[scsUsed:], col2[scsUsed:], col3[:]) with zero
+	// extra allocations: col2[scsUsed:] and col3[:] land directly in place.
+	if err := rnd.Fill(slab[3*scsUsed : 4*n]); err != nil {
+		return [4][]fr.Element{}, err
+	}
+	rem := n - scsUsed
+	if scsUsed > 0 && rem > 0 {
+		copy(slab[scsUsed:n], slab[3*scsUsed:3*scsUsed+rem])
+		copy(slab[n+scsUsed:2*n], slab[n+2*scsUsed:2*n+scsUsed])
+	}
 	for c, src := range [3][]fr.Element{l, r, o} {
 		col := slab[c*n : (c+1)*n : (c+1)*n]
 		copy(col[:scsUsed], src[:scsUsed])
-		if scsUsed < n {
-			if err := rnd.Fill(col[scsUsed:]); err != nil {
-				return [4][]fr.Element{}, err
-			}
-		}
 		w[c] = col
 	}
 	w[3] = slab[3*n : 4*n : 4*n]
-	if err := rnd.Fill(w[3]); err != nil {
-		return [4][]fr.Element{}, err
-	}
 
 	if idx.LookupTableVars > 0 {
 		nT := 1 << idx.LookupTableVars

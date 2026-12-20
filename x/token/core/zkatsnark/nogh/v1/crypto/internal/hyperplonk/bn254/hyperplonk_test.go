@@ -446,11 +446,12 @@ func TestDigestCoversTheKey(t *testing.T) {
 	f := newFixture(t, UniqueDecoding)
 	ref := f.vk.digest()
 	variants := map[string]func(vk *VerifyingKey){
-		"NumVars":  func(vk *VerifyingKey) { vk.NumVars++ },
-		"NbPublic": func(vk *VerifyingKey) { vk.NbPublic++ },
-		"Regime":   func(vk *VerifyingKey) { vk.Regime = Johnson },
-		"circuit":  func(vk *VerifyingKey) { vk.Circuit[0] ^= 1 },
-		"root":     func(vk *VerifyingKey) { vk.Root[0] ^= 1 },
+		"NumVars":      func(vk *VerifyingKey) { vk.NumVars++ },
+		"NbPublic":     func(vk *VerifyingKey) { vk.NbPublic++ },
+		"Regime":       func(vk *VerifyingKey) { vk.Regime = Johnson },
+		"MaxFinalVars": func(vk *VerifyingKey) { vk.MaxFinalVars = 6 },
+		"circuit":      func(vk *VerifyingKey) { vk.Circuit[0] ^= 1 },
+		"root":         func(vk *VerifyingKey) { vk.Root[0] ^= 1 },
 	}
 	for name, change := range variants {
 		vk := *f.vk
@@ -1309,4 +1310,218 @@ func TestSetupWithOptions_LogInvRateRoundTrip(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestDefaultMaxFinalVars(t *testing.T) {
+	orig := DefaultMaxFinalVars()
+	t.Cleanup(func() { SetDefaultMaxFinalVars(orig) })
+
+	SetDefaultMaxFinalVars(-5)
+	if got := DefaultMaxFinalVars(); got != 0 {
+		t.Fatalf("SetDefaultMaxFinalVars(-5): got %d, want 0", got)
+	}
+	SetDefaultMaxFinalVars(whir.MaxFinalVars + 10)
+	if got := DefaultMaxFinalVars(); got != whir.MaxFinalVars {
+		t.Fatalf("SetDefaultMaxFinalVars(%d): got %d, want %d", whir.MaxFinalVars+10, got, whir.MaxFinalVars)
+	}
+	SetDefaultMaxFinalVars(6)
+	if got := DefaultMaxFinalVars(); got != 6 {
+		t.Fatalf("SetDefaultMaxFinalVars(6): got %d, want 6", got)
+	}
+	SetDefaultMaxFinalVars(0)
+	if got := DefaultMaxFinalVars(); got != 0 {
+		t.Fatalf("SetDefaultMaxFinalVars(0): got %d, want 0", got)
+	}
+}
+
+func TestMaxFinalVarsEndToEnd(t *testing.T) {
+	spr, spec := compileNativeLookupCircuit(t)
+	w, err := frontend.NewWitness(&nativeLookupCircuit{K1: 5, K2: 5, K3: 3, Sum: 56, KeySum: 13}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, _ := w.Public()
+	public := pw.Vector().(fr.Vector)
+
+	// Invalid MaxFinalVars must fail SetupWithOptions.
+	for _, bad := range []int{-1, whir.MaxFinalVars + 1, 99} {
+		if _, _, err := SetupWithOptions(spr, spec, SetupOptions{Regime: Johnson, MaxFinalVars: bad}); !errors.Is(err, ErrInvalidMaxFinalVars) {
+			t.Fatalf("maxFinalVars=%d: got %v, want ErrInvalidMaxFinalVars", bad, err)
+		}
+	}
+
+	// NativeLookups across all regimes with MaxFinalVars=6 + marshal round-trip + mismatch rejection.
+	for _, reg := range []Regime{UniqueDecoding, Johnson, Capacity} {
+		t.Run("NativeLookups/"+reg.String(), func(t *testing.T) {
+			pk0, vk0, err := SetupWithOptions(spr, spec, SetupOptions{Regime: reg, MaxFinalVars: 0})
+			if err != nil {
+				t.Fatalf("setup mfv=0: %v", err)
+			}
+			pk6, vk6, err := SetupWithOptions(spr, spec, SetupOptions{Regime: reg, MaxFinalVars: 6})
+			if err != nil {
+				t.Fatalf("setup mfv=6: %v", err)
+			}
+			if vk0.MaxFinalVars != 0 || vk6.MaxFinalVars != 6 {
+				t.Fatalf("unexpected MaxFinalVars: vk0=%d vk6=%d", vk0.MaxFinalVars, vk6.MaxFinalVars)
+			}
+			if vk0.Digest == vk6.Digest {
+				t.Fatal("vk0 and vk6 digests must differ")
+			}
+
+			// Serialize/deserialize v9 VK and PK.
+			var vkBuf, pkBuf bytes.Buffer
+			if _, err := vk6.WriteTo(&vkBuf); err != nil {
+				t.Fatalf("vk6 WriteTo: %v", err)
+			}
+			if vkBuf.Bytes()[4] != versionV9 {
+				t.Fatalf("vk6 version=%d, want %d", vkBuf.Bytes()[4], versionV9)
+			}
+			if _, err := pk6.WriteTo(&pkBuf); err != nil {
+				t.Fatalf("pk6 WriteTo: %v", err)
+			}
+			if pkBuf.Bytes()[4] != versionV9 {
+				t.Fatalf("pk6 version=%d, want %d", pkBuf.Bytes()[4], versionV9)
+			}
+
+			var vk6Dec VerifyingKey
+			if _, err := vk6Dec.ReadFrom(bytes.NewReader(vkBuf.Bytes())); err != nil {
+				t.Fatalf("vk6 ReadFrom: %v", err)
+			}
+			if vk6Dec.Digest != vk6.Digest || vk6Dec.MaxFinalVars != 6 {
+				t.Fatalf("vk6 round-trip mismatch: got MaxFinalVars=%d", vk6Dec.MaxFinalVars)
+			}
+			var pk6Dec ProvingKey
+			if _, err := pk6Dec.ReadFrom(bytes.NewReader(pkBuf.Bytes())); err != nil {
+				t.Fatalf("pk6 ReadFrom: %v", err)
+			}
+
+			proof0, err := Prove(spr, pk0, w)
+			if err != nil {
+				t.Fatalf("prove mfv=0: %v", err)
+			}
+			proof6, err := Prove(spr, &pk6Dec, w)
+			if err != nil {
+				t.Fatalf("prove mfv=6: %v", err)
+			}
+			if err := Verify(proof6, &vk6Dec, public); err != nil {
+				t.Fatalf("verify mfv=6: %v", err)
+			}
+
+			// Proof marshal + DecodeForVerify round-trip.
+			enc6 := encodeProof(t, proof6)
+			var dec ProofDecoder
+			vp, _, err := dec.DecodeForVerify(enc6)
+			if err != nil {
+				t.Fatalf("DecodeForVerify mfv=6: %v", err)
+			}
+			if err := Verify(vp, &vk6Dec, public); err != nil {
+				t.Fatalf("Verify DecodeForVerify mfv=6: %v", err)
+			}
+
+			// Cross-verification with mismatched MaxFinalVars VK MUST fail.
+			if err := Verify(proof6, vk0, public); err == nil {
+				t.Fatal("proof with MaxFinalVars=6 accepted under MaxFinalVars=0 VK")
+			}
+			if err := Verify(proof0, &vk6Dec, public); err == nil {
+				t.Fatal("proof with MaxFinalVars=0 accepted under MaxFinalVars=6 VK")
+			}
+		})
+	}
+
+	// Plain circuit across all regimes with MaxFinalVars=6.
+	ccsSmall, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &chain{N: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sprSmall := ccsSmall.(*cs.SparseR1CS)
+	wSmall, err := frontend.NewWitness(&chain{N: 100, X: 3, Out: chainValue(3, 100)}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pwSmall, _ := wSmall.Public()
+	pubSmall := pwSmall.Vector().(fr.Vector)
+	for _, reg := range []Regime{UniqueDecoding, Johnson, Capacity} {
+		t.Run("Plain/"+reg.String(), func(t *testing.T) {
+			pk0, vk0, err := SetupWithOptions(sprSmall, nil, SetupOptions{Regime: reg, MaxFinalVars: 0})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pk6, vk6, err := SetupWithOptions(sprSmall, nil, SetupOptions{Regime: reg, MaxFinalVars: 6})
+			if err != nil {
+				t.Fatal(err)
+			}
+			proof0, err := Prove(sprSmall, pk0, wSmall)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proof6, err := Prove(sprSmall, pk6, wSmall)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Verify(proof6, vk6, pubSmall); err != nil {
+				t.Fatalf("verify mfv=6: %v", err)
+			}
+			if err := Verify(proof6, vk0, pubSmall); err == nil {
+				t.Fatal("proof6 accepted under vk0")
+			}
+			if err := Verify(proof0, vk6, pubSmall); err == nil {
+				t.Fatal("proof0 accepted under vk6")
+			}
+		})
+	}
+
+	// Proof size drop verification at UniqueDecoding μ=16 (m=18): ~119 KiB drop.
+	t.Run("UniqueDecoding_Mu16_ProofSizeDrop", func(t *testing.T) {
+		if testing.Short() || raceDetectorEnabled {
+			t.Skip("skipping μ=16 size measurement in short/race mode")
+		}
+		const nChain = (1 << 14) + 100 // ~33k constraints -> μ=16 (2^16 rows, m=18)
+		ccs16, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &chain{N: nChain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spr16 := ccs16.(*cs.SparseR1CS)
+		w16, err := frontend.NewWitness(&chain{N: nChain, X: 3, Out: chainValue(3, nChain)}, ecc.BN254.ScalarField())
+		if err != nil {
+			t.Fatal(err)
+		}
+		pw16, _ := w16.Public()
+		pub16 := pw16.Vector().(fr.Vector)
+
+		pk0, vk0, err := SetupWithOptions(spr16, nil, SetupOptions{Regime: UniqueDecoding, MaxFinalVars: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pk6, vk6, err := SetupWithOptions(spr16, nil, SetupOptions{Regime: UniqueDecoding, MaxFinalVars: 6})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if vk0.NumVars != 16 || vk6.NumVars != 16 {
+			t.Fatalf("expected μ=16, got vk0=%d vk6=%d", vk0.NumVars, vk6.NumVars)
+		}
+
+		proof0, err := Prove(spr16, pk0, w16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof6, err := Prove(spr16, pk6, w16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Verify(proof0, vk0, pub16); err != nil {
+			t.Fatalf("verify proof0: %v", err)
+		}
+		if err := Verify(proof6, vk6, pub16); err != nil {
+			t.Fatalf("verify proof6: %v", err)
+		}
+
+		sz0 := len(encodeProof(t, proof0))
+		sz6 := len(encodeProof(t, proof6))
+		drop := sz0 - sz6
+		t.Logf("UniqueDecoding μ=16: mfv=0 proof=%d B (%.1f KiB), mfv=6 proof=%d B (%.1f KiB), drop=%d B (%.1f KiB)",
+			sz0, float64(sz0)/1024, sz6, float64(sz6)/1024, drop, float64(drop)/1024)
+		if drop < 100*1024 || drop > 140*1024 {
+			t.Fatalf("expected ~119 KiB proof size drop, got %.1f KiB", float64(drop)/1024)
+		}
+	})
 }

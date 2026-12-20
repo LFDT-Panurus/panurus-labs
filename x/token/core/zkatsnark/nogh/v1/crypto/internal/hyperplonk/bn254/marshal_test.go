@@ -24,6 +24,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/piop"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/rnd"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/whir"
 )
 
 func encodeProof(tb testing.TB, p *Proof) []byte {
@@ -119,6 +120,8 @@ func vkEqual(a, b *VerifyingKey) bool {
 	return a.NumVars == b.NumVars &&
 		a.NbPublic == b.NbPublic &&
 		a.Regime == b.Regime &&
+		a.EffectiveLogInvRate() == b.EffectiveLogInvRate() &&
+		a.MaxFinalVars == b.MaxFinalVars &&
 		a.LookupTableVars == b.LookupTableVars &&
 		a.Circuit == b.Circuit &&
 		a.Root == b.Root &&
@@ -178,7 +181,7 @@ func TestKeyDecodingRejects(t *testing.T) {
 	}
 	bad := map[string][]byte{
 		"vk: wrong magic":             mod(vkEnc, 0, 'x'),
-		"vk: wrong version":           mod(vkEnc, 4, 9),
+		"vk: wrong version":           mod(vkEnc, 4, versionV9+1),
 		"vk: too many rows":           mod(vkEnc, 8, MaxLogSize+1),
 		"vk: unknown regime":          mod(vkEnc, 16, 3),
 		"vk: truncated":               vkEnc[:len(vkEnc)-1],
@@ -800,4 +803,248 @@ func TestTamperedProvingKeyLookupSrcRejected(t *testing.T) {
 	if _, err := pk2.ReadFrom(bytes.NewReader(raw)); !errors.Is(err, ErrInvalidKey) {
 		t.Fatalf("expected ReadFrom to reject tampered LookupSrc with ErrInvalidKey, got %v", err)
 	}
+}
+
+func TestMaxFinalVarsV9MarshalRejects(t *testing.T) {
+	spr, spec := compileNativeLookupCircuit(t)
+	_, vk, err := SetupWithOptions(spr, spec, SetupOptions{Regime: Johnson, LogInvRate: 2, MaxFinalVars: 6})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := vk.WriteTo(&buf); err != nil {
+		t.Fatal(err)
+	}
+	enc := buf.Bytes()
+	if enc[4] != versionV9 {
+		t.Fatalf("expected versionV9 (%d), got %d", versionV9, enc[4])
+	}
+
+	// Layout of v9 VK header:
+	// [0:5] magic + ver
+	// [5:9] NumVars, [9:13] NbPublic, [13:17] Regime, [17:21] LogInvRate, [21:25] MaxFinalVars
+	cases := map[string]func([]byte){
+		"MaxFinalVars=0":      func(b []byte) { binary.BigEndian.PutUint32(b[21:25], 0) },
+		"MaxFinalVars=9":      func(b []byte) { binary.BigEndian.PutUint32(b[21:25], 9) },
+		"LogInvRate=0":        func(b []byte) { binary.BigEndian.PutUint32(b[17:21], 0) },
+		"LogInvRate=4":        func(b []byte) { binary.BigEndian.PutUint32(b[17:21], 4) },
+		"truncated v9 header": func(b []byte) {},
+	}
+	for name, mutate := range cases {
+		mut := append([]byte(nil), enc...)
+		if name == "truncated v9 header" {
+			mut = mut[:23]
+		} else {
+			mutate(mut)
+		}
+		if _, err := new(VerifyingKey).ReadFrom(bytes.NewReader(mut)); !errors.Is(err, ErrInvalidKey) {
+			t.Errorf("v9 %s: expected ErrInvalidKey, got %v", name, err)
+		}
+	}
+}
+
+func TestOctopusV9MarshalRoundTrip(t *testing.T) {
+	origOcto := whir.OctopusProofs()
+	defer whir.SetOctopusProofs(origOcto)
+
+	// 1. Plain proofs across all 3 regimes.
+	for _, regime := range []Regime{UniqueDecoding, Johnson, Capacity} {
+		t.Run("plain/"+regime.String(), func(t *testing.T) {
+			f := newLargerFixture(t, regime)
+
+			whir.SetOctopusProofs(false)
+			pPlain, err := proveWires(f.pk, f.public, f.w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encPlain := encodeProof(t, pPlain)
+			if encPlain[4] != version {
+				t.Fatalf("non-Octopus plain proof version = %d, want %d", encPlain[4], version)
+			}
+
+			whir.SetOctopusProofs(true)
+			pOcto, err := proveWires(f.pk, f.public, f.w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encOcto := encodeProof(t, pOcto)
+			if encOcto[4] != versionV9 {
+				t.Fatalf("Octopus plain proof version = %d, want %d", encOcto[4], versionV9)
+			}
+			if len(encOcto) >= len(encPlain) {
+				t.Fatalf("expected v9 Octopus proof (%d B) < plain v5 proof (%d B)", len(encOcto), len(encPlain))
+			}
+			t.Logf("%s: plain=%d B, v9_octopus=%d B (saved %d B / %.1f%%)",
+				regime, len(encPlain), len(encOcto), len(encPlain)-len(encOcto),
+				100*float64(len(encPlain)-len(encOcto))/float64(len(encPlain)))
+
+			// ReadFrom round-trip + re-encode byte-for-byte equality.
+			var pRead Proof
+			if n, err := pRead.ReadFrom(bytes.NewReader(encOcto)); err != nil || n != int64(len(encOcto)) {
+				t.Fatalf("ReadFrom: n=%d len=%d err=%v", n, len(encOcto), err)
+			}
+			if err := Verify(&pRead, f.vk, f.public); err != nil {
+				t.Fatalf("Verify(ReadFrom): %v", err)
+			}
+			if !bytes.Equal(encodeProof(t, &pRead), encOcto) {
+				t.Fatal("v9 re-encoding differs")
+			}
+
+			// ReadFromBytes round-trip.
+			var pBytes Proof
+			if n, err := pBytes.ReadFromBytes(encOcto); err != nil || n != int64(len(encOcto)) {
+				t.Fatalf("ReadFromBytes: n=%d len=%d err=%v", n, len(encOcto), err)
+			}
+			if err := Verify(&pBytes, f.vk, f.public); err != nil {
+				t.Fatalf("Verify(ReadFromBytes): %v", err)
+			}
+
+			// ProofDecoder Decode + DecodeForVerify (cold & warm RootCache) + alternating v5/v9 reuse.
+			var dec ProofDecoder
+			for i := range 2 {
+				dp, n, err := dec.Decode(encOcto)
+				if err != nil || n != int64(len(encOcto)) {
+					t.Fatalf("iter %d Decode: n=%d err=%v", i, n, err)
+				}
+				if err := Verify(dp, f.vk, f.public); err != nil {
+					t.Fatalf("iter %d Decode Verify: %v", i, err)
+				}
+				vp, n, err := dec.DecodeForVerify(encOcto)
+				if err != nil || n != int64(len(encOcto)) {
+					t.Fatalf("iter %d DecodeForVerify: n=%d err=%v", i, n, err)
+				}
+				if err := Verify(vp, f.vk, f.public); err != nil {
+					t.Fatalf("iter %d DecodeForVerify Verify: %v", i, err)
+				}
+				vp5, _, err := dec.DecodeForVerify(encPlain)
+				if err != nil {
+					t.Fatalf("iter %d v5 DecodeForVerify after v9: %v", i, err)
+				}
+				if err := Verify(vp5, f.vk, f.public); err != nil {
+					t.Fatalf("iter %d v5 Verify after v9: %v", i, err)
+				}
+				dec.Reset()
+			}
+
+			// Tamper checks on decoded v9 proof against warm vk.rootCache (must fail with ErrOpening).
+			for _, tc := range []struct {
+				name   string
+				mutate func(*Proof)
+			}{
+				{
+					name: "tampered Octopus digest",
+					mutate: func(p *Proof) {
+						co := p.Opening.Rounds[0].OctopusPaths[0]
+						co[len(co)-1][0] ^= 0x01
+					},
+				},
+				{
+					name: "truncated Octopus path",
+					mutate: func(p *Proof) {
+						co := p.Opening.Rounds[0].OctopusPaths[0]
+						p.Opening.Rounds[0].OctopusPaths[0] = co[:len(co)-1]
+					},
+				},
+				{
+					name: "trailing Octopus digest",
+					mutate: func(p *Proof) {
+						p.Opening.Rounds[0].OctopusPaths[0] = append(p.Opening.Rounds[0].OctopusPaths[0], whir.Digest{0x55})
+					},
+				},
+			} {
+				vp, _, err := dec.DecodeForVerify(encOcto)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tc.mutate(vp)
+				if err := Verify(vp, f.vk, f.public); !errors.Is(err, whir.ErrMerkle) {
+					t.Fatalf("%s: expected whir.ErrMerkle, got %v", tc.name, err)
+				}
+			}
+		})
+	}
+
+	// 2. Native lookup v9 Octopus proof round-trip.
+	t.Run("lookup/v9", func(t *testing.T) {
+		spr, spec := compileNativeLookupCircuit(t)
+		w, err := frontend.NewWitness(&nativeLookupCircuit{K1: 5, K2: 5, K3: 3, Sum: 56, KeySum: 13}, ecc.BN254.ScalarField())
+		if err != nil {
+			t.Fatal(err)
+		}
+		pw, _ := w.Public()
+		public := pw.Vector().(fr.Vector)
+		pk, vk, err := SetupWithLookups(spr, spec, Johnson)
+		if err != nil {
+			t.Fatal(err)
+		}
+		whir.SetOctopusProofs(true)
+		proof, err := Prove(spr, pk, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		enc := encodeProof(t, proof)
+		if enc[4] != versionV9 {
+			t.Fatalf("lookup Octopus proof version = %d, want %d", enc[4], versionV9)
+		}
+		var dec ProofDecoder
+		for range 2 {
+			vp, n, err := dec.DecodeForVerify(enc)
+			if err != nil || n != int64(len(enc)) {
+				t.Fatalf("DecodeForVerify: n=%d err=%v", n, err)
+			}
+			if err := Verify(vp, vk, public); err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+		}
+	})
+
+	// 3. BSB22 commitment v9 Octopus proof round-trip.
+	t.Run("bsb22/v9", func(t *testing.T) {
+		ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &logDerivLookupCircuit{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spr := ccs.(*cs.SparseR1CS)
+		w, err := frontend.NewWitness(&logDerivLookupCircuit{Idx: 5, Val: 28}, ecc.BN254.ScalarField())
+		if err != nil {
+			t.Fatal(err)
+		}
+		pw, _ := w.Public()
+		public := pw.Vector().(fr.Vector)
+		pk, vk, err := Setup(spr, Johnson)
+		if err != nil {
+			t.Fatal(err)
+		}
+		whir.SetOctopusProofs(true)
+		proof, err := Prove(spr, pk, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		enc := encodeProof(t, proof)
+		if enc[4] != versionV9 {
+			t.Fatalf("bsb22 Octopus proof version = %d, want %d", enc[4], versionV9)
+		}
+		var got Proof
+		if n, err := got.ReadFrom(bytes.NewReader(enc)); err != nil || n != int64(len(enc)) {
+			t.Fatalf("ReadFrom: n=%d err=%v", n, err)
+		}
+		if err := Verify(&got, vk, public); err != nil {
+			t.Fatalf("Verify: %v", err)
+		}
+	})
+
+	// 4. Malformed v9 inputs rejected cleanly without OOM or panic.
+	t.Run("malformed/v9", func(t *testing.T) {
+		badMode := append(append([]byte(nil), magicProof[:]...), versionV9, 0, 0, 0, 3)
+		if _, err := new(Proof).ReadFromBytes(badMode); !errors.Is(err, ErrInvalidProof) {
+			t.Fatalf("bad mode: expected ErrInvalidProof, got %v", err)
+		}
+		if _, err := new(Proof).ReadFrom(bytes.NewReader(badMode)); !errors.Is(err, ErrInvalidProof) {
+			t.Fatalf("bad mode stream: expected ErrInvalidProof, got %v", err)
+		}
+		truncHdr := append(append([]byte(nil), magicProof[:]...), versionV9, 0, 0)
+		if _, err := new(Proof).ReadFromBytes(truncHdr); !errors.Is(err, ErrInvalidProof) {
+			t.Fatalf("truncated v9 header: expected ErrInvalidProof, got %v", err)
+		}
+	})
 }

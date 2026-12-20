@@ -144,6 +144,78 @@ func ProveRounds(tr Challenger, tables []polynomial.MultiLin, g Gate, k int) ([]
 	return rounds, point
 }
 
+// ProveRoundsWithClaim runs k sumcheck rounds for the degree-2 product gate
+// f(b)*w(b) starting from the known running claim Σ_b f(b)*w(b) = claim.
+// It computes only s(1) and s(2) via frvec.ProductEval12, derives
+// s(0) = claim - s(1), emits the identical [s(0), s(1), s(2)] round message
+// to tr, folds both tables in place, and returns the round messages, the
+// challenges, and the updated running claim.
+func ProveRoundsWithClaim(tr Challenger, f, w *polynomial.MultiLin, k int, claim fr.Element) ([][]fr.Element, []fr.Element, fr.Element) {
+	rounds := make([][]fr.Element, k)
+	point := make([]fr.Element, k)
+	const count = 3
+	evalsFlat := make([]fr.Element, k*count)
+	for i := range k {
+		ft, wt := *f, *w
+		half := len(ft) / 2
+		var s0, s1, s2 fr.Element
+		if half < 2*parallelThreshold || par.Workers() <= 1 {
+			s1, s2 = frvec.ProductEval12(ft[:half], ft[half:], wt[:half], wt[half:])
+		} else {
+			var mu sync.Mutex
+			par.Range(half, parallelThreshold, func(start, end int) {
+				l1, l2 := frvec.ProductEval12(
+					ft[start:end], ft[start+half:end+half],
+					wt[start:end], wt[start+half:end+half],
+				)
+				mu.Lock()
+				s1.Add(&s1, &l1)
+				s2.Add(&s2, &l2)
+				mu.Unlock()
+			})
+		}
+		s0.Sub(&claim, &s1)
+		evals := evalsFlat[i*count : (i+1)*count : (i+1)*count]
+		evals[0], evals[1], evals[2] = s0, s1, s2
+		rounds[i] = evals
+		tr.AppendElements("sumcheck/round", evals...)
+		r := tr.Challenge("sumcheck/r")
+		point[i] = r
+		claim = evalQuad(s0, s1, s2, r)
+		foldPair(f, w, r)
+	}
+
+	return rounds, point, claim
+}
+
+// evalQuad evaluates the unique degree-≤2 polynomial s with s(0)=s0, s(1)=s1,
+// s(2)=s2 at r: s(X) = a·X² + b·X + s0 with a = (s2 − 2·s1 + s0)/2, b = (s1 − s0) − a.
+func evalQuad(s0, s1, s2, r fr.Element) fr.Element {
+	var a, b, res fr.Element
+	a.Double(&s1)
+	a.Sub(&s2, &a).Add(&a, &s0).Mul(&a, &lagrangeInvDen[3][0]) // lagrangeInvDen[3][0] = 1/2
+	b.Sub(&s1, &s0).Sub(&b, &a)
+	res.Mul(&a, &r).Add(&res, &b).Mul(&res, &r).Add(&res, &s0)
+
+	return res
+}
+
+func foldPair(f, w *polynomial.MultiLin, r fr.Element) {
+	ft, wt := *f, *w
+	half := len(ft) / 2
+	if half < 4*parallelThreshold || par.Workers() <= 1 {
+		frvec.FoldRange(ft[:half], ft[half:], r)
+		frvec.FoldRange(wt[:half], wt[half:], r)
+	} else {
+		par.Range(half, 2*parallelThreshold, func(start, end int) {
+			frvec.FoldRange(ft[start:end], ft[start+half:end+half], r)
+			frvec.FoldRange(wt[start:end], wt[start+half:end+half], r)
+		})
+	}
+	*f = ft[:half]
+	*w = wt[:half]
+}
+
 // parallelThreshold is the least number of table rows per goroutine.
 const parallelThreshold = 1 << 10
 
@@ -250,6 +322,11 @@ func roundEvalsInto(evals []fr.Element, tables []polynomial.MultiLin, g Gate, st
 // Fold fixes the first variable of every table to r, in place: afterwards
 // tables[j] is T_j(r, ·), of half the size.
 func Fold(tables []polynomial.MultiLin, r fr.Element) {
+	if len(tables) == 2 {
+		foldPair(&tables[0], &tables[1], r)
+
+		return
+	}
 	workers := par.Workers()
 	for j := range tables {
 		t := tables[j]

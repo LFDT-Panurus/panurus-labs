@@ -681,6 +681,294 @@ prod2StoreZero:
 	STP (ZR, ZR), 16(R1)
 	RET
 
+// func productEval12Asm(fLo, fHi, wLo, wHi *fr.Element, n int, s1, s2 *fr.Element)
+// Computes in a single L1D-friendly pass:
+//   *s1 = (Σ_{i=0}^{n-1} fHi[i] * wHi[i]) mod q
+//   *s2 = (Σ_{i=0}^{n-1} (2*fHi[i] - fLo[i]) * (2*wHi[i] - wLo[i])) mod q
+// Uses two 576-bit unreduced accumulators (R8..R16 / F0..F8 for s1, F9..F17 for s2)
+// reduced once each at loop exit (zero stack frame).
+TEXT ·productEval12Asm(SB), NOFRAME|NOSPLIT, $0-56
+	MOVD fLo+0(FP), R19
+	MOVD fHi+8(FP), R20
+	MOVD wLo+16(FP), R21
+	MOVD wHi+24(FP), R22
+	MOVD n+32(FP), R17
+	CBZ  R17, prod12StoreZero
+
+	// Initialize s1 in R8..R16 and s2 in F9..F17 to 0.
+	MOVD  ZR, R8
+	MOVD  ZR, R9
+	MOVD  ZR, R10
+	MOVD  ZR, R11
+	MOVD  ZR, R12
+	MOVD  ZR, R13
+	MOVD  ZR, R14
+	MOVD  ZR, R15
+	MOVD  ZR, R16
+	FMOVD ZR, F9
+	FMOVD ZR, F10
+	FMOVD ZR, F11
+	FMOVD ZR, F12
+	FMOVD ZR, F13
+	FMOVD ZR, F14
+	FMOVD ZR, F15
+	FMOVD ZR, F16
+	FMOVD ZR, F17
+
+	// Load modulus q0..q3 into F18..F21.
+	LDP   ·frModulus+0(SB), (R2, R3)
+	LDP   ·frModulus+16(SB), (R4, R5)
+	FMOVD R2, F18
+	FMOVD R3, F19
+	FMOVD R4, F20
+	FMOVD R5, F21
+
+prod12Loop:
+	// Load fHi[i] -> R2..R5 and wHi[i] -> R23..R26
+	LDP  0(R20), (R2, R3)
+	LDP  16(R20), (R4, R5)
+	LDP  0(R22), (R23, R24)
+	LDP  16(R22), (R25, R26)
+
+	// s1 (R8..R16) += fHi[i] * wHi[i]
+	MAC_LIMB_0(R23)
+	MAC_LIMB_1(R24)
+	MAC_LIMB_2(R25)
+	MAC_LIMB_3(R26)
+
+	// Save s1 -> F0..F8 and load s2 <- F9..F17
+	FMOVD R8, F0
+	FMOVD R9, F1
+	FMOVD R10, F2
+	FMOVD R11, F3
+	FMOVD R12, F4
+	FMOVD R13, F5
+	FMOVD R14, F6
+	FMOVD R15, F7
+	FMOVD R16, F8
+	FMOVD F9, R8
+	FMOVD F10, R9
+	FMOVD F11, R10
+	FMOVD F12, R11
+	FMOVD F13, R12
+	FMOVD F14, R13
+	FMOVD F15, R14
+	FMOVD F16, R15
+	FMOVD F17, R16
+
+	// f2 = 2*fHi[i] - fLo[i] + q (< 3q) -> R2..R5
+	ADDS  R2, R2, R2
+	ADCS  R3, R3, R3
+	ADCS  R4, R4, R4
+	ADC   R5, R5, R5
+	LDP   0(R19), (R6, R7)
+	SUBS  R6, R2, R2
+	SBCS  R7, R3, R3
+	LDP   16(R19), (R6, R7)
+	SBCS  R6, R4, R4
+	SBC   R7, R5, R5
+	FMOVD F18, R6
+	FMOVD F19, R7
+	ADDS  R6, R2, R2
+	ADCS  R7, R3, R3
+	FMOVD F20, R6
+	FMOVD F21, R7
+	ADCS  R6, R4, R4
+	ADC   R7, R5, R5
+
+	// w2 = 2*wHi[i] - wLo[i] + q (< 3q) -> R23..R26
+	ADDS  R23, R23, R23
+	ADCS  R24, R24, R24
+	ADCS  R25, R25, R25
+	ADC   R26, R26, R26
+	LDP   0(R21), (R6, R7)
+	SUBS  R6, R23, R23
+	SBCS  R7, R24, R24
+	LDP   16(R21), (R6, R7)
+	SBCS  R6, R25, R25
+	SBC   R7, R26, R26
+	FMOVD F18, R6
+	FMOVD F19, R7
+	ADDS  R6, R23, R23
+	ADCS  R7, R24, R24
+	FMOVD F20, R6
+	FMOVD F21, R7
+	ADCS  R6, R25, R25
+	ADC   R7, R26, R26
+
+	// s2 (R8..R16) += f2 * w2
+	MAC_LIMB_0(R23)
+	MAC_LIMB_1(R24)
+	MAC_LIMB_2(R25)
+	MAC_LIMB_3(R26)
+
+	// Save s2 -> F9..F17 and load s1 <- F0..F8
+	FMOVD R8, F9
+	FMOVD R9, F10
+	FMOVD R10, F11
+	FMOVD R11, F12
+	FMOVD R12, F13
+	FMOVD R13, F14
+	FMOVD R14, F15
+	FMOVD R15, F16
+	FMOVD R16, F17
+	FMOVD F0, R8
+	FMOVD F1, R9
+	FMOVD F2, R10
+	FMOVD F3, R11
+	FMOVD F4, R12
+	FMOVD F5, R13
+	FMOVD F6, R14
+	FMOVD F7, R15
+	FMOVD F8, R16
+
+	ADD  $32, R19
+	ADD  $32, R20
+	ADD  $32, R21
+	ADD  $32, R22
+	SUBS $1, R17
+	BNE  prod12Loop
+
+	// --- Final reduction of s1 (already in R8..R16) -> *s1 ---
+	MOVD  s1+40(FP), R22
+	MOVD  $QINVNEG, R1
+	FMOVD F18, R2
+	FMOVD F19, R3
+	FMOVD F20, R4
+	FMOVD F21, R5
+	MUL   R8, R1, R6
+	MAC_LIMB_0(R6)
+	MUL   R9, R1, R6
+	MAC_LIMB_1(R6)
+	MUL   R10, R1, R6
+	MAC_LIMB_2(R6)
+	MUL   R11, R1, R6
+	MAC_LIMB_3(R6)
+
+prod12Red1Lo:
+	SUBS R2, R12, R0
+	SBCS R3, R13, R6
+	SBCS R4, R14, R7
+	SBCS R5, R15, R8
+	BCC  prod12Red1LoDone
+	MOVD R0, R12
+	MOVD R6, R13
+	MOVD R7, R14
+	MOVD R8, R15
+	B    prod12Red1Lo
+
+prod12Red1LoDone:
+	CBNZ R16, prod12Red1Hi
+	STP  (R12, R13), 0(R22)
+	STP  (R14, R15), 16(R22)
+	B    prod12Red2
+
+prod12Red1Hi:
+	MOVD R12, R19
+	MOVD R13, R20
+	MOVD R14, R23
+	MOVD R15, R24
+	MOVD R16, R25
+	MOVD $QINVNEG, R11
+	LDP  ·frModulus+0(SB), (R13, R14)
+	LDP  ·frModulus+16(SB), (R15, R16)
+	LDP  ·frR2+0(SB), (R2, R3)
+	LDP  ·frR2+16(SB), (R4, R5)
+	MOVD R25, R1
+	MUL_WORD_0()
+	MOVD ZR, R1
+	MUL_WORD_N()
+	MUL_WORD_N()
+	MUL_WORD_N()
+	REDUCE_Q(R6, R7, R8, R9)
+	ADDS R19, R6, R6
+	ADCS R20, R7, R7
+	ADCS R23, R8, R8
+	ADC  R24, R9, R9
+	REDUCE_Q(R6, R7, R8, R9)
+	STP  (R6, R7), 0(R22)
+	STP  (R8, R9), 16(R22)
+
+	// --- Final reduction of s2 (in F9..F17) -> *s2 ---
+prod12Red2:
+	MOVD  s2+48(FP), R22
+	FMOVD F9, R8
+	FMOVD F10, R9
+	FMOVD F11, R10
+	FMOVD F12, R11
+	FMOVD F13, R12
+	FMOVD F14, R13
+	FMOVD F15, R14
+	FMOVD F16, R15
+	FMOVD F17, R16
+	MOVD  $QINVNEG, R1
+	FMOVD F18, R2
+	FMOVD F19, R3
+	FMOVD F20, R4
+	FMOVD F21, R5
+	MUL   R8, R1, R6
+	MAC_LIMB_0(R6)
+	MUL   R9, R1, R6
+	MAC_LIMB_1(R6)
+	MUL   R10, R1, R6
+	MAC_LIMB_2(R6)
+	MUL   R11, R1, R6
+	MAC_LIMB_3(R6)
+
+prod12Red2Lo:
+	SUBS R2, R12, R0
+	SBCS R3, R13, R6
+	SBCS R4, R14, R7
+	SBCS R5, R15, R8
+	BCC  prod12Red2LoDone
+	MOVD R0, R12
+	MOVD R6, R13
+	MOVD R7, R14
+	MOVD R8, R15
+	B    prod12Red2Lo
+
+prod12Red2LoDone:
+	CBNZ R16, prod12Red2Hi
+	STP  (R12, R13), 0(R22)
+	STP  (R14, R15), 16(R22)
+	RET
+
+prod12Red2Hi:
+	MOVD R12, R19
+	MOVD R13, R20
+	MOVD R14, R23
+	MOVD R15, R24
+	MOVD R16, R25
+	MOVD $QINVNEG, R11
+	LDP  ·frModulus+0(SB), (R13, R14)
+	LDP  ·frModulus+16(SB), (R15, R16)
+	LDP  ·frR2+0(SB), (R2, R3)
+	LDP  ·frR2+16(SB), (R4, R5)
+	MOVD R25, R1
+	MUL_WORD_0()
+	MOVD ZR, R1
+	MUL_WORD_N()
+	MUL_WORD_N()
+	MUL_WORD_N()
+	REDUCE_Q(R6, R7, R8, R9)
+	ADDS R19, R6, R6
+	ADCS R20, R7, R7
+	ADCS R23, R8, R8
+	ADC  R24, R9, R9
+	REDUCE_Q(R6, R7, R8, R9)
+	STP  (R6, R7), 0(R22)
+	STP  (R8, R9), 16(R22)
+	RET
+
+prod12StoreZero:
+	MOVD s1+40(FP), R0
+	MOVD s2+48(FP), R1
+	STP  (ZR, ZR), 0(R0)
+	STP  (ZR, ZR), 16(R0)
+	STP  (ZR, ZR), 0(R1)
+	STP  (ZR, ZR), 16(R1)
+	RET
+
 // func layerGruenEvalAsm(l1Lo, l1Hi, r1Lo, r1Hi, l2Lo, l2Hi, r2Lo, r2Hi, eq *fr.Element, n int, sum1, sumInf *fr.Element)
 // Computes:
 //   *sum1   = Σ eq[i] * (l1Hi[i]*r1Hi[i] + l2Hi[i]*r2Hi[i])

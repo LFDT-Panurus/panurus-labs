@@ -45,6 +45,9 @@ func addEqLastLevelAsm(dst, sub, last *fr.Element, half int)
 func productEval2Asm(fLo, fHi, wLo, wHi *fr.Element, n int, out *fr.Element)
 
 //go:noescape
+func productEval12Asm(fLo, fHi, wLo, wHi *fr.Element, n int, s1, s2 *fr.Element)
+
+//go:noescape
 func layerGruenEvalAsm(l1Lo, l1Hi, r1Lo, r1Hi, l2Lo, l2Hi, r2Lo, r2Hi, eq *fr.Element, n int, sum1, sumInf *fr.Element)
 
 //go:noescape
@@ -124,6 +127,12 @@ func productEvalRange0Kernel(f, w []fr.Element, start, end, half int, local []fr
 		local[1].Add(&local[1], &t1)
 		local[2].Add(&local[2], &t2)
 	}
+}
+
+func productEval12Kernel(fLo, fHi, wLo, wHi []fr.Element) (s1, s2 fr.Element) {
+	productEval12Asm(&fLo[0], &fHi[0], &wLo[0], &wHi[0], len(fLo), &s1, &s2)
+
+	return s1, s2
 }
 
 func layerGruenEvalRangeKernel(tL1, tR1, tL2, tR2, eqRem []fr.Element, start, end, half int) (sum1, sumInf fr.Element) {

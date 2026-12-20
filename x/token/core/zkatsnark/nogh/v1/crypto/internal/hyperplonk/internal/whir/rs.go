@@ -414,6 +414,15 @@ func encodeBitRevAndHashCPU(table polynomial.MultiLin, logDomain, foldK int, lev
 			subVecInPlace(c[start+h:start+2*h], c[start:start+h])
 		}
 	}
+	var subTwiddles [][]fr.Element
+	usePruned := false
+	if size > n && n >= 4 {
+		if tw, err := domain(n).Twiddles(); err == nil {
+			subTwiddles = tw
+			usePruned = true
+		}
+	}
+	fuseFromMontInBottom := stdForm && usePruned
 	if half >= 1 {
 		blkSize := 2 * half
 		nbBlocks := n / blkSize
@@ -436,6 +445,9 @@ func encodeBitRevAndHashCPU(table polynomial.MultiLin, logDomain, foldK int, lev
 						}
 					}
 				}
+				if fuseFromMontInBottom {
+					fromMontLazy(sub)
+				}
 			}
 		}
 		if nbBlocks < 4 || workers <= 1 {
@@ -451,114 +463,67 @@ func encodeBitRevAndHashCPU(table polynomial.MultiLin, logDomain, foldK int, lev
 	// DIF stages only touch the non-zero prefix [0, n) of each block (skipping
 	// all zero butterflies and zero twiddle multiplications), leaving size/n
 	// independent L2-resident size-n DIF FFTs.
-	if size > n && n >= 4 {
-		subDom := domain(n)
-		subTwiddles, subErr := subDom.Twiddles()
-		if subErr == nil {
-			if stdForm {
-				if par.Workers() <= 1 || n < 2*4096 {
-					fromMontLazy(c)
-				} else {
-					par.Range(n, 4096, func(start, end int) {
-						fromMontLazy(c[start:end])
-					})
-				}
-			}
-			numBlocks := size / n
-			k := 0
-			for 1<<k < numBlocks {
-				k++
-			}
-			for s := range k {
-				blocks := 1 << s
-				blkSize := size >> s
-				half := blkSize >> 1
-				tw := twiddlePrefix(logDomain-s, n)
-				for b := range blocks {
-					base := b * blkSize
-					coeffs[base+half] = coeffs[base]
-				}
-				rem := n - 1
-				if rem <= 0 {
-					continue
-				}
-				if par.Workers() <= 1 || blocks*rem < 2*4096 {
-					for b := range blocks {
-						base := b * blkSize
-						mulVecLazy(coeffs[base+half+1:base+half+n], coeffs[base+1:base+n], tw[1:n])
-					}
-				} else {
-					par.Range(blocks*rem, 4096, func(start, end int) {
+	if usePruned {
+		numBlocks := size / n
+		k := 0
+		for 1<<k < numBlocks {
+			k++
+		}
+		expandPrunedCosets(coeffs, n, logDomain, k, stdForm && !fuseFromMontInBottom)
+		// When numBlocks < 2*workers (e.g. logInvRate=1 has only 2 blocks),
+		// peel 1-2 parallel radix-4 stages so all cores participate in both
+		// the top butterflies and the L2-resident sub-FFTs + fused hashing.
+		subBlocks := numBlocks
+		subSize := n
+		subStage := 0
+		if hasRadix4Range {
+			if w := par.Workers(); w > 1 {
+				minSubSize := max(4096, 1<<foldK)
+				for subBlocks < 4*w && subSize >= 4*minSubSize && subStage+1 < len(subTwiddles) {
+					q := subSize >> 2
+					tw0 := subTwiddles[subStage]
+					tw1 := subTwiddles[subStage+1]
+					totalButterflies := subBlocks * q
+					par.Range(totalButterflies, 2048, func(start, end int) {
 						for cur := start; cur < end; {
-							b := cur / rem
-							off := cur % rem
-							take := min(end-cur, rem-off)
-							base := b * blkSize
-							mulVecLazy(
-								coeffs[base+half+1+off:base+half+1+off+take],
-								coeffs[base+1+off:base+1+off+take],
-								tw[1+off:1+off+take],
-							)
+							b := cur / q
+							off := cur % q
+							take := min(end-cur, q-off)
+							difStageRadix4LazyRange(coeffs[b*subSize:(b+1)*subSize], tw0, tw1, off, take)
 							cur += take
 						}
 					})
+					subBlocks *= 4
+					subSize = q
+					subStage += 2
 				}
 			}
-			// When numBlocks < 2*workers (e.g. logInvRate=1 has only 2 blocks),
-			// peel 1-2 parallel radix-4 stages so all cores participate in both
-			// the top butterflies and the L2-resident sub-FFTs + fused hashing.
-			subBlocks := numBlocks
-			subSize := n
-			subStage := 0
-			if hasRadix4Range {
-				if w := par.Workers(); w > 1 {
-					minSubSize := max(4096, 1<<foldK)
-					for subBlocks < 4*w && subSize >= 4*minSubSize && subStage+1 < len(subTwiddles) {
-						q := subSize >> 2
-						tw0 := subTwiddles[subStage]
-						tw1 := subTwiddles[subStage+1]
-						totalButterflies := subBlocks * q
-						par.Range(totalButterflies, 2048, func(start, end int) {
-							for cur := start; cur < end; {
-								b := cur / q
-								off := cur % q
-								take := min(end-cur, q-off)
-								difStageRadix4LazyRange(coeffs[b*subSize:(b+1)*subSize], tw0, tw1, off, take)
-								cur += take
-							}
-						})
-						subBlocks *= 4
-						subSize = q
-						subStage += 2
-					}
+		}
+		fuseHash := level != nil && subSize >= (1<<foldK)
+		leavesPerBlock := subSize >> foldK
+		logNb := logDomain - foldK
+		if subBlocks < 2 || par.Workers() <= 1 {
+			for b := range subBlocks {
+				difFFTLazy(coeffs[b*subSize:(b+1)*subSize], subTwiddles, subStage)
+				if fuseHash {
+					hashBitRevBlock(level, coeffs, foldK, logNb, b*leavesPerBlock, (b+1)*leavesPerBlock, saltBuf, stdForm)
 				}
 			}
-			fuseHash := level != nil && subSize >= (1<<foldK)
-			leavesPerBlock := subSize >> foldK
-			logNb := logDomain - foldK
-			if subBlocks < 2 || par.Workers() <= 1 {
-				for b := range subBlocks {
+		} else {
+			par.Range(subBlocks, 1, func(start, end int) {
+				for b := start; b < end; b++ {
 					difFFTLazy(coeffs[b*subSize:(b+1)*subSize], subTwiddles, subStage)
 					if fuseHash {
 						hashBitRevBlock(level, coeffs, foldK, logNb, b*leavesPerBlock, (b+1)*leavesPerBlock, saltBuf, stdForm)
 					}
 				}
-			} else {
-				par.Range(subBlocks, 1, func(start, end int) {
-					for b := start; b < end; b++ {
-						difFFTLazy(coeffs[b*subSize:(b+1)*subSize], subTwiddles, subStage)
-						if fuseHash {
-							hashBitRevBlock(level, coeffs, foldK, logNb, b*leavesPerBlock, (b+1)*leavesPerBlock, saltBuf, stdForm)
-						}
-					}
-				})
-			}
-			if level != nil && !fuseHash {
-				hashBitRevBlock(level, coeffs, foldK, logNb, 0, size>>foldK, saltBuf, stdForm)
-			}
-
-			return coeffs
+			})
 		}
+		if level != nil && !fuseHash {
+			hashBitRevBlock(level, coeffs, foldK, logNb, 0, size>>foldK, saltBuf, stdForm)
+		}
+
+		return coeffs
 	}
 
 	if stdForm {
@@ -578,6 +543,111 @@ func encodeBitRevAndHashCPU(table polynomial.MultiLin, logDomain, foldK int, lev
 	}
 
 	return coeffs
+}
+
+// expandPrunedCosets executes the top k = log2(size/n) pruned DIF stages on
+// coeffs (length size = n<<k) whose non-zero input resides in coeffs[:n].
+// When stdForm is true, coeffs[:n] is converted from Montgomery form to
+// canonical standard form via fromMontLazy in the same L1D-tiled pass.
+//
+// Tiling over L1D-friendly chunks inside a single parallel range computes all
+// (1<<k)-1 coset blocks while coeffs[off:end] stays hot in L1D, eliminating
+// k-1 parallel barriers and k-1 full DRAM sweeps while still invoking the
+// assembly-backed mulVecLazy and fromMontLazy kernels.
+func expandPrunedCosets(coeffs []fr.Element, n, logDomain, k int, stdForm bool) {
+	const tile = 1024 // 32 KB per tile (L1D-resident on arm64, L1D/L2-friendly on amd64)
+	numBlocks := 1 << k
+
+	var twBuf [8][]fr.Element
+	var tws [][]fr.Element
+	if k <= len(twBuf) {
+		tws = twBuf[:k]
+	} else {
+		tws = make([][]fr.Element, k)
+	}
+	for s := range k {
+		tws[s] = twiddlePrefix(logDomain-s, n)
+	}
+
+	expandTile := func(off, end int) {
+		if stdForm {
+			fromMontLazy(coeffs[off:end])
+		}
+		mulStart := off
+		if off == 0 {
+			c0 := coeffs[0]
+			for m := 1; m < numBlocks; m++ {
+				coeffs[m*n] = c0
+			}
+			mulStart = 1
+		}
+		if mulStart >= end {
+			return
+		}
+		switch k {
+		case 1:
+			mulVecLazy(coeffs[n+mulStart:n+end], coeffs[mulStart:end], tws[0][mulStart:end])
+		case 2:
+			b0 := coeffs[mulStart:end]
+			b1 := coeffs[n+mulStart : n+end]
+			b2 := coeffs[2*n+mulStart : 2*n+end]
+			b3 := coeffs[3*n+mulStart : 3*n+end]
+			tw0 := tws[0][mulStart:end]
+			tw1 := tws[1][mulStart:end]
+			mulVecLazy(b2, b0, tw0)
+			mulVecLazy(b1, b0, tw1)
+			mulVecLazy(b3, b2, tw1)
+		case 3:
+			b0 := coeffs[mulStart:end]
+			b1 := coeffs[n+mulStart : n+end]
+			b2 := coeffs[2*n+mulStart : 2*n+end]
+			b3 := coeffs[3*n+mulStart : 3*n+end]
+			b4 := coeffs[4*n+mulStart : 4*n+end]
+			b5 := coeffs[5*n+mulStart : 5*n+end]
+			b6 := coeffs[6*n+mulStart : 6*n+end]
+			b7 := coeffs[7*n+mulStart : 7*n+end]
+			tw0 := tws[0][mulStart:end]
+			tw1 := tws[1][mulStart:end]
+			tw2 := tws[2][mulStart:end]
+			// DFS order keeps peak live coset blocks to 3 (avoiding 8-way
+			// power-of-two stride set conflicts) while reusing b0 and tw2 hot in L1D.
+			mulVecLazy(b4, b0, tw0)
+			mulVecLazy(b2, b0, tw1)
+			mulVecLazy(b1, b0, tw2)
+			mulVecLazy(b3, b2, tw2)
+			mulVecLazy(b6, b4, tw1)
+			mulVecLazy(b5, b4, tw2)
+			mulVecLazy(b7, b6, tw2)
+		default:
+			length := end - mulStart
+			for s := range k {
+				step := numBlocks >> (s + 1)
+				tw := tws[s][mulStart:end]
+				for b := 0; b < numBlocks; b += 2 * step {
+					dstOff := (b+step)*n + mulStart
+					srcOff := b*n + mulStart
+					mulVecLazy(coeffs[dstOff:dstOff+length], coeffs[srcOff:srcOff+length], tw)
+				}
+			}
+		}
+	}
+
+	numTiles := (n + tile - 1) / tile
+	if par.Workers() <= 1 || numTiles < 2 || n*(numBlocks-1) < 2*4096 {
+		for t := range numTiles {
+			off := t * tile
+			expandTile(off, min(off+tile, n))
+		}
+
+		return
+	}
+	minChunk := max(1, 4096/(tile*(numBlocks-1)))
+	par.Range(numTiles, minChunk, func(first, last int) {
+		for t := first; t < last; t++ {
+			off := t * tile
+			expandTile(off, min(off+tile, n))
+		}
+	})
 }
 
 // leaves groups a codeword on L (|L| = N) into N/2^k leaves. Leaf i holds
@@ -1010,30 +1080,29 @@ func addPowEqsFFT(dst polynomial.MultiLin, numVars, logLq int, idx []int, coefs 
 		// difFFTLazy outputs in bit-reversed order: buckets[rem*n+k] = B_rem[bitRev(k)],
 		// which directly produces BitRev(V) in place without a separate BitReverse pass.
 		v := buckets[:n]
-		for k := range n {
-			z := &tw[bitRevIdx(k, numVars)]
-			acc := buckets[(r-1)*n+k]
-			for rem := r - 2; rem >= 0; rem-- {
-				acc.Mul(&acc, z).Add(&acc, &buckets[rem*n+k])
-			}
-			v[k] = acc
-		}
-		for half := 1; half < n; half *= 2 {
-			if half >= 8 {
-				for start := 0; start < n; start += 2 * half {
-					subVecInPlace(v[start:start+half], v[start+half:start+2*half])
+		workers := par.Workers()
+		if n < 2048 || workers <= 1 {
+			for k := range n {
+				z := &tw[bitRevIdx(k, numVars)]
+				acc := buckets[(r-1)*n+k]
+				for rem := r - 2; rem >= 0; rem-- {
+					acc.Mul(&acc, z).Add(&acc, &buckets[rem*n+k])
 				}
-			} else {
-				for start := 0; start < n; start += 2 * half {
-					for i := start; i < start+half; i++ {
-						v[i].Sub(&v[i], &v[i+half])
+				v[k] = acc
+			}
+		} else {
+			par.Range(n, 512, func(start, end int) {
+				for k := start; k < end; k++ {
+					z := &tw[bitRevIdx(k, numVars)]
+					acc := buckets[(r-1)*n+k]
+					for rem := r - 2; rem >= 0; rem-- {
+						acc.Mul(&acc, z).Add(&acc, &buckets[rem*n+k])
 					}
+					v[k] = acc
 				}
-			}
+			})
 		}
-		for i := range n {
-			dst[i].Add(&dst[i], &v[i])
-		}
+		applyMTransposeAndAdd(dst, v, n, workers)
 
 		return
 	}
@@ -1064,14 +1133,28 @@ func addPowEqsFFT(dst polynomial.MultiLin, numVars, logLq int, idx []int, coefs 
 
 	// Combine V[e] = Σ_{rem=0}^{R-1} (ω^e)^rem · B_rem[e] into v = buckets[:n].
 	v := buckets[:n]
+	workers := par.Workers()
 	if tw != nil {
-		for e := range n {
-			z := &tw[e]
-			acc := buckets[(r-1)*n+e]
-			for rem := r - 2; rem >= 0; rem-- {
-				acc.Mul(&acc, z).Add(&acc, &buckets[rem*n+e])
+		if n < 2048 || workers <= 1 {
+			for e := range n {
+				z := &tw[e]
+				acc := buckets[(r-1)*n+e]
+				for rem := r - 2; rem >= 0; rem-- {
+					acc.Mul(&acc, z).Add(&acc, &buckets[rem*n+e])
+				}
+				v[e] = acc
 			}
-			v[e] = acc
+		} else {
+			par.Range(n, 512, func(start, end int) {
+				for e := start; e < end; e++ {
+					z := &tw[e]
+					acc := buckets[(r-1)*n+e]
+					for rem := r - 2; rem >= 0; rem-- {
+						acc.Mul(&acc, z).Add(&acc, &buckets[rem*n+e])
+					}
+					v[e] = acc
+				}
+			})
 		}
 	} else {
 		w := generator(logLq)
@@ -1089,16 +1172,84 @@ func addPowEqsFFT(dst polynomial.MultiLin, numVars, logLq int, idx []int, coefs 
 
 	// Apply M^T = A_{N/2}^T · … · A_1^T · BitRev.
 	if n > 1 {
-		utils.BitReverse(v)
+		bitReversePar(v)
 	}
-	for half := 1; half < n; half *= 2 {
-		for start := 0; start < n; start += 2 * half {
-			for i := start; i < start+half; i++ {
-				v[i].Sub(&v[i], &v[i+half])
+	applyMTransposeAndAdd(dst, v, n, workers)
+}
+
+// applyMTransposeAndAdd applies A_{n/2}^T · … · A_1^T to v in place and adds v
+// into dst. Bottom passes (half <= 1024, block size <= 2048, L1D-resident) are
+// fused per block; top passes and dst += v are parallelized when n >= 2048.
+func applyMTransposeAndAdd(dst, v []fr.Element, n, workers int) {
+	maxBottom := min(1024, n/2)
+	if maxBottom >= 1 {
+		blkSize := 2 * maxBottom
+		nbBlocks := n / blkSize
+		runBottom := func(first, last int) {
+			for b := first; b < last; b++ {
+				sub := v[b*blkSize : (b+1)*blkSize]
+				for half := 1; half <= maxBottom; half *= 2 {
+					if half >= 8 {
+						for start := 0; start < blkSize; start += 2 * half {
+							subVecInPlace(sub[start:start+half], sub[start+half:start+2*half])
+						}
+					} else {
+						for start := 0; start < blkSize; start += 2 * half {
+							for i := start; i < start+half; i++ {
+								sub[i].Sub(&sub[i], &sub[i+half])
+							}
+						}
+					}
+				}
 			}
 		}
+		if n < 2048 || nbBlocks < 2 || workers <= 1 {
+			runBottom(0, nbBlocks)
+		} else {
+			par.Range(nbBlocks, 1, runBottom)
+		}
 	}
-	for i := range n {
-		dst[i].Add(&dst[i], &v[i])
+	for half := 2048; half < n; half *= 2 {
+		h := half
+		nbBlocks := n / (2 * h)
+		if workers > 1 && n >= 2048 {
+			if nbBlocks < 2*workers {
+				par.Range(nbBlocks*h, 1024, func(start, end int) {
+					for cur := start; cur < end; {
+						blk := cur / h
+						off := cur % h
+						take := min(end-cur, h-off)
+						base := blk * 2 * h
+						subVecInPlace(v[base+off:base+off+take], v[base+h+off:base+h+off+take])
+						cur += take
+					}
+				})
+
+				continue
+			}
+			par.Range(nbBlocks, 1, func(first, last int) {
+				for blk := first; blk < last; blk++ {
+					start := blk * 2 * h
+					subVecInPlace(v[start:start+h], v[start+h:start+2*h])
+				}
+			})
+
+			continue
+		}
+		for blk := range nbBlocks {
+			start := blk * 2 * h
+			subVecInPlace(v[start:start+h], v[start+h:start+2*h])
+		}
+	}
+	if n < 2048 || workers <= 1 {
+		for i := range n {
+			dst[i].Add(&dst[i], &v[i])
+		}
+	} else {
+		par.Range(n, 1024, func(start, end int) {
+			for i := start; i < end; i++ {
+				dst[i].Add(&dst[i], &v[i])
+			}
+		})
 	}
 }

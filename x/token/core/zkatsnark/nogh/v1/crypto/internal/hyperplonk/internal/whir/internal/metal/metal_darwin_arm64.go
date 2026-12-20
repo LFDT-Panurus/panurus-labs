@@ -34,7 +34,8 @@ int   whir_metal_encode_and_hash(
     void *saltHandle,
     void *digestHandle,
     uint32_t foldK,
-    uint32_t doHash);
+    uint32_t doHash,
+    uint32_t doTree);
 */
 import "C"
 
@@ -211,11 +212,23 @@ func coeffsRetainLimit(size int) int {
 	}
 }
 
+func wipeFrSlice(s []fr.Element) {
+	par.Range(len(s), 1<<14, func(start, end int) {
+		clear(s[start:end])
+	})
+}
+
+func wipeBytes(s []byte) {
+	par.Range(len(s), 1<<19, func(start, end int) {
+		clear(s[start:end])
+	})
+}
+
 func putCoeffsBuf(size int, b *buffer) {
 	if b == nil {
 		return
 	}
-	clear(b.frSlice(size))
+	wipeFrSlice(b.frSlice(size))
 	coeffsMu.Lock()
 	if len(coeffsFree[size]) < coeffsRetainLimit(size) {
 		coeffsFree[size] = append(coeffsFree[size], b)
@@ -353,24 +366,69 @@ func EncodeBitRevAndHashZeroCopy(
 	subTwiddles [][]fr.Element,
 	twPrefixFn func(logDom, n int) []fr.Element,
 ) ([]fr.Element, func(), bool) {
+	cw, _, rel, ok := encodeBitRevZeroCopy(table, logDomain, foldK, levelDst, saltBuf, stdForm, false, subTwiddles, twPrefixFn)
+
+	return cw, rel, ok
+}
+
+// EncodeBitRevAndBuildTreeZeroCopy executes WHIR RS encoding, Merkle leaf
+// hashing, and full internal Merkle tree construction on the Apple Silicon GPU
+// via Metal inside a single command buffer. It writes the complete 2*nbLeaves-1
+// digest slab (matching merkle.go's buildMerkleLevelsFromSlab layout: leaves at
+// [0:nbLeaves], each subsequent level concatenated up to the root at
+// [2*nbLeaves-2]) into slabDst when non-nil, or allocates and returns a new
+// slab when slabDst is nil. The returned codeword slice is backed directly by
+// unified GPU-shared memory; calling the returned release function wipes and
+// returns the buffer to the Metal pool.
+func EncodeBitRevAndBuildTreeZeroCopy(
+	table []fr.Element,
+	logDomain, foldK int,
+	slabDst [][32]byte,
+	saltBuf []byte,
+	stdForm bool,
+	subTwiddles [][]fr.Element,
+	twPrefixFn func(logDom, n int) []fr.Element,
+) ([]fr.Element, [][32]byte, func(), bool) {
+	return encodeBitRevZeroCopy(table, logDomain, foldK, slabDst, saltBuf, stdForm, true, subTwiddles, twPrefixFn)
+}
+
+func encodeBitRevZeroCopy(
+	table []fr.Element,
+	logDomain, foldK int,
+	digestDst [][32]byte,
+	saltBuf []byte,
+	stdForm, buildTree bool,
+	subTwiddles [][]fr.Element,
+	twPrefixFn func(logDom, n int) []fr.Element,
+) ([]fr.Element, [][32]byte, func(), bool) {
 	n := len(table)
 	if logDomain < 16 || logDomain > 28 {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	size := 1 << logDomain
 	if n < 512 || size <= n || n&(n-1) != 0 || !Available() {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
-	if len(levelDst) > 0 {
+
+	var wantDigests int
+	if buildTree || len(digestDst) > 0 {
 		if foldK < 0 || foldK > logDomain {
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
 		nbLeaves := size >> foldK
-		if len(levelDst) != nbLeaves {
-			return nil, nil, false
+		if buildTree {
+			wantDigests = 2*nbLeaves - 1
+			if digestDst != nil && len(digestDst) != wantDigests {
+				return nil, nil, nil, false
+			}
+		} else {
+			wantDigests = nbLeaves
+			if len(digestDst) != wantDigests {
+				return nil, nil, nil, false
+			}
 		}
 		if len(saltBuf) > 0 && len(saltBuf) != nbLeaves*32 {
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
 	}
 
@@ -380,43 +438,46 @@ func EncodeBitRevAndHashZeroCopy(
 
 	ts := getSubTwiddles(n, subTwiddles)
 	if ts == nil {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	expandHandles := getExpandTwiddles(logDomain, n, k, twPrefixFn)
 	if expandHandles == nil {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 
 	ws := getWS()
 	defer func() {
 		if ws.scratch != nil {
 			if elems := min(n, ws.scratch.bytes/32); elems > 0 {
-				clear(ws.scratch.frSlice(elems))
+				wipeFrSlice(ws.scratch.frSlice(elems))
 			}
 		}
 		if len(saltBuf) > 0 && ws.salt != nil {
 			if sb := min(len(saltBuf), ws.salt.bytes); sb > 0 {
-				clear(ws.salt.byteSlice(sb))
+				wipeBytes(ws.salt.byteSlice(sb))
 			}
 		}
 		putWS(ws)
 	}()
 
-	digestBytes := len(levelDst) * 32
+	digestBytes := wantDigests * 32
 	if !ws.ensure(n, len(saltBuf), digestBytes) {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	coeffsBuf := getCoeffsBuf(size)
 	if coeffsBuf == nil {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 
 	copy(ws.scratch.frSlice(n), table)
 
 	var saltHandle, digestHandle unsafe.Pointer
-	var doHash C.uint32_t
-	if len(levelDst) > 0 {
+	var doHash, doTree C.uint32_t
+	if wantDigests > 0 {
 		doHash = 1
+		if buildTree {
+			doTree = 1
+		}
 		digestHandle = ws.digest.handle
 		if len(saltBuf) > 0 {
 			copy(ws.salt.byteSlice(len(saltBuf)), saltBuf)
@@ -455,16 +516,20 @@ func EncodeBitRevAndHashZeroCopy(
 		digestHandle,
 		C.uint32_t(foldK),
 		doHash,
+		doTree,
 	)
 	par.Resume(suspended)
 	if ok == 0 {
 		putCoeffsBuf(size, coeffsBuf)
 
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 
-	if len(levelDst) > 0 {
-		copy(levelDst, ws.digest.digestSlice(len(levelDst)))
+	if wantDigests > 0 {
+		if digestDst == nil {
+			digestDst = make([][32]byte, wantDigests)
+		}
+		copy(digestDst, ws.digest.digestSlice(wantDigests))
 	}
 
 	var released atomic.Bool
@@ -474,5 +539,5 @@ func EncodeBitRevAndHashZeroCopy(
 		}
 	}
 
-	return coeffsBuf.frSlice(size), release, true
+	return coeffsBuf.frSlice(size), digestDst, release, true
 }

@@ -1028,3 +1028,184 @@ func TestNativeLookupPIOP(t *testing.T) {
 		})
 	}
 }
+
+type noPubCircuit struct {
+	X, Y frontend.Variable
+}
+
+func (c *noPubCircuit) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.X, c.X), c.Y)
+
+	return nil
+}
+
+// TestRound0FusionEquivalence verifies that Round-0 fused gate
+// evaluation/folding produces bit-for-bit identical results to the unfused
+// copy reference across sequential and parallel sizes, zero public
+// inputs, BSB22 commitments, and native lookups, without mutating immutable
+// index or wire tables.
+func TestRound0FusionEquivalence(t *testing.T) {
+	t.Run("gate out-of-place fold bit-for-bit", func(t *testing.T) {
+		for _, half := range []int{8, 2048} {
+			n := 2 * half
+			const total = 10 // 8 base + 1 BSB22 pair
+			srcs := make([]polynomial.MultiLin, total)
+			refs := make([]polynomial.MultiLin, total)
+			dsts := make([]polynomial.MultiLin, total)
+			for i := range total {
+				srcs[i] = make(polynomial.MultiLin, n)
+				if err := rnd.Fill(srcs[i]); err != nil {
+					t.Fatal(err)
+				}
+				// Inject repeated entries on public tables to exercise FoldPublic skip path.
+				if i < 5 || i == 8 {
+					for j := 0; j < half; j += 2 {
+						srcs[i][j+half] = srcs[i][j]
+					}
+				}
+				refs[i] = append(polynomial.MultiLin(nil), srcs[i]...)
+				dsts[i] = make(polynomial.MultiLin, half)
+			}
+			rj, err := rnd.Element()
+			if err != nil {
+				t.Fatal(err)
+			}
+			foldGateSlicePar(refs, rj)
+			foldGateOutOfPlacePar(dsts, srcs, rj)
+			for i := range total {
+				for j := range half {
+					if !dsts[i][j].Equal(&refs[i][j]) {
+						t.Fatalf("half=%d table=%d idx=%d mismatch", half, i, j)
+					}
+				}
+			}
+		}
+	})
+
+	t.Run("end-to-end large parallel circuit and immutability", func(t *testing.T) {
+		const nb = 2500 // 2^12 = 4096 rows -> half = 2048 >= 1024 (parallel path)
+		ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &chainCircuit{N: nb})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spr := ccs.(*cs.SparseR1CS)
+		idx, err := NewIndex(spr, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idx.NumVars < 12 {
+			t.Fatalf("expected NumVars >= 12 for parallel path, got %d", idx.NumVars)
+		}
+		var x, y fr.Element
+		x.SetUint64(5)
+		y = x
+		for range nb {
+			y.Square(&y)
+		}
+		w, err := frontend.NewWitness(&chainCircuit{N: nb, X: x, Y: y}, ecc.BN254.ScalarField())
+		if err != nil {
+			t.Fatal(err)
+		}
+		pw, _ := w.Public()
+		public := pw.Vector().(fr.Vector)
+
+		beforeDigest := idx.ComputeDigest()
+		proof, tables, _, err := Prove(spr, idx, w, hashCommit)
+		if err != nil {
+			t.Fatalf("Prove: %v", err)
+		}
+		if afterDigest := idx.ComputeDigest(); beforeDigest != afterDigest {
+			t.Fatal("index selectors mutated by Prove")
+		}
+		if err := verifyFull(idx, public, proof, tables); err != nil {
+			t.Fatalf("verifyFull: %v", err)
+		}
+	})
+
+	t.Run("zero public inputs circuit", func(t *testing.T) {
+		ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &noPubCircuit{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spr := ccs.(*cs.SparseR1CS)
+		idx, err := NewIndex(spr, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idx.NbPublic != 0 {
+			t.Fatalf("expected 0 public inputs, got %d", idx.NbPublic)
+		}
+		w, err := frontend.NewWitness(&noPubCircuit{X: 7, Y: 49}, ecc.BN254.ScalarField())
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeDigest := idx.ComputeDigest()
+		proof, tables, _, err := Prove(spr, idx, w, hashCommit)
+		if err != nil {
+			t.Fatalf("Prove: %v", err)
+		}
+		if afterDigest := idx.ComputeDigest(); beforeDigest != afterDigest {
+			t.Fatal("index selectors mutated by Prove")
+		}
+		if err := verifyFull(idx, nil, proof, tables); err != nil {
+			t.Fatalf("verifyFull: %v", err)
+		}
+	})
+}
+
+type detReader struct {
+	counter byte
+}
+
+func (d *detReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = d.counter
+		d.counter++
+	}
+
+	return len(p), nil
+}
+
+// TestWiresIntoDeterministicStream verifies that the single-call rnd.Fill
+// consolidation in WiresInto produces the exact same wire columns as four
+// sequential per-column rnd.Fill calls when rnd.Reader is deterministic.
+func TestWiresIntoDeterministicStream(t *testing.T) {
+	f := newFixture(t)
+	n := 1 << f.idx.NumVars
+	l, r, o := f.w[0][:f.idx.Used], f.w[1][:f.idx.Used], f.w[2][:f.idx.Used]
+
+	origReader := rnd.Reader
+	defer func() { rnd.Reader = origReader }()
+
+	// Reference: 4 separate rnd.Fill calls in column order.
+	rnd.Reader = &detReader{}
+	refSlab := make([]fr.Element, 4*n)
+	for c, src := range [3][]fr.Element{l, r, o} {
+		col := refSlab[c*n : (c+1)*n]
+		copy(col[:f.idx.Used], src[:f.idx.Used])
+		if err := rnd.Fill(col[f.idx.Used:]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rnd.Fill(refSlab[3*n : 4*n]); err != nil {
+		t.Fatal(err)
+	}
+
+	// Consolidated WiresInto with the exact same deterministic stream.
+	rnd.Reader = &detReader{}
+	gotSlab := make([]fr.Element, 4*n)
+	gotW, err := f.idx.WiresInto(gotSlab, l, r, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 4 * n {
+		if !gotSlab[i].Equal(&refSlab[i]) {
+			t.Fatalf("slot %d (col %d row %d) mismatch under deterministic rnd.Reader", i, i/n, i%n)
+		}
+	}
+	for c := range 4 {
+		if len(gotW[c]) != n {
+			t.Fatalf("col %d length %d != %d", c, len(gotW[c]), n)
+		}
+	}
+}
