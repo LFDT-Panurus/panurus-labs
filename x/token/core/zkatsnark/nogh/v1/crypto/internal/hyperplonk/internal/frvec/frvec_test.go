@@ -693,6 +693,12 @@ func TestAllKernelsMatchGeneric(t *testing.T) {
 	productEvalRange0Generic(f, w, 0, half, half, wantProd)
 	require.Equal(t, wantProd, gotProd)
 
+	// ProductEval12
+	g12_1, g12_2 := ProductEval12(f[:half], f[half:], w[:half], w[half:])
+	w12_1, w12_2 := productEval12Generic(f[:half], f[half:], w[:half], w[half:])
+	require.Equal(t, w12_1, g12_1)
+	require.Equal(t, w12_2, g12_2)
+
 	// LayerGruenEvalRange / LogUpLayerGruenEvalRange / GateGruenEvalRange
 	l1 := randElems(t, 2*half)
 	r1 := randElems(t, 2*half)
@@ -771,4 +777,65 @@ func TestAllKernelsMatchGeneric(t *testing.T) {
 	LogUpBuildLeaves(gotBL, lo, hi, col2, &beta, &gamma)
 	logUpBuildLeavesGeneric(wantBL, lo, hi, col2, &beta, &gamma)
 	require.Equal(t, wantBL, gotBL)
+}
+
+func TestProductEval12AndFoldLengths(t *testing.T) {
+	var zero, one, qMinusOne fr.Element
+	one.SetOne()
+	qMinusOne.Sub(&zero, &one)
+
+	for _, n := range []int{0, 1, 2, 3, 7, 16, 1025} {
+		fLo := randElems(t, n)
+		fHi := randElems(t, n)
+		wLo := randElems(t, n)
+		wHi := randElems(t, n)
+		if n >= 3 {
+			fLo[0], fHi[0], wLo[0], wHi[0] = zero, qMinusOne, zero, qMinusOne
+			fLo[1], fHi[1], wLo[1], wHi[1] = qMinusOne, zero, qMinusOne, zero
+			fLo[2], fHi[2], wLo[2], wHi[2] = one, qMinusOne, qMinusOne, one
+		}
+
+		got1, got2 := ProductEval12(fLo, fHi, wLo, wHi)
+		want1, want2 := productEval12Generic(fLo, fHi, wLo, wHi)
+		require.Equal(t, want1, got1, "ProductEval12 s1 n=%d", n)
+		require.Equal(t, want2, got2, "ProductEval12 s2 n=%d", n)
+
+		r := randElems(t, 1)[0]
+		gotLo := append([]fr.Element(nil), fLo...)
+		wantLo := append([]fr.Element(nil), fLo...)
+		FoldRange(gotLo, fHi, r)
+		foldRangeGeneric(wantLo, fHi, r)
+		require.Equal(t, wantLo, gotLo, "FoldRange n=%d", n)
+	}
+
+	// 576-bit carry stress for ProductEval12 (both s1 and s2 overflow 512 bits into acc8).
+	const stressN = 3000
+	fLo := make([]fr.Element, stressN)
+	fHi := make([]fr.Element, stressN)
+	wLo := make([]fr.Element, stressN)
+	wHi := make([]fr.Element, stressN)
+	for i := range stressN {
+		fHi[i] = qMinusOne
+		wHi[i] = qMinusOne
+	}
+	got1, got2 := ProductEval12(fLo, fHi, wLo, wHi)
+	want1, want2 := productEval12Generic(fLo, fHi, wLo, wHi)
+	require.Equal(t, want1, got1)
+	require.Equal(t, want2, got2)
+}
+
+func BenchmarkFoldRange(b *testing.B) {
+	const n = 1 << 16
+	lo := make([]fr.Element, n)
+	hi := make([]fr.Element, n)
+	for i := range n {
+		lo[i].SetUint64(uint64(i + 1))
+		hi[i].SetUint64(uint64(i + 1000))
+	}
+	var r fr.Element
+	r.SetUint64(0x123456789abcdef)
+	b.ResetTimer()
+	for range b.N {
+		FoldRange(lo, hi, r)
+	}
 }

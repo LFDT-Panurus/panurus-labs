@@ -40,6 +40,10 @@ func productEvalRange0Kernel(f, w []fr.Element, start, end, half int, local []fr
 	productEvalRange0Generic(f, w, start, end, half, local)
 }
 
+func productEval12Kernel(fLo, fHi, wLo, wHi []fr.Element) (fr.Element, fr.Element) {
+	return productEval12Generic(fLo, fHi, wLo, wHi)
+}
+
 func layerGruenEvalRangeKernel(tL1, tR1, tL2, tR2, eqRem []fr.Element, start, end, half int) (fr.Element, fr.Element) {
 	return layerGruenEvalRangeGeneric(tL1, tR1, tL2, tR2, eqRem, start, end, half)
 }

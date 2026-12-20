@@ -39,3 +39,16 @@ func EncodeBitRevAndHashZeroCopy(
 ) ([]fr.Element, func(), bool) {
 	return nil, nil, false
 }
+
+// EncodeBitRevAndBuildTreeZeroCopy is a no-op stub when built without -tags metal.
+func EncodeBitRevAndBuildTreeZeroCopy(
+	_ []fr.Element,
+	_, _ int,
+	_ [][32]byte,
+	_ []byte,
+	_ bool,
+	_ [][]fr.Element,
+	_ func(logDom, n int) []fr.Element,
+) ([]fr.Element, [][32]byte, func(), bool) {
+	return nil, nil, nil, false
+}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr/fft"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr/polynomial"
 	"github.com/stretchr/testify/require"
 )
 
@@ -220,6 +221,42 @@ func TestVectorKernelsMatchReference(t *testing.T) {
 	require.Equal(t, wantPack, gotPack)
 }
 
+func TestEncodeBitRevAndHashCPUMatchesReference(t *testing.T) {
+	for _, logN := range []int{2, 4, 8, 10, 12, 14} {
+		n := 1 << logN
+		table := make(polynomial.MultiLin, n)
+		for i := range table {
+			_, err := table[i].SetRandom()
+			require.NoError(t, err)
+		}
+
+		// Reference univariate coefficients via multiLinToUnivar.
+		univar := make([]fr.Element, n)
+		multiLinToUnivar(univar, table)
+
+		for _, logInvRate := range []int{1, 2, 3, 4} {
+			logDomain := logN + logInvRate
+			size := 1 << logDomain
+			dom := domain(size)
+
+			for _, stdForm := range []bool{false, true} {
+				want := make([]fr.Element, size)
+				copy(want[:n], univar)
+				if stdForm {
+					for i := range n {
+						want[i].Mul(&want[i], &stdOne)
+					}
+				}
+				dom.FFT(want, fft.DIF, fft.WithNbTasks(1))
+
+				got := encodeBitRevAndHashCPU(table, logDomain, 0, nil, nil, stdForm)
+				require.Equal(t, want, got, "logN=%d logInvRate=%d stdForm=%v", logN, logInvRate, stdForm)
+				putFrSlice(got)
+			}
+		}
+	}
+}
+
 func BenchmarkDifFFTLazy(b *testing.B) {
 	const n = 1 << 14
 	dom := domain(n)
@@ -249,5 +286,30 @@ func BenchmarkMulVecLazy(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		mulVecLazy(dst, src, tw)
+	}
+}
+
+func BenchmarkEncodeBitRevStd(b *testing.B) {
+	const n = 1 << 18
+	table := make(polynomial.MultiLin, n)
+	for i := range n {
+		_, _ = table[i].SetRandom()
+	}
+	for _, tc := range []struct {
+		name      string
+		logDomain int
+	}{
+		{"n18_logD20", 20},
+		{"n18_logD21", 21},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			// Warm up cached domains, twiddles, and buffer pool.
+			putFrSlice(encodeBitRevAndHashCPU(table, tc.logDomain, 0, nil, nil, true))
+			b.ResetTimer()
+			for b.Loop() {
+				res := encodeBitRevAndHashCPU(table, tc.logDomain, 0, nil, nil, true)
+				putFrSlice(res)
+			}
+		})
 	}
 }

@@ -636,6 +636,8 @@ func evalGateGruenSlow(
 // and avoids materializing or folding a full-size eq table.
 func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k int) ([][]fr.Element, []fr.Element) {
 	n := 1 << k
+	numComms := len(p.tQcp)
+	foldedEnd := (4 + numComms) * n
 	var sufArr [32][]fr.Element
 	var suffixes [][]fr.Element
 	if k <= len(sufArr) {
@@ -643,7 +645,7 @@ func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k i
 	} else {
 		suffixes = make([][]fr.Element, k)
 	}
-	buildEqSuffixes(suffixes, p.buf[8*n:9*n], p.gateTau)
+	buildEqSuffixes(suffixes, p.buf[foldedEnd:foldedEnd+n], p.gateTau)
 
 	rounds := make([][]fr.Element, k)
 	var point []fr.Element
@@ -661,7 +663,6 @@ func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k i
 	tQL, tQR, tQM, tQO := p.tables[0], p.tables[1], p.tables[2], p.tables[3]
 	tQCPi, tA, tB, tC := p.tables[4], p.tables[5], p.tables[6], p.tables[7]
 	tQcp, tBd := p.tQcp, p.tB
-	numComms := len(tQcp)
 
 	for j := range k {
 		half := len(tQL) / 2
@@ -751,7 +752,58 @@ func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k i
 		claim.Mul(&eqR, &hr)
 		eqScale.Mul(&eqScale, &eqR)
 
-		if half < 1024 || par.Workers() <= 1 {
+		if j == 0 {
+			// Round 0 reads from immutable index/wire tables and folds
+			// out-of-place into half-size slices at p.buf[0:foldedEnd].
+			b := p.buf
+			dQL := polynomial.MultiLin(b[0*half : 1*half : 1*half])
+			dQR := polynomial.MultiLin(b[1*half : 2*half : 2*half])
+			dQM := polynomial.MultiLin(b[2*half : 3*half : 3*half])
+			dQO := polynomial.MultiLin(b[3*half : 4*half : 4*half])
+			dQCPi := polynomial.MultiLin(b[4*half : 5*half : 5*half])
+			dA := polynomial.MultiLin(b[5*half : 6*half : 6*half])
+			dB := polynomial.MultiLin(b[6*half : 7*half : 7*half])
+			dC := polynomial.MultiLin(b[7*half : 8*half : 8*half])
+			if half < 1024 || par.Workers() <= 1 {
+				foldPublicInto(dQL, tQL, rj)
+				foldPublicInto(dQR, tQR, rj)
+				foldPublicInto(dQM, tQM, rj)
+				foldPublicInto(dQO, tQO, rj)
+				foldPublicInto(dQCPi, tQCPi, rj)
+				foldSecretInto(dA, tA, rj)
+				foldSecretInto(dB, tB, rj)
+				foldSecretInto(dC, tC, rj)
+				for d := range numComms {
+					dQcp := polynomial.MultiLin(b[(8+2*d)*half : (9+2*d)*half : (9+2*d)*half])
+					dBd := polynomial.MultiLin(b[(9+2*d)*half : (10+2*d)*half : (10+2*d)*half])
+					foldPublicInto(dQcp, tQcp[d], rj)
+					foldSecretInto(dBd, tBd[d], rj)
+					tQcp[d] = dQcp
+					tBd[d] = dBd
+				}
+			} else {
+				var dstBuf, srcBuf [8 + 2*MaxCommitments]polynomial.MultiLin
+				dsts := dstBuf[:8+2*numComms]
+				srcs := srcBuf[:8+2*numComms]
+				dsts[0], dsts[1], dsts[2], dsts[3] = dQL, dQR, dQM, dQO
+				dsts[4], dsts[5], dsts[6], dsts[7] = dQCPi, dA, dB, dC
+				srcs[0], srcs[1], srcs[2], srcs[3] = tQL, tQR, tQM, tQO
+				srcs[4], srcs[5], srcs[6], srcs[7] = tQCPi, tA, tB, tC
+				for d := range numComms {
+					dsts[8+2*d] = polynomial.MultiLin(b[(8+2*d)*half : (9+2*d)*half : (9+2*d)*half])
+					dsts[8+2*d+1] = polynomial.MultiLin(b[(9+2*d)*half : (10+2*d)*half : (10+2*d)*half])
+					srcs[8+2*d] = tQcp[d]
+					srcs[8+2*d+1] = tBd[d]
+				}
+				foldGateOutOfPlacePar(dsts, srcs, rj)
+				for d := range numComms {
+					tQcp[d] = dsts[8+2*d]
+					tBd[d] = dsts[8+2*d+1]
+				}
+			}
+			tQL, tQR, tQM, tQO = dQL, dQR, dQM, dQO
+			tQCPi, tA, tB, tC = dQCPi, dA, dB, dC
+		} else if half < 1024 || par.Workers() <= 1 {
 			tQL = frvec.FoldPublic(tQL, rj)
 			tQR = frvec.FoldPublic(tQR, rj)
 			tQM = frvec.FoldPublic(tQM, rj)
@@ -787,6 +839,39 @@ func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k i
 	p.tQcp, p.tB = tQcp, tBd
 
 	return rounds, point
+}
+
+func foldPublicInto(dst, src []fr.Element, rj fr.Element) {
+	half := len(dst)
+	copy(dst, src[:half])
+	frvec.FoldPublicRange(dst, src[half:], rj)
+}
+
+func foldSecretInto(dst, src []fr.Element, rj fr.Element) {
+	half := len(dst)
+	copy(dst, src[:half])
+	frvec.FoldRange(dst, src[half:], rj)
+}
+
+func foldGateOutOfPlacePar(dsts, srcs []polynomial.MultiLin, rj fr.Element) {
+	if len(srcs) == 0 {
+		return
+	}
+	isPublic := func(idx int) bool {
+		return idx < 5 || (idx >= 8 && (idx-8)%2 == 0)
+	}
+	half := len(dsts[0])
+	par.Range(half, 512, func(start, end int) {
+		for idx, s := range srcs {
+			d := dsts[idx][start:end]
+			copy(d, s[start:end])
+			if isPublic(idx) {
+				frvec.FoldPublicRange(d, s[half+start:half+end], rj)
+			} else {
+				frvec.FoldRange(d, s[half+start:half+end], rj)
+			}
+		}
+	})
 }
 
 func foldGateSlicePar(ts []polynomial.MultiLin, rj fr.Element) {
@@ -1166,54 +1251,32 @@ func (p *proverSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.El
 		if len(p.buf) < need {
 			p.buf = make([]fr.Element, need)
 		}
-		b := p.buf
-		ql := polynomial.MultiLin(b[0*n : 1*n : 1*n])
-		qr := polynomial.MultiLin(b[1*n : 2*n : 2*n])
-		qm := polynomial.MultiLin(b[2*n : 3*n : 3*n])
-		qo := polynomial.MultiLin(b[3*n : 4*n : 4*n])
-		qcPi := polynomial.MultiLin(b[4*n : 5*n : 5*n])
-		wa := polynomial.MultiLin(b[5*n : 6*n : 6*n])
-		wb := polynomial.MultiLin(b[6*n : 7*n : 7*n])
-		wc := polynomial.MultiLin(b[7*n : 8*n : 8*n])
-		if n < 8192 || par.Workers() <= 1 {
-			copy(ql, p.idx.QL)
-			copy(qr, p.idx.QR)
-			copy(qm, p.idx.QM)
-			copy(qo, p.idx.QO)
+		// Round 0 of proveGateGruen reads directly from the immutable index
+		// selectors and wire columns, folding out-of-place into p.buf[0:(4+numComms)*n].
+		// Only QC needs a scratch copy when public inputs or BSB22 challenges patch it;
+		// place it past the folded output and the length-n eq-suffix buffer.
+		qcPi := p.idx.QC
+		if len(p.public) > 0 || len(p.idx.CommitmentIndexes) > 0 {
+			qcOff := (5 + numComms) * n
+			qcPi = polynomial.MultiLin(p.buf[qcOff : qcOff+n : qcOff+n])
 			copy(qcPi, p.idx.QC)
-			copy(wa, p.w[:n])
-			copy(wb, p.w[n:2*n])
-			copy(wc, p.w[2*n:3*n])
-		} else {
-			dsts := [8][]fr.Element{ql, qr, qm, qo, qcPi, wa, wb, wc}
-			srcs := [8][]fr.Element{p.idx.QL, p.idx.QR, p.idx.QM, p.idx.QO, p.idx.QC, p.w[:n], p.w[n : 2*n], p.w[2*n : 3*n]}
-			par.Range(8, 1, func(start, end int) {
-				for k := start; k < end; k++ {
-					copy(dsts[k], srcs[k])
-				}
-			})
+			for i := range p.public {
+				qcPi[i].Add(&qcPi[i], &p.public[i])
+			}
+			for d, ci := range p.idx.CommitmentIndexes {
+				qcPi[p.idx.NbPublic+ci].Add(&qcPi[p.idx.NbPublic+ci], &p.bChals[d])
+			}
 		}
-		for i := range p.public {
-			qcPi[i].Add(&qcPi[i], &p.public[i])
-		}
-		for d, ci := range p.idx.CommitmentIndexes {
-			qcPi[p.idx.NbPublic+ci].Add(&qcPi[p.idx.NbPublic+ci], &p.bChals[d])
-		}
-		// b[8*n:9*n] is reserved for buildEqSuffixes in proveGateGruen.
 		p.tQcp = p.tQcpBuf[:numComms]
 		p.tB = p.tBBuf[:numComms]
 		for d := range numComms {
-			qcpSlice := polynomial.MultiLin(b[(9+2*d)*n : (10+2*d)*n : (10+2*d)*n])
-			bSlice := polynomial.MultiLin(b[(10+2*d)*n : (11+2*d)*n : (11+2*d)*n])
-			copy(qcpSlice, p.idx.Qcp[d])
-			copy(bSlice, p.bComms[d].Table)
-			p.tQcp[d] = qcpSlice
-			p.tB[d] = bSlice
+			p.tQcp[d] = p.idx.Qcp[d]
+			p.tB[d] = p.bComms[d].Table
 		}
 		p.gateTau = p.point
 		p.gateGruen = true
-		p.tablesBuf[0], p.tablesBuf[1], p.tablesBuf[2], p.tablesBuf[3] = ql, qr, qm, qo
-		p.tablesBuf[4], p.tablesBuf[5], p.tablesBuf[6], p.tablesBuf[7] = qcPi, wa, wb, wc
+		p.tablesBuf[0], p.tablesBuf[1], p.tablesBuf[2], p.tablesBuf[3] = p.idx.QL, p.idx.QR, p.idx.QM, p.idx.QO
+		p.tablesBuf[4], p.tablesBuf[5], p.tablesBuf[6], p.tablesBuf[7] = qcPi, p.w[:n], p.w[n:2*n], p.w[2*n:3*n]
 		p.tables = p.tablesBuf[:8]
 		p.g = gateTimesEq
 	case evWiringStart:

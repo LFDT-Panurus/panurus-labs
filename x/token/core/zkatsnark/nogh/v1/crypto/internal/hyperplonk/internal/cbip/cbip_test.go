@@ -365,3 +365,142 @@ func BenchmarkInterpolate(b *testing.B) {
 		_ = interpolate(1, ys)
 	}
 }
+
+// naiveVerifyRounds is a direct reference implementation of VerifyRounds using
+// Affine arithmetic for cross-checking VerifyRoundsInto's lazy claimScale.
+func naiveVerifyRounds(challenges []fr.Element, startIdx int, claim Affine, degree int, rounds [][]fr.Element) Affine {
+	cur := claim.clone()
+	next := startIdx
+	l := make([]fr.Element, degree+1)
+	var negOne fr.Element
+	negOne.SetOne()
+	negOne.Neg(&negOne)
+	for i, masked := range rounds {
+		fillLagrange(l, 0, challenges[i])
+		nextClaim := cur.Scale(l[0])
+		for j := 1; j <= degree; j++ {
+			coef := l[j]
+			if j == 1 {
+				coef.Sub(&coef, &l[0])
+			}
+			gj := Affine{C: masked[j-1], size: claim.size, terms: []Term{{Idx: next, Coef: negOne}}}
+			next++
+			nextClaim = nextClaim.Add(gj.Scale(coef))
+		}
+		cur = nextClaim
+	}
+
+	return cur
+}
+
+func assertAffineEqual(t *testing.T, got, want Affine) {
+	t.Helper()
+	if !got.C.Equal(&want.C) {
+		t.Fatalf("constant mismatch: got %v, want %v", got.C, want.C)
+	}
+	if got.Size() != want.Size() {
+		t.Fatalf("size mismatch: got %d, want %d", got.Size(), want.Size())
+	}
+	gt, wt := got.Terms(), want.Terms()
+	if len(gt) != len(wt) {
+		t.Fatalf("terms length mismatch: got %d, want %d", len(gt), len(wt))
+	}
+	for i := range gt {
+		if gt[i].Idx != wt[i].Idx || !gt[i].Coef.Equal(&wt[i].Coef) {
+			t.Fatalf("term %d mismatch: got %+v, want %+v", i, gt[i], wt[i])
+		}
+		if i > 0 && gt[i].Idx <= gt[i-1].Idx {
+			t.Fatalf("terms not strictly sorted at %d: %d <= %d", i, gt[i].Idx, gt[i-1].Idx)
+		}
+	}
+}
+
+func TestVerifyRoundsIntoLazyClaimScale(t *testing.T) {
+	const degree = 3
+	const nRounds = 20
+	const padSize = 10 + nRounds*degree
+
+	rounds := make([][]fr.Element, nRounds)
+	for i := range rounds {
+		rounds[i] = randomVec(degree)
+	}
+
+	var one, two fr.Element
+	one.SetOne()
+	two.SetUint64(2)
+
+	// Case 1: random challenges with non-empty initial claim (indices < firstIdx).
+	t.Run("random challenges with initial terms", func(t *testing.T) {
+		challenges := randomVec(nRounds)
+		initClaim := Constant(randomVec(1)[0], padSize)
+		initClaim.SetCoeff(0, randomVec(1)[0])
+		initClaim.SetCoeff(3, randomVec(1)[0])
+		initClaim.SetCoeff(5, randomVec(1)[0])
+
+		want := naiveVerifyRounds(challenges, 6, initClaim, degree, rounds)
+		tape := NewVerifierTape(padSize)
+		tape.next = 6
+		point := make([]fr.Element, nRounds)
+		got, err := VerifyRoundsInto(point, &fixed{seq: challenges}, tape, initClaim, degree, rounds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAffineEqual(t, got, want)
+	})
+
+	// Case 2: L0(r) == 0 at an intermediate round (r = 1 makes L0(1) = 0).
+	t.Run("L0 zero at intermediate round", func(t *testing.T) {
+		challenges := randomVec(nRounds)
+		challenges[7] = one
+		challenges[12] = two
+		initClaim := Constant(randomVec(1)[0], padSize)
+		initClaim.SetCoeff(1, randomVec(1)[0])
+
+		want := naiveVerifyRounds(challenges, 4, initClaim, degree, rounds)
+		tape := NewVerifierTape(padSize)
+		tape.next = 4
+		point := make([]fr.Element, nRounds)
+		got, err := VerifyRoundsInto(point, &fixed{seq: challenges}, tape, initClaim, degree, rounds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAffineEqual(t, got, want)
+	})
+
+	// Case 3: L0(r) == 0 at the final round.
+	t.Run("L0 zero at final round", func(t *testing.T) {
+		challenges := randomVec(nRounds)
+		challenges[nRounds-1] = one
+		initClaim := Constant(randomVec(1)[0], padSize)
+		initClaim.SetCoeff(0, randomVec(1)[0])
+
+		want := naiveVerifyRounds(challenges, 2, initClaim, degree, rounds)
+		tape := NewVerifierTape(padSize)
+		tape.next = 2
+		point := make([]fr.Element, nRounds)
+		got, err := VerifyRoundsInto(point, &fixed{seq: challenges}, tape, initClaim, degree, rounds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAffineEqual(t, got, want)
+	})
+
+	// Case 4: input claim contains indices >= firstIdx (fallback merge path).
+	t.Run("overlapping initial claim indices", func(t *testing.T) {
+		challenges := randomVec(nRounds)
+		initClaim := Constant(randomVec(1)[0], padSize)
+		initClaim.SetCoeff(0, randomVec(1)[0])
+		initClaim.SetCoeff(10, randomVec(1)[0])
+		initClaim.SetCoeff(25, randomVec(1)[0])
+
+		want := naiveVerifyRounds(challenges, 5, initClaim, degree, rounds)
+		tape := NewVerifierTape(padSize)
+		tape.next = 5
+		point := make([]fr.Element, nRounds)
+		got, err := VerifyRoundsInto(point, &fixed{seq: challenges}, tape, initClaim, degree, rounds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAffineEqual(t, got, want)
+	})
+}

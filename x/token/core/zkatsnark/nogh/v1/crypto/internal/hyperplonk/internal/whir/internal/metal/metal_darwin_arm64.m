@@ -15,39 +15,22 @@ static NSString *const kWhirMetalSource = @R"MSL(
 #include <metal_stdlib>
 using namespace metal;
 
-// BN254 scalar field modulus q in 8 little-endian 32-bit limbs
+// BN254 scalar field modulus q and 2q in 8 little-endian 32-bit limbs
 // (identical memory layout to Go's [4]uint64 on little-endian arm64).
+// Note: 4q < 2^256, so Harvey lazy [0, 2q) arithmetic never overflows 8 limbs.
 constant uint Q[8] = {
     0xf0000001u, 0x43e1f593u, 0x79b97091u, 0x2833e848u,
     0x8181585du, 0xb85045b6u, 0xe131a029u, 0x30644e72u
+};
+constant uint TWO_Q[8] = {
+    0xe0000002u, 0x87c3eb27u, 0xf372e122u, 0x5067d090u,
+    0x0302b0bau, 0x70a08b6du, 0xc2634053u, 0x60c89ce5u
 };
 constant uint QINVNEG32 = 0xefffffffu; // -q[0]^{-1} mod 2^32
 
 struct Fr {
     uint l[8];
 };
-
-inline Fr fr_add(Fr a, Fr b) {
-    Fr r;
-    ulong c = 0;
-    for (int i = 0; i < 8; i++) {
-        c += ulong(a.l[i]) + ulong(b.l[i]);
-        r.l[i] = uint(c);
-        c >>= 32;
-    }
-    Fr s;
-    ulong borrow = 0;
-    for (int i = 0; i < 8; i++) {
-        ulong diff = ulong(r.l[i]) - ulong(Q[i]) - borrow;
-        s.l[i] = uint(diff);
-        borrow = (diff >> 63);
-    }
-    bool ge = (c != 0) || (borrow == 0);
-    for (int i = 0; i < 8; i++) {
-        r.l[i] = ge ? s.l[i] : r.l[i];
-    }
-    return r;
-}
 
 inline Fr fr_sub(Fr a, Fr b) {
     Fr r;
@@ -68,9 +51,91 @@ inline Fr fr_sub(Fr a, Fr b) {
     return r;
 }
 
-// 8-limb 32-bit CIOS Montgomery multiplication: (a * b * R^{-1}) mod q.
-inline Fr fr_mul(Fr a, Fr b) {
-    uint t[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+// Reduces a in [0, 2q) to canonical [0, q).
+inline Fr fr_reduce_q(Fr a) {
+    Fr s;
+    ulong borrow = 0;
+    for (int i = 0; i < 8; i++) {
+        ulong diff = ulong(a.l[i]) - ulong(Q[i]) - borrow;
+        s.l[i] = uint(diff);
+        borrow = (diff >> 63);
+    }
+    for (int i = 0; i < 8; i++) {
+        a.l[i] = (borrow == 0) ? s.l[i] : a.l[i];
+    }
+    return a;
+}
+
+// Harvey lazy addition: a, b in [0, 2q) -> (a + b) mod 2q in [0, 2q).
+// Since 4q < 2^256, a + b never carries out of limb 7.
+inline Fr fr_add_lazy(Fr a, Fr b) {
+    Fr r;
+    ulong c = 0;
+    for (int i = 0; i < 8; i++) {
+        c += ulong(a.l[i]) + ulong(b.l[i]);
+        r.l[i] = uint(c);
+        c >>= 32;
+    }
+    Fr s;
+    ulong borrow = 0;
+    for (int i = 0; i < 8; i++) {
+        ulong diff = ulong(r.l[i]) - ulong(TWO_Q[i]) - borrow;
+        s.l[i] = uint(diff);
+        borrow = (diff >> 63);
+    }
+    for (int i = 0; i < 8; i++) {
+        r.l[i] = (borrow == 0) ? s.l[i] : r.l[i];
+    }
+    return r;
+}
+
+// Harvey lazy subtraction: a, b in [0, 2q) -> (a - b) mod 2q in [0, 2q).
+inline Fr fr_sub_lazy(Fr a, Fr b) {
+    Fr r;
+    ulong borrow = 0;
+    for (int i = 0; i < 8; i++) {
+        ulong diff = ulong(a.l[i]) - ulong(b.l[i]) - borrow;
+        r.l[i] = uint(diff);
+        borrow = (diff >> 63);
+    }
+    if (borrow != 0) {
+        ulong c = 0;
+        for (int i = 0; i < 8; i++) {
+            c += ulong(r.l[i]) + ulong(TWO_Q[i]);
+            r.l[i] = uint(c);
+            c >>= 32;
+        }
+    }
+    return r;
+}
+
+// Branchless a + 2q - b in (0, 4q) for a, b in [0, 2q), intended to feed
+// directly into fr_mul_lazy.
+inline Fr fr_sub_plus_2q(Fr a, Fr b) {
+    Fr r;
+    ulong c = 0;
+    for (int i = 0; i < 8; i++) {
+        c += ulong(a.l[i]) + ulong(TWO_Q[i]);
+        r.l[i] = uint(c);
+        c >>= 32;
+    }
+    ulong borrow = 0;
+    for (int i = 0; i < 8; i++) {
+        ulong diff = ulong(r.l[i]) - ulong(b.l[i]) - borrow;
+        r.l[i] = uint(diff);
+        borrow = (diff >> 63);
+    }
+    return r;
+}
+
+// 8-limb 32-bit CIOS Montgomery multiplication producing a lazy [0, 2q) result.
+// Valid for a in [0, 4q) and b in [0, q):
+//   - At every iteration i, T_i < 0.9453 * 2^256 (t8 + mc never carries out).
+//   - Final result T_7 = (a*b + M*q) / 2^256 < (4q/2^256 + 1)*q < 2q.
+// Uses ulong accumulators so Apple Silicon's MSL compiler lowers directly to
+// native hardware carry-flag instructions (faster than manual mulhi+cmp carry).
+inline Fr fr_mul_lazy(Fr a, Fr b) {
+    uint t[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     for (int i = 0; i < 8; i++) {
         ulong bi = ulong(b.l[i]);
         ulong c = 0;
@@ -79,75 +144,53 @@ inline Fr fr_mul(Fr a, Fr b) {
             t[j] = uint(c);
             c >>= 32;
         }
-        c += ulong(t[8]);
-        t[8] = uint(c);
+        ulong t8 = c;
 
         uint m = t[0] * QINVNEG32;
-        ulong mc = ulong(t[0]) + ulong(m) * ulong(Q[0]);
-        mc >>= 32;
+        ulong mc = (ulong(t[0]) + ulong(m) * ulong(Q[0])) >> 32;
         for (int j = 1; j < 8; j++) {
             mc += ulong(t[j]) + ulong(m) * ulong(Q[j]);
             t[j - 1] = uint(mc);
             mc >>= 32;
         }
-        mc += ulong(t[8]);
-        t[7] = uint(mc);
-        t[8] = uint(mc >> 32);
+        t[7] = uint(mc + t8);
     }
     Fr r;
-    ulong borrow = 0;
-    uint s[8];
     for (int i = 0; i < 8; i++) {
-        ulong diff = ulong(t[i]) - ulong(Q[i]) - borrow;
-        s[i] = uint(diff);
-        borrow = (diff >> 63);
-    }
-    bool ge = (t[8] != 0) || (borrow == 0);
-    for (int i = 0; i < 8; i++) {
-        r.l[i] = ge ? s[i] : t[i];
+        r.l[i] = t[i];
     }
     return r;
 }
 
 inline Fr fr_from_mont(Fr a) {
-    uint t[9] = {a.l[0], a.l[1], a.l[2], a.l[3], a.l[4], a.l[5], a.l[6], a.l[7], 0};
+    uint t[8] = {a.l[0], a.l[1], a.l[2], a.l[3], a.l[4], a.l[5], a.l[6], a.l[7]};
     for (int i = 0; i < 8; i++) {
         uint m = t[0] * QINVNEG32;
-        ulong mc = ulong(t[0]) + ulong(m) * ulong(Q[0]);
-        mc >>= 32;
+        ulong mc = (ulong(t[0]) + ulong(m) * ulong(Q[0])) >> 32;
         for (int j = 1; j < 8; j++) {
             mc += ulong(t[j]) + ulong(m) * ulong(Q[j]);
             t[j - 1] = uint(mc);
             mc >>= 32;
         }
-        mc += ulong(t[8]);
         t[7] = uint(mc);
-        t[8] = uint(mc >> 32);
     }
     Fr r;
-    ulong borrow = 0;
-    uint s[8];
     for (int i = 0; i < 8; i++) {
-        ulong diff = ulong(t[i]) - ulong(Q[i]) - borrow;
-        s[i] = uint(diff);
-        borrow = (diff >> 63);
+        r.l[i] = t[i];
     }
-    bool ge = (t[8] != 0) || (borrow == 0);
-    for (int i = 0; i < 8; i++) {
-        r.l[i] = ge ? s[i] : t[i];
-    }
-    return r;
+    return fr_reduce_q(r);
 }
 
 kernel void hypercube_sub_stage(
     device Fr *c [[buffer(0)]],
-    constant uint &halfLen [[buffer(1)]],
+    constant uint &logHalfLen [[buffer(1)]],
     uint gid [[thread_position_in_grid]])
 {
-    uint blk = gid / halfLen;
-    uint off = gid - blk * halfLen;
-    uint base = blk * (2u * halfLen);
-    c[base + halfLen + off] = fr_sub(c[base + halfLen + off], c[base + off]);
+    uint halfLen = 1u << logHalfLen;
+    uint blk = gid >> logHalfLen;
+    uint off = gid & (halfLen - 1u);
+    uint idx = (blk << (logHalfLen + 1u)) + off;
+    c[idx + halfLen] = fr_sub(c[idx + halfLen], c[idx]);
 }
 
 kernel void hypercube_sub_tg512(
@@ -156,17 +199,19 @@ kernel void hypercube_sub_tg512(
     uint tgid [[threadgroup_position_in_grid]])
 {
     threadgroup Fr sh[512];
-    uint base = tgid * 512u;
+    uint base = tgid << 9;
     sh[tid] = c[base + tid];
     sh[tid + 256u] = c[base + tid + 256u];
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    for (uint h = 256u; h >= 1u; h >>= 1) {
-        uint blk = tid / h;
-        uint off = tid - blk * h;
-        uint idx = blk * (2u * h) + off;
+    for (uint logH = 8u; ; logH--) {
+        uint h = 1u << logH;
+        uint blk = tid >> logH;
+        uint off = tid & (h - 1u);
+        uint idx = (blk << (logH + 1u)) + off;
         sh[idx + h] = fr_sub(sh[idx + h], sh[idx]);
         threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (logH == 0u) break;
     }
 
     c[base + tid] = sh[tid];
@@ -191,95 +236,95 @@ kernel void bitrev_and_from_mont(
 kernel void pruned_expand_stage(
     device Fr *coeffs [[buffer(0)]],
     device const Fr *tw [[buffer(1)]],
-    constant uint &n [[buffer(2)]],
-    constant uint &blkSize [[buffer(3)]],
+    constant uint &logN [[buffer(2)]],
+    constant uint &logBlkSize [[buffer(3)]],
     uint gid [[thread_position_in_grid]])
 {
-    uint b = gid / n;
-    uint off = gid - b * n;
-    uint base = b * blkSize;
-    uint halfLen = blkSize >> 1;
+    uint b = gid >> logN;
+    uint off = gid & ((1u << logN) - 1u);
+    uint base = b << logBlkSize;
+    uint halfLen = 1u << (logBlkSize - 1u);
     Fr v = coeffs[base + off];
     if (off == 0u) {
         coeffs[base + halfLen] = v;
     } else {
-        coeffs[base + halfLen + off] = fr_mul(v, tw[off]);
+        coeffs[base + halfLen + off] = fr_mul_lazy(v, tw[off]);
     }
 }
 
 kernel void hypercube_sub_r4(
     device Fr *c [[buffer(0)]],
-    constant uint &q [[buffer(1)]],
+    constant uint &logQ [[buffer(1)]],
     uint gid [[thread_position_in_grid]])
 {
-    uint blk = gid / q;
-    uint off = gid - blk * q;
-    uint idx = blk * (4u * q) + off;
+    uint q = 1u << logQ;
+    uint blk = gid >> logQ;
+    uint off = gid & (q - 1u);
+    uint idx = (blk << (logQ + 2u)) + off;
     Fr a0 = c[idx];
     Fr a1 = c[idx + q];
-    Fr a2 = fr_sub(c[idx + 2u * q], a0);
-    Fr a3 = fr_sub(c[idx + 3u * q], a1);
-    c[idx + q]      = fr_sub(a1, a0);
-    c[idx + 2u * q] = a2;
-    c[idx + 3u * q] = fr_sub(a3, a2);
+    Fr a2 = fr_sub(c[idx + (q << 1)], a0);
+    Fr a3 = fr_sub(c[idx + (q << 1) + q], a1);
+    c[idx + q]              = fr_sub(a1, a0);
+    c[idx + (q << 1)]       = a2;
+    c[idx + (q << 1) + q]   = fr_sub(a3, a2);
 }
 
 kernel void dif_stage_r4(
     device Fr *a [[buffer(0)]],
     device const Fr *tw1 [[buffer(1)]],
     device const Fr *tw2 [[buffer(2)]],
-    constant uint &q [[buffer(3)]],
+    constant uint &logQ [[buffer(3)]],
     uint gid [[thread_position_in_grid]])
 {
-    uint blk = gid / q;
-    uint off = gid - blk * q;
-    uint idx = blk * (4u * q) + off;
+    uint q = 1u << logQ;
+    uint blk = gid >> logQ;
+    uint off = gid & (q - 1u);
+    uint idx = (blk << (logQ + 2u)) + off;
+    uint q2 = q << 1;
+    uint q3 = q2 + q;
     Fr a0 = a[idx];
     Fr a1 = a[idx + q];
-    Fr a2 = a[idx + 2u * q];
-    Fr a3 = a[idx + 3u * q];
+    Fr a2 = a[idx + q2];
+    Fr a3 = a[idx + q3];
 
-    Fr u0 = fr_add(a0, a2);
-    Fr u2 = fr_sub(a0, a2);
-    if (off != 0u) {
-        u2 = fr_mul(u2, tw1[off]);
-    }
-    Fr u1 = fr_add(a1, a3);
-    Fr u3 = fr_mul(fr_sub(a1, a3), tw1[off + q]);
+    Fr u0 = fr_add_lazy(a0, a2);
+    Fr u2 = (off != 0u) ? fr_mul_lazy(fr_sub_plus_2q(a0, a2), tw1[off]) : fr_sub_lazy(a0, a2);
+    Fr u1 = fr_add_lazy(a1, a3);
+    Fr u3 = fr_mul_lazy(fr_sub_plus_2q(a1, a3), tw1[off + q]);
 
-    Fr y0 = fr_add(u0, u1);
-    Fr y1 = fr_sub(u0, u1);
-    Fr y2 = fr_add(u2, u3);
-    Fr y3 = fr_sub(u2, u3);
+    Fr y0 = fr_add_lazy(u0, u1);
+    Fr y2 = fr_add_lazy(u2, u3);
+    Fr y1, y3;
     if (off != 0u) {
         Fr w2 = tw2[off];
-        y1 = fr_mul(y1, w2);
-        y3 = fr_mul(y3, w2);
+        y1 = fr_mul_lazy(fr_sub_plus_2q(u0, u1), w2);
+        y3 = fr_mul_lazy(fr_sub_plus_2q(u2, u3), w2);
+    } else {
+        y1 = fr_sub_lazy(u0, u1);
+        y3 = fr_sub_lazy(u2, u3);
     }
 
-    a[idx]          = y0;
-    a[idx + q]      = y1;
-    a[idx + 2u * q] = y2;
-    a[idx + 3u * q] = y3;
+    a[idx]      = y0;
+    a[idx + q]  = y1;
+    a[idx + q2] = y2;
+    a[idx + q3] = y3;
 }
 
 kernel void dif_stage_r2(
     device Fr *a [[buffer(0)]],
     device const Fr *tw [[buffer(1)]],
-    constant uint &halfLen [[buffer(2)]],
+    constant uint &logHalfLen [[buffer(2)]],
     uint gid [[thread_position_in_grid]])
 {
-    uint blk = gid / halfLen;
-    uint off = gid - blk * halfLen;
-    uint idx = blk * (2u * halfLen) + off;
+    uint halfLen = 1u << logHalfLen;
+    uint blk = gid >> logHalfLen;
+    uint off = gid & (halfLen - 1u);
+    uint idx = (blk << (logHalfLen + 1u)) + off;
     Fr x = a[idx];
     Fr y = a[idx + halfLen];
-    a[idx] = fr_add(x, y);
-    Fr d = fr_sub(x, y);
-    if (off != 0u) {
-        d = fr_mul(d, tw[off]);
-    }
-    a[idx + halfLen] = d;
+    a[idx] = fr_add_lazy(x, y);
+    a[idx + halfLen] = (off != 0u) ? fr_mul_lazy(fr_sub_plus_2q(x, y), tw[off]) : fr_sub_lazy(x, y);
 }
 
 kernel void dif_fft_tg512(
@@ -289,30 +334,30 @@ kernel void dif_fft_tg512(
     uint tgid [[threadgroup_position_in_grid]])
 {
     threadgroup Fr sh[512];
-    uint base = tgid * 512u;
+    uint base = tgid << 9;
     sh[tid] = a[base + tid];
     sh[tid + 256u] = a[base + tid + 256u];
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     uint twOff = 0u;
-    for (uint h = 256u; h >= 1u; h >>= 1) {
-        uint blk = tid / h;
-        uint off = tid - blk * h;
-        uint idx = blk * (2u * h) + off;
+    for (uint logH = 8u; ; logH--) {
+        uint h = 1u << logH;
+        uint blk = tid >> logH;
+        uint off = tid & (h - 1u);
+        uint idx = (blk << (logH + 1u)) + off;
         Fr x = sh[idx];
         Fr y = sh[idx + h];
-        sh[idx] = fr_add(x, y);
-        Fr d = fr_sub(x, y);
-        if (off != 0u) {
-            d = fr_mul(d, twFlat[twOff + off]);
-        }
-        sh[idx + h] = d;
+        sh[idx] = fr_add_lazy(x, y);
+        sh[idx + h] = (off != 0u) ? fr_mul_lazy(fr_sub_plus_2q(x, y), twFlat[twOff + off]) : fr_sub_lazy(x, y);
         twOff += h;
         threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (logH == 0u) break;
     }
 
-    a[base + tid] = sh[tid];
-    a[base + tid + 256u] = sh[tid + 256u];
+    // Final canonical reduction [0, 2q) -> [0, q) before storing codeword and
+    // feeding SHA-256 leaf hashing.
+    a[base + tid] = fr_reduce_q(sh[tid]);
+    a[base + tid + 256u] = fr_reduce_q(sh[tid + 256u]);
 }
 
 constant uint SHA256_K[64] = {
@@ -327,6 +372,10 @@ constant uint SHA256_K[64] = {
 };
 
 inline uint rotr32(uint x, uint n) { return (x >> n) | (x << (32u - n)); }
+
+inline uint bswap32(uint x) {
+    return as_type<uint>(as_type<uchar4>(x).wzyx);
+}
 
 inline void sha256_compress(thread uint st[8], thread uint w[16]) {
     uint a = st[0], b = st[1], c = st[2], d = st[3];
@@ -356,21 +405,24 @@ inline void sha256_compress(thread uint st[8], thread uint w[16]) {
     st[4] += e; st[5] += f; st[6] += g; st[7] += h;
 }
 
+// Threads are indexed by revLeaf so reads from coeffs are contiguous and
+// coalesced across SIMD groups; only the 32-byte digest write (and optional
+// 32-byte salt read) uses the bit-reversed natural leafIdx.
 kernel void hash_leaves_sha256(
     device const Fr *coeffs [[buffer(0)]],
-    device const uchar *saltBuf [[buffer(1)]],
-    device uchar *digests [[buffer(2)]],
+    device const uint *saltBuf [[buffer(1)]],
+    device uint *digests [[buffer(2)]],
     constant uint &foldK [[buffer(3)]],
     constant uint &logNb [[buffer(4)]],
     constant uint &hasSalt [[buffer(5)]],
     constant uint &stdForm [[buffer(6)]],
-    uint leafIdx [[thread_position_in_grid]])
+    uint revLeaf [[thread_position_in_grid]])
 {
     uint foldSize = 1u << foldK;
-    uint revLeaf = (logNb == 0u) ? 0u : (reverse_bits(leafIdx) >> (32u - logNb));
-    uint elemBase = revLeaf * foldSize;
+    uint leafIdx = (logNb == 0u) ? 0u : (reverse_bits(revLeaf) >> (32u - logNb));
+    uint elemBase = revLeaf << foldK;
 
-    ulong msgBytes = 1ul + (hasSalt ? 32ul : 0ul) + ulong(foldSize) * 32ul;
+    ulong msgBytes = 1ul + (hasSalt ? 32ul : 0ul) + (ulong(foldSize) << 5);
     uint st[8] = {
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
@@ -381,11 +433,9 @@ kernel void hash_leaves_sha256(
     uint carry = (hasSalt != 0u) ? 0x12u : 0x10u; // prefixSaltedLeaf / prefixLeaf
 
     if (hasSalt != 0u) {
-        ulong saltOff = ulong(leafIdx) * 32ul;
+        ulong saltOff = ulong(leafIdx) << 3;
         for (uint k = 0u; k < 8u; k++) {
-            ulong o = saltOff + ulong(4u * k);
-            uint w = (uint(saltBuf[o]) << 24) | (uint(saltBuf[o + 1u]) << 16) |
-                     (uint(saltBuf[o + 2u]) << 8) | uint(saltBuf[o + 3u]);
+            uint w = bswap32(saltBuf[saltOff + k]);
             w16[wi++] = (carry << 24) | (w >> 8);
             carry = w & 0xffu;
         }
@@ -415,18 +465,58 @@ kernel void hash_leaves_sha256(
         wi = 0u;
     }
     while (wi < 14u) w16[wi++] = 0u;
-    ulong bitLen = msgBytes * 8ul;
+    ulong bitLen = msgBytes << 3;
     w16[14] = uint(bitLen >> 32);
     w16[15] = uint(bitLen);
     sha256_compress(st, w16);
 
-    ulong outOff = ulong(leafIdx) * 32ul;
-    for (int i = 0; i < 8; i++) {
-        uint w = st[i];
-        digests[outOff + ulong(4*i) + 0ul] = uchar(w >> 24);
-        digests[outOff + ulong(4*i) + 1ul] = uchar(w >> 16);
-        digests[outOff + ulong(4*i) + 2ul] = uchar(w >> 8);
-        digests[outOff + ulong(4*i) + 3ul] = uchar(w);
+    ulong outOff = ulong(leafIdx) << 3;
+    for (uint i = 0u; i < 8u; i++) {
+        digests[outOff + i] = bswap32(st[i]);
+    }
+}
+
+// Hashes pairs of child digests at slab[srcOff + 2*gid] and
+// slab[srcOff + 2*gid + 1] with prefixNode (0x11) into slab[dstOff + gid].
+// Message length is 65 bytes (520 bits) = 2 SHA-256 blocks.
+kernel void hash_merkle_level(
+    device uint *slab [[buffer(0)]],
+    constant uint &srcOff [[buffer(1)]],
+    constant uint &dstOff [[buffer(2)]],
+    uint gid [[thread_position_in_grid]])
+{
+    ulong leftOff = (ulong(srcOff) + (ulong(gid) << 1)) << 3;
+    ulong rightOff = leftOff + 8ul;
+
+    uint st[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+
+    uint w16[16];
+    uint carry = 0x11u; // prefixNode
+    for (uint k = 0u; k < 8u; k++) {
+        uint w = bswap32(slab[leftOff + k]);
+        w16[k] = (carry << 24) | (w >> 8);
+        carry = w & 0xffu;
+    }
+    for (uint k = 0u; k < 8u; k++) {
+        uint w = bswap32(slab[rightOff + k]);
+        w16[8u + k] = (carry << 24) | (w >> 8);
+        carry = w & 0xffu;
+    }
+    sha256_compress(st, w16);
+
+    w16[0] = (carry << 24) | 0x00800000u;
+    for (uint k = 1u; k < 15u; k++) {
+        w16[k] = 0u;
+    }
+    w16[15] = 520u; // 65 * 8 bits
+    sha256_compress(st, w16);
+
+    ulong outOff = (ulong(dstOff) + ulong(gid)) << 3;
+    for (uint i = 0u; i < 8u; i++) {
+        slab[outOff + i] = bswap32(st[i]);
     }
 }
 )MSL";
@@ -443,6 +533,7 @@ kernel void hash_leaves_sha256(
 @property (strong) id<MTLComputePipelineState> psoDifR4;
 @property (strong) id<MTLComputePipelineState> psoDifTG512;
 @property (strong) id<MTLComputePipelineState> psoHashLeaves;
+@property (strong) id<MTLComputePipelineState> psoHashMerkleLevel;
 @end
 
 @implementation WhirMetalCtx
@@ -472,17 +563,19 @@ int whir_metal_init(void) {
         WhirMetalCtx *ctx = [[WhirMetalCtx alloc] init];
         ctx.device = dev;
         ctx.queue = q;
-        ctx.psoHypercubeSub   = makePSO(dev, lib, @"hypercube_sub_stage");
-        ctx.psoHypercubeSubR4 = makePSO(dev, lib, @"hypercube_sub_r4");
-        ctx.psoHypercubeTG512 = makePSO(dev, lib, @"hypercube_sub_tg512");
-        ctx.psoBitRevFromMont = makePSO(dev, lib, @"bitrev_and_from_mont");
-        ctx.psoPrunedExpand   = makePSO(dev, lib, @"pruned_expand_stage");
-        ctx.psoDifR2          = makePSO(dev, lib, @"dif_stage_r2");
-        ctx.psoDifR4          = makePSO(dev, lib, @"dif_stage_r4");
-        ctx.psoDifTG512       = makePSO(dev, lib, @"dif_fft_tg512");
-        ctx.psoHashLeaves     = makePSO(dev, lib, @"hash_leaves_sha256");
+        ctx.psoHypercubeSub    = makePSO(dev, lib, @"hypercube_sub_stage");
+        ctx.psoHypercubeSubR4  = makePSO(dev, lib, @"hypercube_sub_r4");
+        ctx.psoHypercubeTG512  = makePSO(dev, lib, @"hypercube_sub_tg512");
+        ctx.psoBitRevFromMont  = makePSO(dev, lib, @"bitrev_and_from_mont");
+        ctx.psoPrunedExpand    = makePSO(dev, lib, @"pruned_expand_stage");
+        ctx.psoDifR2           = makePSO(dev, lib, @"dif_stage_r2");
+        ctx.psoDifR4           = makePSO(dev, lib, @"dif_stage_r4");
+        ctx.psoDifTG512        = makePSO(dev, lib, @"dif_fft_tg512");
+        ctx.psoHashLeaves      = makePSO(dev, lib, @"hash_leaves_sha256");
+        ctx.psoHashMerkleLevel = makePSO(dev, lib, @"hash_merkle_level");
         if (!ctx.psoHypercubeSub || !ctx.psoHypercubeSubR4 || !ctx.psoHypercubeTG512 || !ctx.psoBitRevFromMont ||
-            !ctx.psoPrunedExpand || !ctx.psoDifR2 || !ctx.psoDifR4 || !ctx.psoDifTG512 || !ctx.psoHashLeaves) {
+            !ctx.psoPrunedExpand || !ctx.psoDifR2 || !ctx.psoDifR4 || !ctx.psoDifTG512 ||
+            !ctx.psoHashLeaves || !ctx.psoHashMerkleLevel) {
             return 0;
         }
         if (ctx.psoHypercubeTG512.maxTotalThreadsPerThreadgroup < 256 ||
@@ -528,7 +621,8 @@ int whir_metal_encode_and_hash(
     void *saltHandle,
     void *digestHandle,
     uint32_t foldK,
-    uint32_t doHash)
+    uint32_t doHash,
+    uint32_t doTree)
 {
     if (gCtx == nil) return 0;
     @autoreleasepool {
@@ -541,21 +635,21 @@ int whir_metal_encode_and_hash(
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         if (enc == nil) return 0;
 
-        uint32_t h = n >> 1;
-        while (h >= 1024u) {
-            uint32_t q = h >> 1;
+        uint32_t logH = logN - 1u;
+        while (logH >= 10u) {
+            uint32_t logQ = logH - 1u;
             [enc setComputePipelineState:gCtx.psoHypercubeSubR4];
             [enc setBuffer:scratchBuf offset:0 atIndex:0];
-            [enc setBytes:&q length:sizeof(uint32_t) atIndex:1];
+            [enc setBytes:&logQ length:sizeof(uint32_t) atIndex:1];
             uint32_t total = n >> 2;
             NSUInteger tg = MIN((NSUInteger)256, gCtx.psoHypercubeSubR4.maxTotalThreadsPerThreadgroup);
             [enc dispatchThreads:MTLSizeMake(total, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
-            h >>= 2;
+            logH -= 2u;
         }
-        if (h >= 512u) {
+        if (logH >= 9u) {
             [enc setComputePipelineState:gCtx.psoHypercubeSub];
             [enc setBuffer:scratchBuf offset:0 atIndex:0];
-            [enc setBytes:&h length:sizeof(uint32_t) atIndex:1];
+            [enc setBytes:&logH length:sizeof(uint32_t) atIndex:1];
             uint32_t total = n >> 1;
             NSUInteger tg = MIN((NSUInteger)256, gCtx.psoHypercubeSub.maxTotalThreadsPerThreadgroup);
             [enc dispatchThreads:MTLSizeMake(total, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
@@ -563,7 +657,7 @@ int whir_metal_encode_and_hash(
         if (n >= 512u) {
             [enc setComputePipelineState:gCtx.psoHypercubeTG512];
             [enc setBuffer:scratchBuf offset:0 atIndex:0];
-            [enc dispatchThreadgroups:MTLSizeMake(n / 512u, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc dispatchThreadgroups:MTLSizeMake(n >> 9, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         }
 
         {
@@ -578,13 +672,13 @@ int whir_metal_encode_and_hash(
 
         for (uint32_t s = 0; s < numExpandStages; s++) {
             uint32_t blocks = 1u << s;
-            uint32_t blkSize = size >> s;
+            uint32_t logBlkSize = logDomain - s;
             id<MTLBuffer> twBuf = (__bridge id<MTLBuffer>)expandTwHandles[s];
             [enc setComputePipelineState:gCtx.psoPrunedExpand];
             [enc setBuffer:coeffsBuf offset:0 atIndex:0];
             [enc setBuffer:twBuf offset:0 atIndex:1];
-            [enc setBytes:&n length:sizeof(uint32_t) atIndex:2];
-            [enc setBytes:&blkSize length:sizeof(uint32_t) atIndex:3];
+            [enc setBytes:&logN length:sizeof(uint32_t) atIndex:2];
+            [enc setBytes:&logBlkSize length:sizeof(uint32_t) atIndex:3];
             uint32_t total = blocks * n;
             NSUInteger tg = MIN((NSUInteger)256, gCtx.psoPrunedExpand.maxTotalThreadsPerThreadgroup);
             [enc dispatchThreads:MTLSizeMake(total, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
@@ -592,25 +686,25 @@ int whir_metal_encode_and_hash(
 
         uint32_t s = 0;
         for (; s + 1 < numGlobalDifStages; s += 2) {
-            uint32_t q = (n >> 2) >> s;
+            uint32_t logQ = logN - 2u - s;
             id<MTLBuffer> tw1Buf = (__bridge id<MTLBuffer>)subTwHandles[s];
             id<MTLBuffer> tw2Buf = (__bridge id<MTLBuffer>)subTwHandles[s + 1];
             [enc setComputePipelineState:gCtx.psoDifR4];
             [enc setBuffer:coeffsBuf offset:0 atIndex:0];
             [enc setBuffer:tw1Buf offset:0 atIndex:1];
             [enc setBuffer:tw2Buf offset:0 atIndex:2];
-            [enc setBytes:&q length:sizeof(uint32_t) atIndex:3];
+            [enc setBytes:&logQ length:sizeof(uint32_t) atIndex:3];
             uint32_t total = size >> 2;
             NSUInteger tg = MIN((NSUInteger)256, gCtx.psoDifR4.maxTotalThreadsPerThreadgroup);
             [enc dispatchThreads:MTLSizeMake(total, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
         }
         if (s < numGlobalDifStages) {
-            uint32_t halfLen = (n >> 1) >> s;
+            uint32_t logHalfLen = logN - 1u - s;
             id<MTLBuffer> twBuf = (__bridge id<MTLBuffer>)subTwHandles[s];
             [enc setComputePipelineState:gCtx.psoDifR2];
             [enc setBuffer:coeffsBuf offset:0 atIndex:0];
             [enc setBuffer:twBuf offset:0 atIndex:1];
-            [enc setBytes:&halfLen length:sizeof(uint32_t) atIndex:2];
+            [enc setBytes:&logHalfLen length:sizeof(uint32_t) atIndex:2];
             uint32_t total = size >> 1;
             NSUInteger tg = MIN((NSUInteger)256, gCtx.psoDifR2.maxTotalThreadsPerThreadgroup);
             [enc dispatchThreads:MTLSizeMake(total, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
@@ -620,7 +714,7 @@ int whir_metal_encode_and_hash(
             [enc setComputePipelineState:gCtx.psoDifTG512];
             [enc setBuffer:coeffsBuf offset:0 atIndex:0];
             [enc setBuffer:tg512TwBuf offset:0 atIndex:1];
-            [enc dispatchThreadgroups:MTLSizeMake(size / 512u, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc dispatchThreadgroups:MTLSizeMake(size >> 9, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         }
 
         if (doHash != 0u) {
@@ -637,8 +731,26 @@ int whir_metal_encode_and_hash(
             [enc setBytes:&logNb length:sizeof(uint32_t) atIndex:4];
             [enc setBytes:&hasSalt length:sizeof(uint32_t) atIndex:5];
             [enc setBytes:&stdForm length:sizeof(uint32_t) atIndex:6];
-            NSUInteger tg = MIN((NSUInteger)128, gCtx.psoHashLeaves.maxTotalThreadsPerThreadgroup);
+            NSUInteger tg = MIN((NSUInteger)128, MIN((NSUInteger)nbLeaves, gCtx.psoHashLeaves.maxTotalThreadsPerThreadgroup));
             [enc dispatchThreads:MTLSizeMake(nbLeaves, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+
+            if (doTree != 0u && nbLeaves > 1u) {
+                uint32_t srcOff = 0u;
+                uint32_t curLen = nbLeaves;
+                [enc setComputePipelineState:gCtx.psoHashMerkleLevel];
+                [enc setBuffer:digestBuf offset:0 atIndex:0];
+                NSUInteger maxTg = gCtx.psoHashMerkleLevel.maxTotalThreadsPerThreadgroup;
+                while (curLen > 1u) {
+                    uint32_t dstOff = srcOff + curLen;
+                    uint32_t nextLen = curLen >> 1;
+                    [enc setBytes:&srcOff length:sizeof(uint32_t) atIndex:1];
+                    [enc setBytes:&dstOff length:sizeof(uint32_t) atIndex:2];
+                    NSUInteger ltg = MIN((NSUInteger)128, MIN((NSUInteger)nextLen, maxTg));
+                    [enc dispatchThreads:MTLSizeMake(nextLen, 1, 1) threadsPerThreadgroup:MTLSizeMake(ltg, 1, 1)];
+                    srcOff = dstOff;
+                    curLen = nextLen;
+                }
+            }
         }
 
         [enc endEncoding];

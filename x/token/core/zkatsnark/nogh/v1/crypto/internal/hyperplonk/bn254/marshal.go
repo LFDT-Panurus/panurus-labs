@@ -43,6 +43,7 @@ const (
 	versionV6 = 6
 	versionV7 = 7
 	versionV8 = 8
+	versionV9 = 9
 )
 
 var (
@@ -229,15 +230,23 @@ func (d *ProofDecoder) Reset() {
 	d.proof.Values = d.proof.Values[:0]
 	clear(d.opening.Rounds)
 	d.opening.Rounds = d.opening.Rounds[:0]
+	d.opening.FinalOctopusPaths = nil
 }
 
 // ApproxCapBytes returns an approximate byte capacity currently retained by
 // the decoder's reusable arenas, allowing pool callers to drop oversized
 // decoders.
 func (d *ProofDecoder) ApproxCapBytes() int {
+	const (
+		sliceHdrBytes = 24
+		queryBytes    = 80 // 3 slice headers (72 B) + bool + padding
+	)
+
 	return cap(d.arena.elems)*fr.Bytes +
 		cap(d.arena.digests)*len(whir.Digest{}) +
-		cap(d.arena.salts)
+		cap(d.arena.salts) +
+		(cap(d.arena.elemSlices)+cap(d.arena.digestRows)+cap(d.arena.saltRows))*sliceHdrBytes +
+		cap(d.arena.queries)*queryBytes
 }
 
 func (a *proofArena) allocElems(n, maxCap int) []fr.Element {
@@ -612,7 +621,7 @@ func (r *reader) rounds() [][]fr.Element {
 
 func (r *reader) header(magic [4]byte) byte {
 	r.bytes(r.buf[:5])
-	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7)) {
+	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV9)) {
 		r.fail("wrong magic or version")
 
 		return 0
@@ -623,7 +632,7 @@ func (r *reader) header(magic [4]byte) byte {
 
 func (r *reader) headerKey(magic [4]byte) byte {
 	r.bytes(r.buf[:5])
-	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV8)) {
+	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV8 && r.buf[4] != versionV9)) {
 		r.fail("wrong magic or version")
 
 		return 0
@@ -639,8 +648,11 @@ func (vk *VerifyingKey) write(w *writer, ver byte) {
 	w.u32(vk.NumVars)
 	w.u32(vk.NbPublic)
 	w.u32(int(vk.Regime))
-	if ver == versionV8 {
+	if ver == versionV8 || ver == versionV9 {
 		w.u32(vk.EffectiveLogInvRate())
+	}
+	if ver == versionV9 {
+		w.u32(vk.MaxFinalVars)
 	}
 	w.bytes(vk.Circuit[:])
 	w.bytes(vk.Root[:])
@@ -652,7 +664,7 @@ func (vk *VerifyingKey) write(w *writer, ver byte) {
 		}
 	case versionV7:
 		w.u32(vk.LookupTableVars)
-	case versionV8:
+	case versionV8, versionV9:
 		switch {
 		case vk.LookupTableVars > 0:
 			w.u32(2)
@@ -673,13 +685,21 @@ func (vk *VerifyingKey) read(r *reader, ver byte) {
 	vk.NumVars = r.u32(MaxLogSize)
 	vk.NbPublic = r.u32(1 << MaxLogSize)
 	vk.Regime = Regime(r.u32(int(Capacity)))
-	if ver == versionV8 {
+	if ver == versionV8 || ver == versionV9 {
 		vk.LogInvRate = r.u32(MaxLogInvRate)
 		if r.err == nil && vk.LogInvRate < MinLogInvRate {
-			r.fail("v8 LogInvRate out of range [%d, %d]", MinLogInvRate, MaxLogInvRate)
+			r.fail("v%d LogInvRate out of range [%d, %d]", ver, MinLogInvRate, MaxLogInvRate)
 		}
 	} else {
 		vk.LogInvRate = DefaultLogInvRate
+	}
+	if ver == versionV9 {
+		vk.MaxFinalVars = r.u32(whir.MaxFinalVars)
+		if r.err == nil && vk.MaxFinalVars < 1 {
+			r.fail("v9 MaxFinalVars out of range [1, %d]", whir.MaxFinalVars)
+		}
+	} else {
+		vk.MaxFinalVars = 0
 	}
 	r.bytes(vk.Circuit[:])
 	r.bytes(vk.Root[:])
@@ -688,7 +708,7 @@ func (vk *VerifyingKey) read(r *reader, ver byte) {
 	}
 	readComms := ver == versionV6
 	readLookups := ver == versionV7
-	if ver == versionV8 && r.err == nil {
+	if (ver == versionV8 || ver == versionV9) && r.err == nil {
 		mode := r.u32(2)
 		readComms = mode == 1
 		readLookups = mode == 2
@@ -746,8 +766,13 @@ func (vk *VerifyingKey) WriteTo(out io.Writer) (int64, error) {
 	if rate < MinLogInvRate || rate > MaxLogInvRate {
 		return 0, ErrInvalidLogInvRate
 	}
+	if vk.MaxFinalVars < 0 || vk.MaxFinalVars > whir.MaxFinalVars {
+		return 0, ErrInvalidMaxFinalVars
+	}
 	ver := byte(version)
 	switch {
+	case vk.MaxFinalVars > 0:
+		ver = versionV9
 	case rate != DefaultLogInvRate:
 		ver = versionV8
 	case vk.LookupTableVars > 0:
@@ -801,6 +826,9 @@ func (pk *ProvingKey) WriteTo(out io.Writer) (int64, error) {
 	if rate < MinLogInvRate || rate > MaxLogInvRate {
 		return 0, ErrInvalidLogInvRate
 	}
+	if pk.Vk.MaxFinalVars < 0 || pk.Vk.MaxFinalVars > whir.MaxFinalVars {
+		return 0, ErrInvalidMaxFinalVars
+	}
 	hasLookups := pk.Vk.LookupTableVars > 0
 	hasComms := len(pk.Vk.CommitmentConstraintIndexes) > 0
 	if hasLookups {
@@ -814,6 +842,8 @@ func (pk *ProvingKey) WriteTo(out io.Writer) (int64, error) {
 	}
 	ver := byte(version)
 	switch {
+	case pk.Vk.MaxFinalVars > 0:
+		ver = versionV9
 	case rate != DefaultLogInvRate:
 		ver = versionV8
 	case hasLookups:
@@ -951,6 +981,7 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 		return r.n, errors.Errorf("%w: tables do not match the commitment", ErrInvalidKey)
 	}
 	idx.Digest = vk.Digest
+	pk.DisableMaskPool()
 	*pk = *p
 
 	return r.n, nil
@@ -1093,6 +1124,229 @@ func readQueries(r *reader) []whir.Query {
 	return qs
 }
 
+const maxOctopusDigests = maxPath * maxQueries
+
+func validateOctopusRound(qs []whir.Query, octopusPaths [][]whir.Digest) bool {
+	if octopusPaths == nil {
+		return false
+	}
+	nbTrees := len(octopusPaths)
+	if nbTrees > maxTrees {
+		return false
+	}
+	if len(qs) == 0 {
+		return true
+	}
+	if len(qs[0].Leaves) != nbTrees || len(qs[0].Salts) != nbTrees {
+		return false
+	}
+	for _, q := range qs {
+		if len(q.Leaves) != nbTrees || len(q.Salts) != nbTrees {
+			return false
+		}
+		for _, p := range q.Paths {
+			if len(p) != 0 {
+				return false
+			}
+		}
+		for t := range nbTrees {
+			if len(q.Leaves[t]) != len(qs[0].Leaves[t]) || len(q.Salts[t]) != len(qs[0].Salts[t]) {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+// writeQueriesOctopus writes a round's queries and Octopus co-paths in compact
+// v9 format: fixed per-tree leaf/salt lengths are emitted once per round
+// instead of repeating u32 prefixes for every query, tree, leaf, path, and salt.
+func writeQueriesOctopus(w *writer, qs []whir.Query, octopusPaths [][]whir.Digest) {
+	nbQueries := len(qs)
+	nbTrees := len(octopusPaths)
+	w.u32(nbQueries)
+	w.u32(nbTrees)
+	if nbQueries > 0 && nbTrees > 0 {
+		for t := range nbTrees {
+			w.u32(len(qs[0].Leaves[t]))
+			w.u32(len(qs[0].Salts[t]))
+		}
+		for _, q := range qs {
+			for t := range nbTrees {
+				leaf := q.Leaves[t]
+				if q.StdLeaves {
+					for i := range leaf {
+						w.elemStd(&leaf[i])
+					}
+				} else {
+					for i := range leaf {
+						w.elem(&leaf[i])
+					}
+				}
+				w.bytes(q.Salts[t])
+			}
+		}
+	}
+	for t := range nbTrees {
+		co := octopusPaths[t]
+		w.u32(len(co))
+		for i := range co {
+			w.bytes(co[i][:])
+		}
+	}
+}
+
+func readQueriesOctopus(r *reader) ([]whir.Query, [][]whir.Digest) {
+	nbQueries := r.u32(maxQueries)
+	nbTrees := r.u32(maxTrees)
+	if r.err != nil {
+		return nil, nil
+	}
+
+	var leafLens [maxTrees]int
+	var saltLens [maxTrees]int
+	totalLeafElemsPerQuery := 0
+	totalSaltBytesPerQuery := 0
+	if nbQueries > 0 {
+		if nbTrees == 0 {
+			r.fail("octopus queries require at least one tree")
+
+			return nil, nil
+		}
+		for t := range nbTrees {
+			leafLens[t] = r.u32(maxLeaf)
+			saltLens[t] = r.u32(whir.SaltSize)
+			if r.err != nil {
+				return nil, nil
+			}
+			if leafLens[t] == 0 {
+				r.fail("octopus leaf length must be positive")
+
+				return nil, nil
+			}
+			if saltLens[t] != 0 && saltLens[t] != whir.SaltSize {
+				r.fail("invalid octopus salt length %d", saltLens[t])
+
+				return nil, nil
+			}
+			totalLeafElemsPerQuery += leafLens[t]
+			totalSaltBytesPerQuery += saltLens[t]
+		}
+	}
+
+	arena := r.arena
+	if arena == nil {
+		arena = &proofArena{}
+	}
+
+	var qs []whir.Query
+	if nbQueries > 0 {
+		perQueryBytes := totalLeafElemsPerQuery*fr.Bytes + totalSaltBytesPerQuery
+		if r.src != nil && len(r.src)-r.pos < nbQueries*perQueryBytes {
+			r.n += int64(len(r.src) - r.pos)
+			r.pos = len(r.src)
+			r.err = io.ErrUnexpectedEOF
+
+			return nil, nil
+		}
+		if r.arena != nil && r.src != nil {
+			qs = r.arena.allocQueries(nbQueries)[:0]
+		} else {
+			initCap := min(nbQueries, 64)
+			if r.src != nil {
+				initCap = nbQueries
+			}
+			qs = make([]whir.Query, 0, initCap)
+		}
+		for i := 0; i < nbQueries && r.err == nil; i++ {
+			q := whir.Query{
+				Leaves: arena.allocElemSlices(nbTrees),
+				Salts:  arena.allocSaltRows(nbTrees),
+			}
+			if r.arena != nil && r.src != nil {
+				q.StdLeaves = r.stdLeaves
+			}
+			for t := 0; t < nbTrees && r.err == nil; t++ {
+				leafLen := leafLens[t]
+				maxElems := leafLen
+				if r.src != nil {
+					maxElems = (len(r.src) - r.pos) / fr.Bytes
+				}
+				leaf := arena.allocElems(leafLen, maxElems)
+				if q.StdLeaves {
+					r.elemsIntoStd(leaf)
+				} else {
+					r.elemsInto(leaf)
+				}
+				q.Leaves[t] = leaf
+
+				saltLen := saltLens[t]
+				if saltLen > 0 && r.err == nil {
+					maxSalts := saltLen
+					if r.src != nil {
+						maxSalts = len(r.src) - r.pos
+					}
+					salt := arena.allocSalts(saltLen, maxSalts)
+					r.bytes(salt)
+					q.Salts[t] = salt
+				} else {
+					q.Salts[t] = nil
+				}
+			}
+			qs = append(qs, q)
+		}
+		if r.err != nil {
+			return nil, nil
+		}
+	}
+
+	const digestBytes = len(whir.Digest{})
+	var octo [][]whir.Digest
+	if nbTrees == 0 {
+		octo = [][]whir.Digest{}
+	} else {
+		octo = arena.allocDigestRows(nbTrees)
+	}
+	for t := 0; t < nbTrees && r.err == nil; t++ {
+		nDig := r.u32(maxOctopusDigests)
+		if r.err != nil {
+			return nil, nil
+		}
+		if r.src != nil {
+			need := nDig * digestBytes
+			if len(r.src)-r.pos < need {
+				r.n += int64(len(r.src) - r.pos)
+				r.pos = len(r.src)
+				r.err = io.ErrUnexpectedEOF
+
+				return nil, nil
+			}
+			digs := arena.allocDigests(nDig, (len(r.src)-r.pos)/digestBytes)
+			src := r.src[r.pos : r.pos+need]
+			for j := range digs {
+				copy(digs[j][:], src[j*digestBytes:(j+1)*digestBytes])
+			}
+			r.pos += need
+			r.n += int64(need)
+			octo[t] = digs
+		} else {
+			digs := make([]whir.Digest, 0, min(nDig, readChunk))
+			for len(digs) < nDig && r.err == nil {
+				var d whir.Digest
+				r.bytes(d[:])
+				digs = append(digs, d)
+			}
+			if r.err != nil {
+				return nil, nil
+			}
+			octo[t] = digs
+		}
+	}
+
+	return qs, octo
+}
+
 // WriteTo writes the binary encoding of the proof.
 func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	if proof == nil || proof.PIOP == nil || proof.Opening == nil || len(proof.PIOP.WCommit) != len(whir.Digest{}) {
@@ -1109,32 +1363,65 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 			return 0, ErrInvalidProof
 		}
 	}
-	for _, o := range proof.Opening.Rounds {
-		for _, q := range o.Queries {
+	hasOctopus := proof.Opening.FinalOctopusPaths != nil
+	for _, rp := range proof.Opening.Rounds {
+		if rp.OctopusPaths != nil {
+			hasOctopus = true
+
+			break
+		}
+	}
+	if hasOctopus {
+		for _, rp := range proof.Opening.Rounds {
+			if !validateOctopusRound(rp.Queries, rp.OctopusPaths) {
+				return 0, ErrInvalidProof
+			}
+		}
+		if !validateOctopusRound(proof.Opening.FinalQueries, proof.Opening.FinalOctopusPaths) {
+			return 0, ErrInvalidProof
+		}
+	} else {
+		for _, o := range proof.Opening.Rounds {
+			for _, q := range o.Queries {
+				if len(q.Leaves) != len(q.Paths) || len(q.Leaves) != len(q.Salts) {
+					return 0, ErrInvalidProof
+				}
+			}
+		}
+		for _, q := range proof.Opening.FinalQueries {
 			if len(q.Leaves) != len(q.Paths) || len(q.Leaves) != len(q.Salts) {
 				return 0, ErrInvalidProof
 			}
 		}
 	}
-	for _, q := range proof.Opening.FinalQueries {
-		if len(q.Leaves) != len(q.Paths) || len(q.Leaves) != len(q.Salts) {
-			return 0, ErrInvalidProof
-		}
-	}
 	if p.Lookup != nil && numComms > 0 {
 		return 0, ErrInvalidProof
 	}
+	hasComms := numComms > 0
+	hasLookups := p.Lookup != nil
 	ver := byte(version)
 	switch {
-	case p.Lookup != nil:
+	case hasOctopus:
+		ver = versionV9
+	case hasLookups:
 		ver = versionV7
-	case numComms > 0:
+	case hasComms:
 		ver = versionV6
 	}
 	w := &writer{w: out}
 	w.bytes(append(magicProof[:], ver))
+	if ver == versionV9 {
+		switch {
+		case hasLookups:
+			w.u32(2)
+		case hasComms:
+			w.u32(1)
+		default:
+			w.u32(0)
+		}
+	}
 
-	if ver == versionV6 {
+	if hasComms {
 		w.u32(numComms)
 		for d := range numComms {
 			w.bytes(p.BCommits[d])
@@ -1149,7 +1436,7 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	for i := range p.GateEvals {
 		w.elem(&p.GateEvals[i])
 	}
-	if ver == versionV6 {
+	if hasComms {
 		for d := range numComms {
 			w.elem(&p.QcpEvals[d])
 		}
@@ -1168,7 +1455,7 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	}
 	w.elem(&p.WAt)
 	w.elem(&p.SigmaAt)
-	if ver == versionV7 {
+	if hasLookups {
 		lp := p.Lookup
 		for i := range lp.Roots {
 			w.elem(&lp.Roots[i])
@@ -1212,11 +1499,19 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	for _, rp := range o.Rounds {
 		w.bytes(rp.Root[:])
 		w.elem(&rp.OOD)
-		writeQueries(w, rp.Queries)
+		if hasOctopus {
+			writeQueriesOctopus(w, rp.Queries, rp.OctopusPaths)
+		} else {
+			writeQueries(w, rp.Queries)
+		}
 		w.rounds(rp.Sumcheck)
 	}
 	w.elems(o.Final)
-	writeQueries(w, o.FinalQueries)
+	if hasOctopus {
+		writeQueriesOctopus(w, o.FinalQueries, o.FinalOctopusPaths)
+	} else {
+		writeQueries(w, o.FinalQueries)
+	}
 	w.flush()
 
 	return w.n, w.err
@@ -1251,6 +1546,7 @@ func (d *ProofDecoder) decode(raw []byte, stdLeaves bool) (*Proof, int64, error)
 	d.piop.WCommit = d.wCommit[:]
 	d.proof.Values = d.proof.Values[:0]
 	d.opening.Rounds = d.opening.Rounds[:0]
+	d.opening.FinalOctopusPaths = nil
 	d.proof.PIOP = &d.piop
 	d.proof.Opening = &d.opening
 
@@ -1298,11 +1594,20 @@ func (proof *Proof) ReadFromBytes(raw []byte) (int64, error) {
 func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *ProofDecoder) (int64, error) {
 	ver := r.header(magicProof)
 
+	isOctopus := ver == versionV9
+	hasComms := ver == versionV6
+	hasLookups := ver == versionV7
+	if isOctopus && r.err == nil {
+		mode := r.u32(2)
+		hasComms = mode == 1
+		hasLookups = mode == 2
+	}
+
 	numComms := 0
-	if ver == versionV6 && r.err == nil {
+	if hasComms && r.err == nil {
 		numComms = r.u32(piop.MaxCommitments)
 		if r.err == nil && numComms == 0 {
-			r.fail("v6 proof must have at least one commitment")
+			r.fail("v%d proof with commitments must have at least one commitment", ver)
 		}
 		if r.err == nil {
 			if dec != nil {
@@ -1338,7 +1643,7 @@ func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *Proof
 	for i := range p.GateEvals {
 		r.elem(&p.GateEvals[i])
 	}
-	if ver == versionV6 && r.err == nil {
+	if hasComms && r.err == nil {
 		if dec != nil {
 			p.QcpEvals = dec.qcpEvals[:numComms]
 			p.BEvals = dec.bEvals[:numComms]
@@ -1372,7 +1677,7 @@ func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *Proof
 	}
 	r.elem(&p.WAt)
 	r.elem(&p.SigmaAt)
-	if ver == versionV7 && r.err == nil {
+	if hasLookups && r.err == nil {
 		var lp *piop.LookupProof
 		if dec != nil {
 			lp = &dec.lookup
@@ -1384,7 +1689,7 @@ func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *Proof
 		}
 		qLayers := r.u32(maxRounds)
 		if r.err == nil && qLayers == 0 {
-			r.fail("v7 proof must have at least one query layer")
+			r.fail("v%d proof with lookups must have at least one query layer", ver)
 		}
 		if r.err == nil {
 			if cap(lp.QueryLayers) < qLayers {
@@ -1402,7 +1707,7 @@ func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *Proof
 		}
 		tLayers := r.u32(maxRounds)
 		if r.err == nil && tLayers == 0 {
-			r.fail("v7 proof must have at least one table layer")
+			r.fail("v%d proof with lookups must have at least one table layer", ver)
 		}
 		if r.err == nil {
 			if cap(lp.TableLayers) < tLayers {
@@ -1430,7 +1735,7 @@ func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *Proof
 		p.Lookup = nil
 	}
 	maxLin := 2 * maxRounds
-	if ver == versionV7 {
+	if hasLookups {
 		maxLin = 8 * maxRounds
 	}
 	p.Lin.Quotient = r.elems(maxLin)
@@ -1459,12 +1764,22 @@ func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *Proof
 			rp := &o.Rounds[i]
 			r.bytes(rp.Root[:])
 			r.elem(&rp.OOD)
-			rp.Queries = readQueries(r)
+			if isOctopus {
+				rp.Queries, rp.OctopusPaths = readQueriesOctopus(r)
+			} else {
+				rp.Queries = readQueries(r)
+				rp.OctopusPaths = nil
+			}
 			rp.Sumcheck = r.rounds()
 		}
 	}
 	o.Final = r.elems(maxFinal)
-	o.FinalQueries = readQueries(r)
+	if isOctopus {
+		o.FinalQueries, o.FinalOctopusPaths = readQueriesOctopus(r)
+	} else {
+		o.FinalQueries = readQueries(r)
+		o.FinalOctopusPaths = nil
+	}
 
 	if r.err != nil {
 		return r.n, errors.Errorf("%w: %v", ErrInvalidProof, r.err)

@@ -586,11 +586,16 @@ func VerifyRounds(tr sumcheck.Challenger, tape *Tape, claim Affine, degree int, 
 
 // VerifyRoundsInto is VerifyRounds writing challenges into pointDst (which must
 // have len >= len(rounds)) to avoid per-call slice allocations.
+//
+// Rather than rescaling every accumulated term by L₀(r_i) in each round
+// (O(k²·d) multiplications), it defers term scaling to a single backward
+// suffix-product pass at the end (O(n₀ + k·d) multiplications, zero inversions).
 func VerifyRoundsInto(pointDst []fr.Element, tr sumcheck.Challenger, tape *Tape, claim Affine, degree int, rounds [][]fr.Element) (Affine, error) {
-	buf := tape.allocTerms(len(claim.terms) + len(rounds)*degree)
-	terms := buf[:len(claim.terms)]
-	copy(terms, claim.terms)
-	claim = Affine{C: claim.C, size: claim.size, terms: terms}
+	nRounds := len(rounds)
+	initLen := len(claim.terms)
+	buf := tape.allocTerms(initLen + nRounds*degree)
+	copy(buf[:initLen], claim.terms)
+
 	var idxBuf [maxCachedLagrange]int
 	var idx []int
 	if degree+1 <= len(idxBuf) {
@@ -605,6 +610,17 @@ func VerifyRoundsInto(pointDst []fr.Element, tr sumcheck.Challenger, tape *Tape,
 	} else {
 		l = make([]fr.Element, degree+1)
 	}
+	var l0Buf [64]fr.Element
+	var l0s []fr.Element
+	if nRounds <= len(l0Buf) {
+		l0s = l0Buf[:nRounds]
+	} else {
+		l0s = make([]fr.Element, nRounds)
+	}
+
+	firstIdx := tape.next
+	lastZero := -1
+	claimC := claim.C
 	var coef, negCoef, x fr.Element
 	for i, masked := range rounds {
 		if len(masked) != degree {
@@ -619,14 +635,12 @@ func VerifyRoundsInto(pointDst []fr.Element, tr sumcheck.Challenger, tape *Tape,
 		if tape.Err() != nil {
 			continue
 		}
-		claim.C.Mul(&claim.C, &l[0])
+		claimC.Mul(&claimC, &l[0])
+		l0s[i] = l[0]
 		if l[0].IsZero() {
-			claim.terms = claim.terms[:0]
-		} else {
-			for k := range claim.terms {
-				claim.terms[k].Coef.Mul(&claim.terms[k].Coef, &l[0])
-			}
+			lastZero = i
 		}
+		base := initLen + i*degree
 		for j := 1; j <= degree; j++ {
 			coef = l[j]
 			if j == 1 {
@@ -634,14 +648,74 @@ func VerifyRoundsInto(pointDst []fr.Element, tr sumcheck.Challenger, tape *Tape,
 			}
 			// coef·ĝ(j) = coef·m̄_j − coef·t_{i_j}
 			x.Mul(&coef, &masked[j-1])
-			claim.C.Add(&claim.C, &x)
+			claimC.Add(&claimC, &x)
 			negCoef.Neg(&coef)
-			claim.addTerm(idx[j], negCoef)
+			buf[base+j-1] = Term{Idx: idx[j], Coef: negCoef}
 		}
 	}
 	if tape.Err() != nil {
 		return Affine{}, tape.Err()
 	}
 
-	return claim, nil
+	if nRounds == 0 {
+		return Affine{C: claimC, size: claim.size, terms: buf[:initLen]}, nil
+	}
+
+	startRound := max(lastZero, 0)
+	var claimScale fr.Element
+	claimScale.SetOne()
+	for i := nRounds - 1; i >= startRound; i-- {
+		base := initLen + i*degree
+		if !claimScale.IsOne() {
+			for j := range degree {
+				buf[base+j].Coef.Mul(&buf[base+j].Coef, &claimScale)
+			}
+		}
+		if i > startRound || lastZero < 0 {
+			claimScale.Mul(&claimScale, &l0s[i])
+		}
+	}
+
+	// Fast path: all surviving terms are already in strictly increasing Idx order.
+	if lastZero >= 0 || initLen == 0 || degree == 0 || buf[initLen-1].Idx < firstIdx {
+		dst := 0
+		if lastZero < 0 {
+			for k := range initLen {
+				if !claimScale.IsOne() {
+					buf[k].Coef.Mul(&buf[k].Coef, &claimScale)
+				}
+				if !buf[k].Coef.IsZero() {
+					buf[dst] = buf[k]
+					dst++
+				}
+			}
+		}
+		for k := initLen + startRound*degree; k < initLen+nRounds*degree; k++ {
+			if !buf[k].Coef.IsZero() {
+				buf[dst] = buf[k]
+				dst++
+			}
+		}
+
+		return Affine{C: claimC, size: claim.size, terms: buf[:dst]}, nil
+	}
+
+	// Fallback when the input claim already contains pad indices >= firstIdx.
+	outBuf := tape.allocTerms(initLen + nRounds*degree)
+	dst := 0
+	for k := range initLen {
+		if !claimScale.IsOne() {
+			buf[k].Coef.Mul(&buf[k].Coef, &claimScale)
+		}
+		if !buf[k].Coef.IsZero() {
+			outBuf[dst] = buf[k]
+			dst++
+		}
+	}
+	res := Affine{C: claimC, size: claim.size, terms: outBuf[:dst]}
+	for k := initLen; k < initLen+nRounds*degree; k++ {
+		res.addTerm(buf[k].Idx, buf[k].Coef)
+	}
+
+	return res, nil
 }

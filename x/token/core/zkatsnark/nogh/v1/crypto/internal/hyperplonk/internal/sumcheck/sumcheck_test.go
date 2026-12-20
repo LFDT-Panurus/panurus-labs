@@ -450,3 +450,64 @@ func TestEqTableMatchesEvalEq(t *testing.T) {
 		t.Fatal("EvalEq differs from the definition of eq")
 	}
 }
+
+func TestProveRoundsWithClaimMatchesProveRounds(t *testing.T) {
+	prodGate := Gate{
+		Degree: 2,
+		Eval: func(v []fr.Element) fr.Element {
+			var r fr.Element
+			r.Mul(&v[0], &v[1])
+
+			return r
+		},
+	}
+
+	// Test both serial (small) and parallel (>= 2*parallelThreshold) table sizes.
+	for _, tc := range []struct {
+		numVars int
+		rounds  int
+	}{
+		{numVars: 1, rounds: 1},
+		{numVars: 5, rounds: 4},
+		{numVars: 13, rounds: 4},
+	} {
+		orig := randomTables(2, tc.numVars)
+		claim := bruteSum(orig, prodGate)
+
+		workRef := []polynomial.MultiLin{orig[0].Clone(), orig[1].Clone()}
+		wantRounds, wantPoint := ProveRounds(transcript.New("test-prod"), workRef, prodGate, tc.rounds)
+
+		fGot := orig[0].Clone()
+		wGot := orig[1].Clone()
+		gotRounds, gotPoint, gotClaim := ProveRoundsWithClaim(transcript.New("test-prod"), &fGot, &wGot, tc.rounds, claim)
+
+		if len(gotRounds) != len(wantRounds) {
+			t.Fatalf("μ=%d: round count mismatch %d vs %d", tc.numVars, len(gotRounds), len(wantRounds))
+		}
+		for i := range wantRounds {
+			if len(gotRounds[i]) != len(wantRounds[i]) {
+				t.Fatalf("μ=%d round %d: eval count mismatch", tc.numVars, i)
+			}
+			for j := range wantRounds[i] {
+				if gotRounds[i][j] != wantRounds[i][j] {
+					t.Fatalf("μ=%d round %d eval %d: bit-for-bit mismatch", tc.numVars, i, j)
+				}
+			}
+			if gotPoint[i] != wantPoint[i] {
+				t.Fatalf("μ=%d round %d: challenge mismatch", tc.numVars, i)
+			}
+		}
+		if len(fGot) != len(workRef[0]) || len(wGot) != len(workRef[1]) {
+			t.Fatalf("μ=%d: folded length mismatch", tc.numVars)
+		}
+		for i := range fGot {
+			if fGot[i] != workRef[0][i] || wGot[i] != workRef[1][i] {
+				t.Fatalf("μ=%d: folded table mismatch at %d", tc.numVars, i)
+			}
+		}
+		wantClaim := bruteSum([]polynomial.MultiLin{fGot, wGot}, prodGate)
+		if !gotClaim.Equal(&wantClaim) {
+			t.Fatalf("μ=%d: updated claim differs from folded inner product", tc.numVars)
+		}
+	}
+}

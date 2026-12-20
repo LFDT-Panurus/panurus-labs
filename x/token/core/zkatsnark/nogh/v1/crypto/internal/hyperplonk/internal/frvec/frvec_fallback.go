@@ -67,6 +67,20 @@ func productEvalRange0Generic(f, w []fr.Element, start, end, half int, local []f
 	}
 }
 
+func productEval12Generic(fLo, fHi, wLo, wHi []fr.Element) (s1, s2 fr.Element) {
+	var f2, w2, p fr.Element
+	for i := range fLo {
+		p.Mul(&fHi[i], &wHi[i])
+		s1.Add(&s1, &p)
+		f2.Double(&fHi[i]).Sub(&f2, &fLo[i])
+		w2.Double(&wHi[i]).Sub(&w2, &wLo[i])
+		p.Mul(&f2, &w2)
+		s2.Add(&s2, &p)
+	}
+
+	return s1, s2
+}
+
 func layerGruenEvalRangeGeneric(tL1, tR1, tL2, tR2, eqRem []fr.Element, start, end, half int) (sum1, sumInf fr.Element) {
 	var dL1, dR1, dL2, dR2, a, c fr.Element
 	for b := start; b < end; b++ {

@@ -95,6 +95,21 @@ func ProductEvalRange0(f, w []fr.Element, start, end, half int, local []fr.Eleme
 	productEvalRange0Kernel(f, w, start, end, half, local)
 }
 
+// ProductEval12 computes s1 = Σ fHi[i]*wHi[i] and
+// s2 = Σ (2*fHi[i] - fLo[i])*(2*wHi[i] - wLo[i]) over 0 <= i < len(fLo)
+// in a single L1D-friendly pass.
+func ProductEval12(fLo, fHi, wLo, wHi []fr.Element) (s1, s2 fr.Element) {
+	n := len(fLo)
+	if n == 0 {
+		return s1, s2
+	}
+	_ = fHi[n-1]
+	_ = wLo[n-1]
+	_ = wHi[n-1]
+
+	return productEval12Kernel(fLo, fHi, wLo, wHi)
+}
+
 // LayerGruenEval computes sum1 and sumInf for the grandprod layer Gruen
 // sumcheck inner loop over b in [0, half).
 func LayerGruenEval(tL1, tR1, tL2, tR2, eqRem []fr.Element, half int) (sum1, sumInf fr.Element) {

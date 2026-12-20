@@ -15,6 +15,11 @@ import (
 // log2 of the bn254 scalar field size.
 const logField = 253.59669135500215
 
+// MaxFinalVars is the maximum supported early-stopping threshold m_M for the
+// final polynomial sent in clear (2^MaxFinalVars = 256 field elements,
+// matching maxFinal in proof marshaling).
+const MaxFinalVars = 8
+
 // Regime selects the proximity parameter δ and with it the theory the
 // soundness rests on (docs/hyperplonk/THEORY.md, W6, A1, D2).
 type Regime int
@@ -81,13 +86,27 @@ type Params struct {
 //   - t_i is the least number of queries with (1 − δ_i)^t ≤ 2^−λ up to the
 //     additive term of ε_shift, which Check accounts for exactly.
 func NewParams(numVars, logInvRate, folding, securityBits int, regime Regime) (Params, error) {
-	if numVars < 0 || numVars > 26 || logInvRate < 1 || folding < 1 || securityBits < 1 || regime < UniqueDecoding || regime > Capacity {
+	return NewParamsWithMaxFinalVars(numVars, logInvRate, folding, securityBits, regime, 0)
+}
+
+// NewParamsWithMaxFinalVars derives the WHIR schedule with optional early
+// stopping when the remaining number of variables is at most maxFinalVars.
+//
+// When maxFinalVars == 0, it defaults to folding-1, matching NewParams.
+// Otherwise maxFinalVars must lie in [1, MaxFinalVars], and folding stops
+// after round 0 as soon as remaining <= maxFinalVars (or remaining < folding).
+func NewParamsWithMaxFinalVars(numVars, logInvRate, folding, securityBits int, regime Regime, maxFinalVars int) (Params, error) {
+	if numVars < 0 || numVars > 26 || logInvRate < 1 || folding < 1 || securityBits < 1 || regime < UniqueDecoding || regime > Capacity || maxFinalVars < 0 || maxFinalVars > MaxFinalVars {
 		return Params{}, errors.New("whir: invalid parameters")
+	}
+	stopAt := folding - 1
+	if maxFinalVars > 0 {
+		stopAt = maxFinalVars
 	}
 	p := Params{NumVars: numVars, LogInvRate: logInvRate, Folding: folding, SecurityBits: securityBits, Regime: regime}
 	remaining := numVars
 	logDomain := numVars + logInvRate
-	for i := 0; i == 0 || remaining >= folding; i++ {
+	for i := 0; i == 0 || (remaining > stopAt && remaining >= folding); i++ {
 		k := min(folding, remaining)
 		r := Round{NumVars: remaining, LogDomain: logDomain, Fold: k}
 		// the +0.01 leaves room for the additive term ℓ·(t+1)/|F|
