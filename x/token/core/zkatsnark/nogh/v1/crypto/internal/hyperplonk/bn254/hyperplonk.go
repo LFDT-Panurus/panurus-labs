@@ -364,7 +364,7 @@ func (vk *VerifyingKey) digest() [sha256.Size]byte {
 		}
 		binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupTableVars)) //nolint:gosec // non-negative and bounded by the circuit size
 		h.Write(u64[:])
-		binary.BigEndian.PutUint64(u64[:], uint64(vk.MaxFinalVars)) //nolint:gosec // non-negative and bounded by whir.MaxFinalVars
+		binary.BigEndian.PutUint64(u64[:], uint64(vk.MaxFinalVars))
 		h.Write(u64[:])
 	} else {
 		if len(vk.CommitmentConstraintIndexes) > 0 {
