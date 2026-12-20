@@ -75,6 +75,7 @@ nav:
       - Lazer Local Patches: services/identity-lazer-patches.md
       - ZKAT-SNARK Driver: drivers/zkatsnark.md
       - ZKAT-SNARK HyperPlonk Optimizations: drivers/zkatsnark-hyperplonk-optimizations.md
+      - ZKAT-SNARK Performance Evaluation: drivers/zkatsnark-performance-evaluation.md
       - cfabtoken Driver: drivers/cfabtoken.md
       - hashcomm Token Type: services/tokens-hashcomm.md
   - Development:
