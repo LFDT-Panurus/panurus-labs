@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package par_test
 
 import (
+	"math"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -43,4 +44,15 @@ func TestRangeWaitsForWorkersOnPanic(t *testing.T) {
 
 	require.Equal(t, "boom", panicked)
 	require.False(t, unwoundWhileRunning.Load(), "par.Range must wait for all workers before unwinding on panic")
+}
+
+func TestRangeExtremeMinChunk(t *testing.T) {
+	var calls atomic.Int32
+	var covered atomic.Int64
+	par.Range(10, math.MaxInt, func(start, end int) {
+		calls.Add(1)
+		covered.Add(int64(end - start))
+	})
+	require.Equal(t, int32(1), calls.Load(), "extreme minChunk must take sequential fast path without 2*minChunk overflow")
+	require.Equal(t, int64(10), covered.Load())
 }

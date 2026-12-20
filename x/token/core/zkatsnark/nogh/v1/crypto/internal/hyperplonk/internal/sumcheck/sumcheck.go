@@ -71,10 +71,14 @@ type Proof struct {
 }
 
 var (
-	ErrRoundCount  = errors.New("sumcheck: wrong number of rounds")
+	// ErrRoundCount is returned when a sumcheck proof has a different number of rounds than numVars.
+	ErrRoundCount = errors.New("sumcheck: wrong number of rounds")
+	// ErrRoundLength is returned when a round message does not have degree+1 evaluations.
 	ErrRoundLength = errors.New("sumcheck: round message has the wrong number of values")
-	ErrRoundSum    = errors.New("sumcheck: s(0) + s(1) differs from the current claim")
-	ErrFinalCheck  = errors.New("sumcheck: final claim differs from the value at the challenge point")
+	// ErrRoundSum is returned when s(0) + s(1) disagrees with the running claim.
+	ErrRoundSum = errors.New("sumcheck: s(0) + s(1) differs from the current claim")
+	// ErrFinalCheck is returned when the final claim disagrees with g(vals).
+	ErrFinalCheck = errors.New("sumcheck: final claim differs from the value at the challenge point")
 )
 
 func bindStatement(tr Challenger, claim fr.Element, numVars, degree int) {
@@ -372,6 +376,9 @@ func VerifyRounds(tr Challenger, claim fr.Element, degree int, rounds [][]fr.Ele
 // VerifyRoundsInto is VerifyRounds writing the challenges into pointDst (which
 // must have len >= len(rounds)) to avoid allocating a slice per call.
 func VerifyRoundsInto(pointDst []fr.Element, tr Challenger, claim fr.Element, degree int, rounds [][]fr.Element) (fr.Element, error) {
+	if degree < 1 || len(pointDst) < len(rounds) {
+		return fr.Element{}, errors.New("sumcheck: invalid parameters")
+	}
 	for i, evals := range rounds {
 		if len(evals) != degree+1 {
 			return fr.Element{}, errors.Errorf("round %d: %w", i+1, ErrRoundLength)

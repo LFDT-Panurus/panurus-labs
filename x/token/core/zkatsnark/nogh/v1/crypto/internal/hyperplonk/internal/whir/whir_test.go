@@ -1700,3 +1700,48 @@ func TestOctopusProofSizeMu16(t *testing.T) {
 		t.Fatalf("expected MaxFinalVars=6 + Octopus to reduce size further (%.1f vs %.1f KiB)", combDropKiB, dropKiB)
 	}
 }
+
+func TestOctopusTranscriptBindingAndNoMixedFormat(t *testing.T) {
+	origOcto := OctopusProofs()
+	defer SetOctopusProofs(origOcto)
+
+	const m = 10
+	p := mustParams(t, m, UniqueDecoding)
+	vk, err := Commit(p, randomTable(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := CommitSalted(p, randomTable(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Release()
+	cs := []*Committed{vk, w}
+	roots := []Digest{vk.Root, w.Root}
+	nbPolys := []int{1, 1}
+	salted := []bool{false, true}
+	forms := Points([][]fr.Element{randomPoint(m)})
+	values := Evaluations(cs, forms)
+
+	SetOctopusProofs(true)
+	proof, err := OpenBatch(transcript.New("octo-bind"), p, cs, forms, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proof.Release()
+
+	// Valid Octopus proof verifies.
+	if err := VerifyBatch(transcript.New("octo-bind"), p, roots, nbPolys, salted, forms, values, proof); err != nil {
+		t.Fatalf("valid Octopus proof rejected: %v", err)
+	}
+
+	// Mixing Octopus and non-Octopus rounds must be rejected.
+	if len(proof.Rounds) > 0 {
+		mixed := *proof
+		mixed.Rounds = append([]RoundProof(nil), proof.Rounds...)
+		mixed.Rounds[0].OctopusPaths = nil
+		if err := VerifyBatch(transcript.New("octo-bind"), p, roots, nbPolys, salted, forms, values, &mixed); !errors.Is(err, ErrProofShape) {
+			t.Fatalf("expected ErrProofShape for mixed Octopus/non-Octopus proof, got %v", err)
+		}
+	}
+}

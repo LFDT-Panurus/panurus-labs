@@ -1312,25 +1312,12 @@ func TestSetupWithOptions_LogInvRateRoundTrip(t *testing.T) {
 	}
 }
 
-func TestDefaultMaxFinalVars(t *testing.T) {
-	orig := DefaultMaxFinalVars()
-	t.Cleanup(func() { SetDefaultMaxFinalVars(orig) })
-
-	SetDefaultMaxFinalVars(-5)
-	if got := DefaultMaxFinalVars(); got != 0 {
-		t.Fatalf("SetDefaultMaxFinalVars(-5): got %d, want 0", got)
-	}
-	SetDefaultMaxFinalVars(whir.MaxFinalVars + 10)
-	if got := DefaultMaxFinalVars(); got != whir.MaxFinalVars {
-		t.Fatalf("SetDefaultMaxFinalVars(%d): got %d, want %d", whir.MaxFinalVars+10, got, whir.MaxFinalVars)
-	}
-	SetDefaultMaxFinalVars(6)
-	if got := DefaultMaxFinalVars(); got != 6 {
-		t.Fatalf("SetDefaultMaxFinalVars(6): got %d, want 6", got)
-	}
-	SetDefaultMaxFinalVars(0)
-	if got := DefaultMaxFinalVars(); got != 0 {
-		t.Fatalf("SetDefaultMaxFinalVars(0): got %d, want 0", got)
+func TestMaxFinalVarsValidation(t *testing.T) {
+	spr, spec := compileNativeLookupCircuit(t)
+	for _, invalid := range []int{-5, -1, whir.MaxFinalVars + 1, whir.MaxFinalVars + 10} {
+		if _, _, err := SetupWithOptions(spr, spec, SetupOptions{Regime: UniqueDecoding, MaxFinalVars: invalid}); !errors.Is(err, ErrInvalidMaxFinalVars) {
+			t.Fatalf("SetupWithOptions(MaxFinalVars=%d): got err=%v, want ErrInvalidMaxFinalVars", invalid, err)
+		}
 	}
 }
 

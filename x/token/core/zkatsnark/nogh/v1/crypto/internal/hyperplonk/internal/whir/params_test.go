@@ -151,3 +151,9 @@ func TestNewParamsWithMaxFinalVars(t *testing.T) {
 		}
 	}
 }
+
+func TestNewParamsRejectsExceedingMaxLogDomain(t *testing.T) {
+	if _, err := NewParams(26, 3, 4, 128, UniqueDecoding); err == nil {
+		t.Fatal("expected NewParams(26, 3, ...) to fail because LogDomain=29 > maxLogDomain=28")
+	}
+}

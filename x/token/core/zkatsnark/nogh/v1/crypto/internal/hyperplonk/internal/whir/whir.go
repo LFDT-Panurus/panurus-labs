@@ -1848,6 +1848,9 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 	proof.Initial, _, claim = sumcheck.ProveRoundsWithClaim(tr, &tables[0], &tables[1], p.Rounds[0].Fold, claim)
 
 	useOctopus := octopusProofs.Load()
+	if useOctopus {
+		tr.Append("whir/merkle-format", []byte{1})
+	}
 	prev := cs
 	var prevOne [1]*Committed
 	roundCommitted := make([]*Committed, 0, max(0, len(p.Rounds)-1))
@@ -2776,6 +2779,16 @@ func verifyBatch(tr Transcript, p Params, roots []Digest, nbPolys []int, salted 
 		return errors.Errorf("whir: initial sumcheck: %w", err)
 	}
 	alphaPos += len(proof.Initial)
+
+	useOctopus := proof.FinalOctopusPaths != nil
+	for i := range proof.Rounds {
+		if (proof.Rounds[i].OctopusPaths != nil) != useOctopus {
+			return ErrProofShape
+		}
+	}
+	if useOctopus {
+		tr.Append("whir/merkle-format", []byte{1})
+	}
 
 	var oodBuf [1]fr.Element
 	var singleRoot [1]Digest

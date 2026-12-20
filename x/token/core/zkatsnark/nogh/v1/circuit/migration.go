@@ -129,7 +129,14 @@ func (c *MigrationCircuit) Define(api frontend.API) error {
 	}
 
 	// ── Constraint Group 2: Salted Value Hash Integrity ─────────────────
-	vh, err := gadgets.ValueHashWithOptions(api, c.CommitmentScheme, gadgets.HashOptions{UseLookups: c.UseLookups}, c.Value, c.ValueSalt)
+	maxBits := c.MaxBits
+	if maxBits <= 0 {
+		maxBits = params.DefaultMaxBits
+	}
+	vh, err := gadgets.ValueHashWithOptions(api, c.CommitmentScheme, gadgets.HashOptions{
+		UseLookups: c.UseLookups,
+		ValueBits:  maxBits,
+	}, c.Value, c.ValueSalt)
 	if err != nil {
 		return err
 	}

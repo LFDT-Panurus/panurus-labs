@@ -147,7 +147,7 @@ func Unwrap(cs constraint.ConstraintSystem) (constraint.ConstraintSystem, *Spec)
 // instead of silently mis-solving. Native-lookup provers override this hint via
 // solver.OverrideHint(solver.GetHintID(NativeLookupHintPlaceholder), MakeSolverHint(spec)).
 func NativeLookupHintPlaceholder(_ *big.Int, _ []*big.Int, _ []*big.Int) error {
-	return errors.New("nativelookup: NativeLookupHintPlaceholder must be overridden by a native-lookup prover (hyperplonk / hyperplonk-johnson)")
+	return errors.New("nativelookup: NativeLookupHintPlaceholder must be overridden by a native-lookup prover (hyperplonk / hyperplonk-johnson / hyperplonk-capacity)")
 }
 
 // MakeSolverHint returns a gnark solver.Hint that resolves native lookup hints

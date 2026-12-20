@@ -49,7 +49,6 @@ var (
 	benchNativeLookups    = flag.Bool("native_lookups", false, "enable native LogUp-GKR lookup tables for in-circuit SHA-256 (supported by hyperplonk, hyperplonk-johnson; mutually exclusive with -lookups)")
 	benchWHIRLogInvRate   = flag.Int("whir_log_inv_rate", 0, "override WHIR log2(1/ρ) for hyperplonk / hyperplonk-johnson (0 = default 3; supported: 1, 2, 3)")
 	benchMaskPool         = flag.Int("mask_pool", 0, "optional offline WHIR mask pool capacity for hyperplonk (0 = disabled)")
-	benchMaxFinalVars     = flag.Int("max_final_vars", 0, "optional WHIR early-stopping MaxFinalVars for hyperplonk (0 = legacy 3; supported: 0..8, e.g. 6)")
 	benchOctopus          = flag.Bool("octopus", false, "optional Octopus batched Merkle multi-proofs (versionV9 compact wire format) for hyperplonk")
 )
 
@@ -87,7 +86,6 @@ func curveFromCaseID(id mathlib.CurveID) (ecc.ID, error) {
 // -proof_system, and -commitment_scheme).
 func transferBenchmarkConfigurations(cases []benchmark2.TestCase) (map[uint64]*testutils.SetupConfigurations, error) {
 	backend.SetHyperPlonkMaskPoolCapacity(*benchMaskPool)
-	backend.SetHyperPlonkMaxFinalVars(*benchMaxFinalVars)
 	backend.SetHyperPlonkOctopusProofs(*benchOctopus)
 	proofSystem, err := benchmarkProofSystem()
 	if err != nil {

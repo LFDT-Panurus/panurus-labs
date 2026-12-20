@@ -7,7 +7,6 @@ package piop
 
 import (
 	"crypto/sha256"
-	"encoding/binary"
 	"math/big"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
@@ -119,37 +118,32 @@ type BCommitment struct {
 	Table []fr.Element
 }
 
-// BSB22Challenge derives the domain-separated Fiat-Shamir challenge for BSB22
-// commitment depth from the index digest, public inputs, depth, and the
-// commitment roots up to and including depth.
-func BSB22Challenge(indexDigest [sha256.Size]byte, public []fr.Element, depth int, roots [][]byte) fr.Element {
-	h := sha256.New()
-	h.Write([]byte("gnark/hyperplonk/bn254/bsb22/v1"))
-	h.Write(indexDigest[:])
-	var u64 [8]byte
-	binary.BigEndian.PutUint64(u64[:], uint64(len(public)))
-	h.Write(u64[:])
-	for i := range public {
-		b := public[i].Bytes()
-		h.Write(b[:])
-	}
-	binary.BigEndian.PutUint64(u64[:], uint64(depth)) //nolint:gosec // non-negative
-	h.Write(u64[:])
-	for i := 0; i <= depth && i < len(roots); i++ {
-		binary.BigEndian.PutUint64(u64[:], uint64(len(roots[i])))
-		h.Write(u64[:])
-		h.Write(roots[i])
-	}
-	// Wide 512-bit reduction mod r (two domain-separated SHA-256 digests) to
-	// match transcript.Challenge's uniform distribution (bias <= 2^-512).
-	var wide [2 * sha256.Size]byte
-	h.Sum(wide[:0])
-	h.Write([]byte{0x01})
-	h.Sum(wide[sha256.Size:sha256.Size])
-	var chal fr.Element
-	chal.SetBytes(wide[:])
+// NewTranscript initializes a fresh statement-bound PIOP transcript from an
+// index digest and public input vector. Callers that derive BSB22 challenges
+// during witness solving use this together with BSB22Step so the solver
+// transcript matches the prover and verifier transcripts byte-for-byte.
+func NewTranscript(indexDigest [sha256.Size]byte, public []fr.Element) *transcript.Transcript {
+	var tr transcript.Transcript
+	tr.Reset("gnark/hyperplonk/bn254/piop")
+	tr.Append("index", indexDigest[:])
+	tr.AppendElements("public", public...)
 
-	return chal
+	return &tr
+}
+
+// BSB22Step absorbs one BSB22 commitment root, samples its WHIR out-of-domain
+// point, absorbs the OOD answer, and derives the domain-separated Fiat-Shamir
+// challenge for that commitment depth. Absorbing the OOD answer before drawing
+// the challenge ensures binding in list-decoding regimes (Johnson / Capacity)
+// as well as UniqueDecoding.
+func BSB22Step(tr *transcript.Transcript, root []byte, ood func(fr.Element) fr.Element) (oodVal, chal fr.Element) {
+	tr.Append("b", root)
+	z := tr.Challenge("b/ood")
+	oodVal = ood(z)
+	tr.AppendElements("b/ood/answer", oodVal)
+	chal = tr.Challenge("b/challenge")
+
+	return oodVal, chal
 }
 
 // Commit is the commitment function.
@@ -228,7 +222,7 @@ func Prove(spr *cs.SparseR1CS, idx *Index, fullWitness witness.Witness, commit C
 		n := 1 << idx.NumVars
 		bComms = make([]BCommitment, numComms)
 		bTables = make([]polynomial.MultiLin, numComms)
-		bRoots := make([][]byte, numComms)
+		bTr := NewTranscript(idx.Digest, public)
 		hint := func(_ *big.Int, ins, outs []*big.Int) error {
 			if len(ins) < 1 || len(outs) < 1 || !ins[0].IsInt64() {
 				return errors.New("hyperplonk: invalid BSB22 hint arguments")
@@ -251,22 +245,24 @@ func Prove(spr *cs.SparseR1CS, idx *Index, fullWitness witness.Witness, commit C
 			}
 			bc := commit(bTable)
 			bTables[d] = bTable
-			bRoots[d] = bc.Bytes
 			bComms[d] = BCommitment{
 				Bytes: bc.Bytes,
 				OOD:   bc.OOD,
 				Table: bTable[:n],
 			}
-			chal := BSB22Challenge(idx.Digest, public, d, bRoots[:d+1])
+			_, chal := BSB22Step(bTr, bc.Bytes, bc.OOD)
 			chal.BigInt(outs[0])
 
 			return nil
 		}
-		solverOpts = make([]solver.Option, len(opt.SolverOpts)+1)
-		copy(solverOpts, opt.SolverOpts)
-		solverOpts[len(opt.SolverOpts)] = solver.OverrideHint(
-			solver.GetHintID(fcs.Bsb22CommitmentComputePlaceholder),
-			hint,
+		solverOpts = make([]solver.Option, 0, len(opt.SolverOpts)+2)
+		solverOpts = append(solverOpts, opt.SolverOpts...)
+		solverOpts = append(solverOpts,
+			solver.WithNbTasks(1),
+			solver.OverrideHint(
+				solver.GetHintID(fcs.Bsb22CommitmentComputePlaceholder),
+				hint,
+			),
 		)
 	}
 	if idx.LookupTableVars > 0 {
@@ -367,10 +363,7 @@ func ProveWiresInPlaceWithCommitments(idx *Index, public []fr.Element, w polynom
 		bChals = make([]fr.Element, numComms)
 		for d := range numComms {
 			proof.BCommits[d] = bComms[d].Bytes
-			tr.Append("b", proof.BCommits[d])
-			proof.BOOD[d] = bComms[d].OOD(tr.Challenge("b/ood"))
-			tr.AppendElements("b/ood/answer", proof.BOOD[d])
-			bChals[d] = BSB22Challenge(idx.Digest, public, d, proof.BCommits[:d+1])
+			proof.BOOD[d], bChals[d] = BSB22Step(tr, proof.BCommits[d], bComms[d].OOD)
 		}
 	}
 
@@ -472,7 +465,7 @@ func VerifyWithScratch(sc *VerifierScratch, idx *Index, public []fr.Element, pro
 		var boodBuf [1]fr.Element
 		boodBuf[0] = proof.BOOD[d]
 		sc.tr.AppendElements("b/ood/answer", boodBuf[:]...)
-		bChals[d] = BSB22Challenge(idx.Digest, public, d, proof.BCommits[:d+1])
+		bChals[d] = sc.tr.Challenge("b/challenge")
 	}
 
 	sc.tr.Append("w", proof.WCommit)
