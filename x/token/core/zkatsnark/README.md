@@ -43,11 +43,13 @@ Status: **experimental**. Do not use it in production.
 
 - `nogh/v1`: service, issue, transfer, auditor, validator, drivers (`nogh/v1/driver`).
 - `nogh/v1/crypto`, `nogh/v1/prover`, `nogh/v1/prepared`: circuits and proving.
-  - HyperPlonk + WHIR hardware acceleration: ARM64 assembly is enabled by default on `arm64`
-    (30 kernels across `internal/frvec` and `internal/whir`; disable with `-tags purego`),
-    Apple Silicon Metal GPU offloading is opt-in via `-tags metal` (`darwin/arm64` with cgo),
-    and dispatch hooks / scaffolds are in place for `amd64` assembly (`*_amd64.go`) and
-    CUDA (`-tags cuda`, `internal/whir/internal/cuda`, currently falling back to CPU).
+  - HyperPlonk + WHIR hardware acceleration: ARM64 and AMD64 assembly are enabled by default
+    on `arm64` (30 kernels) and `amd64` (35 kernels across `internal/frvec` and `internal/whir`:
+    2-way SHA-NI with entry `VZEROUPPER` + SSSE3 leaf packing, ADX/BMI2 lazy radix-4 FFT,
+    ADX/BMI2 `frvec` with 512-bit deferred reduction, and runtime-dispatched 8-way AVX-512 IFMA52
+    radix-$2^{52}$ FFT/fold kernels; disable with `-tags purego`), Apple Silicon Metal GPU
+    offloading is opt-in via `-tags metal` (`darwin/arm64` with cgo), and a CUDA scaffold
+    (`-tags cuda`, `internal/whir/internal/cuda`) currently falls back to CPU.
 - `nogh/v1/setup`, `nogh/v1/pp`: public parameters.
 - `nogh/protos`, `nogh/protos-go`: wire format. The `go_package` options point to this module.
   The generated files were patched in place (raw descriptor lengths), not regenerated.

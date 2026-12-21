@@ -1,0 +1,407 @@
+//go:build amd64 && !purego
+
+/*
+Copyright IBM Corp. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+*/
+
+#include "textflag.h"
+#include "funcdata.h"
+
+// 8-way AVX-512 IFMA52 BN254 WHIR FFT & vector kernels (radix-2^52, 5 limbs/element).
+// Requires: AVX-512F + AVX-512IFMA + AVX-512VL (guarded by hasAVX512IFMA in Go).
+// Every function executes VZEROUPPER before RET so legacy SSE/SHA-NI never stalls.
+
+// BN254 q and 2*q in radix-2^52:
+DATA q52_0<>+0(SB)/8, $0x0001f593f0000001
+GLOBL q52_0<>(SB), RODATA|NOPTR, $8
+DATA q52_1<>+0(SB)/8, $0x0004879b9709143e
+GLOBL q52_1<>(SB), RODATA|NOPTR, $8
+DATA q52_2<>+0(SB)/8, $0x000181585d2833e8
+GLOBL q52_2<>(SB), RODATA|NOPTR, $8
+DATA q52_3<>+0(SB)/8, $0x000a029b85045b68
+GLOBL q52_3<>(SB), RODATA|NOPTR, $8
+DATA q52_4<>+0(SB)/8, $0x000030644e72e131
+GLOBL q52_4<>(SB), RODATA|NOPTR, $8
+
+DATA q2_52_0<>+0(SB)/8, $0x0003eb27e0000002
+GLOBL q2_52_0<>(SB), RODATA|NOPTR, $8
+DATA q2_52_1<>+0(SB)/8, $0x00090f372e12287c
+GLOBL q2_52_1<>(SB), RODATA|NOPTR, $8
+DATA q2_52_2<>+0(SB)/8, $0x000302b0ba5067d0
+GLOBL q2_52_2<>(SB), RODATA|NOPTR, $8
+DATA q2_52_3<>+0(SB)/8, $0x000405370a08b6d0
+GLOBL q2_52_3<>(SB), RODATA|NOPTR, $8
+DATA q2_52_4<>+0(SB)/8, $0x000060c89ce5c263
+GLOBL q2_52_4<>(SB), RODATA|NOPTR, $8
+
+DATA qInv52<>+0(SB)/8, $0x0001f593efffffff
+GLOBL qInv52<>(SB), RODATA|NOPTR, $8
+DATA mask52<>+0(SB)/8, $0x000fffffffffffff
+GLOBL mask52<>(SB), RODATA|NOPTR, $8
+
+DATA permLoadEven<>+0(SB)/8, $0
+DATA permLoadEven<>+8(SB)/8, $4
+DATA permLoadEven<>+16(SB)/8, $1
+DATA permLoadEven<>+24(SB)/8, $5
+DATA permLoadEven<>+32(SB)/8, $8
+DATA permLoadEven<>+40(SB)/8, $12
+DATA permLoadEven<>+48(SB)/8, $9
+DATA permLoadEven<>+56(SB)/8, $13
+GLOBL permLoadEven<>(SB), RODATA|NOPTR, $64
+
+DATA permLoadOdd<>+0(SB)/8, $2
+DATA permLoadOdd<>+8(SB)/8, $6
+DATA permLoadOdd<>+16(SB)/8, $3
+DATA permLoadOdd<>+24(SB)/8, $7
+DATA permLoadOdd<>+32(SB)/8, $10
+DATA permLoadOdd<>+40(SB)/8, $14
+DATA permLoadOdd<>+48(SB)/8, $11
+DATA permLoadOdd<>+56(SB)/8, $15
+GLOBL permLoadOdd<>(SB), RODATA|NOPTR, $64
+
+DATA permStoreLo<>+0(SB)/8, $0
+DATA permStoreLo<>+8(SB)/8, $1
+DATA permStoreLo<>+16(SB)/8, $8
+DATA permStoreLo<>+24(SB)/8, $9
+DATA permStoreLo<>+32(SB)/8, $2
+DATA permStoreLo<>+40(SB)/8, $3
+DATA permStoreLo<>+48(SB)/8, $10
+DATA permStoreLo<>+56(SB)/8, $11
+GLOBL permStoreLo<>(SB), RODATA|NOPTR, $64
+
+DATA permStoreHi<>+0(SB)/8, $4
+DATA permStoreHi<>+8(SB)/8, $5
+DATA permStoreHi<>+16(SB)/8, $12
+DATA permStoreHi<>+24(SB)/8, $13
+DATA permStoreHi<>+32(SB)/8, $6
+DATA permStoreHi<>+40(SB)/8, $7
+DATA permStoreHi<>+48(SB)/8, $14
+DATA permStoreHi<>+56(SB)/8, $15
+GLOBL permStoreHi<>(SB), RODATA|NOPTR, $64
+
+// LOAD8_TO_52 loads 8 contiguous fr.Elements at PTR into 5 radix-2^52 ZMMs (L0..L4).
+// Assumes Z29 = permLoadEven, Z30 = permLoadOdd, Z31 = mask52.
+#define LOAD8_TO_52(PTR, L0, L1, L2, L3, L4, TMP0, TMP1, TMP2, TMP3) \
+	VMOVDQU64 0(PTR),   L0; \
+	VMOVDQU64 64(PTR),  L1; \
+	VMOVDQU64 128(PTR), L2; \
+	VMOVDQU64 192(PTR), L3; \
+	VPUNPCKLQDQ L1, L0, TMP0; \
+	VPUNPCKHQDQ L1, L0, TMP1; \
+	VPUNPCKLQDQ L3, L2, TMP2; \
+	VPUNPCKHQDQ L3, L2, TMP3; \
+	VMOVDQA64 TMP0, L0; VPERMT2Q TMP2, Z29, L0; \
+	VMOVDQA64 TMP0, L2; VPERMT2Q TMP2, Z30, L2; \
+	VMOVDQA64 TMP1, L1; VPERMT2Q TMP3, Z29, L1; \
+	VMOVDQA64 TMP1, L3; VPERMT2Q TMP3, Z30, L3; \
+	VPSRLQ $16, L3, L4; \
+	VPSLLQ $36, L3, TMP3; VPSRLQ $28, L2, TMP2; VPORQ TMP2, TMP3, L3; VPANDQ Z31, L3, L3; \
+	VPSLLQ $24, L2, TMP2; VPSRLQ $40, L1, TMP1; VPORQ TMP1, TMP2, L2; VPANDQ Z31, L2, L2; \
+	VPSLLQ $12, L1, TMP1; VPSRLQ $52, L0, TMP0; VPORQ TMP0, TMP1, L1; VPANDQ Z31, L1, L1; \
+	VPANDQ Z31, L0, L0
+
+// SHL4_52 multiplies 8 parallel radix-2^52 elements (B0..B4 < q) by 16 in place.
+// Since q < 2^254, 16*B < 2^258 < 2^260, so B4 stays < 2^50 < 2^52.
+#define SHL4_52(B0, B1, B2, B3, B4, TMP) \
+	VPSLLQ $4, B4, B4; VPSRLQ $48, B3, TMP; VPORQ TMP, B4, B4; \
+	VPSLLQ $4, B3, B3; VPSRLQ $48, B2, TMP; VPORQ TMP, B3, B3; VPANDQ Z31, B3, B3; \
+	VPSLLQ $4, B2, B2; VPSRLQ $48, B1, TMP; VPORQ TMP, B2, B2; VPANDQ Z31, B2, B2; \
+	VPSLLQ $4, B1, B1; VPSRLQ $48, B0, TMP; VPORQ TMP, B1, B1; VPANDQ Z31, B1, B1; \
+	VPSLLQ $4, B0, B0; VPANDQ Z31, B0, B0
+
+// STORE8_FROM_52 converts 5 radix-2^52 ZMMs (L0..L4, < 2q < 2^255) to 4x64 and stores to PTR.
+#define STORE8_FROM_52(PTR, L0, L1, L2, L3, L4, TMP0, TMP1, TMP2, TMP3, S0, S1, S2, S3) \
+	VPSLLQ $52, L1, TMP0; VPORQ L0, TMP0, L0; \
+	VPSRLQ $12, L1, TMP1; VPSLLQ $40, L2, TMP2; VPORQ TMP1, TMP2, L1; \
+	VPSRLQ $24, L2, TMP2; VPSLLQ $28, L3, TMP3; VPORQ TMP2, TMP3, L2; \
+	VPSRLQ $36, L3, TMP3; VPSLLQ $16, L4, L4;   VPORQ TMP3, L4, L3; \
+	VPUNPCKLQDQ L1, L0, TMP0; \
+	VPUNPCKHQDQ L1, L0, TMP1; \
+	VPUNPCKLQDQ L3, L2, TMP2; \
+	VPUNPCKHQDQ L3, L2, TMP3; \
+	VMOVDQU64 permStoreLo<>+0(SB), L4; \
+	VMOVDQA64 TMP0, S0; VPERMT2Q TMP2, L4, S0; \
+	VMOVDQA64 TMP1, S1; VPERMT2Q TMP3, L4, S1; \
+	VMOVDQU64 permStoreHi<>+0(SB), L4; \
+	VMOVDQA64 TMP0, S2; VPERMT2Q TMP2, L4, S2; \
+	VMOVDQA64 TMP1, S3; VPERMT2Q TMP3, L4, S3; \
+	VSHUFI64X2 $0x44, S1, S0, L0; \
+	VSHUFI64X2 $0xee, S1, S0, L1; \
+	VSHUFI64X2 $0x44, S3, S2, L2; \
+	VSHUFI64X2 $0xee, S3, S2, L3; \
+	VMOVDQU64 L0, 0(PTR); \
+	VMOVDQU64 L1, 64(PTR); \
+	VMOVDQU64 L2, 128(PTR); \
+	VMOVDQU64 L3, 192(PTR)
+
+// CARRY_PROP52 propagates carries through 5 limbs (A0..A4).
+#define CARRY_PROP52(A0, A1, A2, A3, A4, TMP) \
+	VPSRLQ $52, A0, TMP; VPANDQ Z31, A0, A0; VPADDQ TMP, A1, A1; \
+	VPSRLQ $52, A1, TMP; VPANDQ Z31, A1, A1; VPADDQ TMP, A2, A2; \
+	VPSRLQ $52, A2, TMP; VPANDQ Z31, A2, A2; VPADDQ TMP, A3, A3; \
+	VPSRLQ $52, A3, TMP; VPANDQ Z31, A3, A3; VPADDQ TMP, A4, A4
+
+// SIGNED_CARRY_PROP52 propagates signed carries/borrows through 5 limbs (A0..A4).
+#define SIGNED_CARRY_PROP52(A0, A1, A2, A3, A4, TMP) \
+	VPSRAQ $52, A0, TMP; VPANDQ Z31, A0, A0; VPADDQ TMP, A1, A1; \
+	VPSRAQ $52, A1, TMP; VPANDQ Z31, A1, A1; VPADDQ TMP, A2, A2; \
+	VPSRAQ $52, A2, TMP; VPANDQ Z31, A2, A2; VPADDQ TMP, A3, A3; \
+	VPSRAQ $52, A3, TMP; VPANDQ Z31, A3, A3; VPADDQ TMP, A4, A4
+
+// REDUCE_2Q52 reduces 8 parallel radix-2^52 elements (A0..A4) in [0, 4q) to [0, 2q).
+// Uses Z24..Z28 as q52_0..q52_4 (computes 2*q via VPADDQ or loads q2_52 from memory).
+#define REDUCE_2Q52(A0, A1, A2, A3, A4, T0, T1, T2, T3, T4, TMP) \
+	VPBROADCASTQ q2_52_0<>+0(SB), TMP; VPSUBQ TMP, A0, T0; VPSRAQ $63, T0, TMP; VPANDQ Z31, T0, T0; \
+	VPBROADCASTQ q2_52_1<>+0(SB), T1;  VPSUBQ T1, A1, T1;  VPADDQ TMP, T1, T1;  VPSRAQ $63, T1, TMP; VPANDQ Z31, T1, T1; \
+	VPBROADCASTQ q2_52_2<>+0(SB), T2;  VPSUBQ T2, A2, T2;  VPADDQ TMP, T2, T2;  VPSRAQ $63, T2, TMP; VPANDQ Z31, T2, T2; \
+	VPBROADCASTQ q2_52_3<>+0(SB), T3;  VPSUBQ T3, A3, T3;  VPADDQ TMP, T3, T3;  VPSRAQ $63, T3, TMP; VPANDQ Z31, T3, T3; \
+	VPBROADCASTQ q2_52_4<>+0(SB), T4;  VPSUBQ T4, A4, T4;  VPADDQ TMP, T4, T4; \
+	VPXORQ TMP, TMP, TMP; \
+	VPCMPQ $5, TMP, T4, K1; \
+	VMOVDQA64 T0, K1, A0; \
+	VMOVDQA64 T1, K1, A1; \
+	VMOVDQA64 T2, K1, A2; \
+	VMOVDQA64 T3, K1, A3; \
+	VMOVDQA64 T4, K1, A4
+
+// REDUCE_Q52 reduces 8 parallel radix-2^52 elements (A0..A4) in [0, 2q) to [0, q).
+// Assumes Z24..Z28 = q52_0..q52_4, Z31 = mask52.
+#define REDUCE_Q52(A0, A1, A2, A3, A4, T0, T1, T2, T3, T4, TMP) \
+	VPSUBQ Z24, A0, T0; VPSRAQ $63, T0, TMP; VPANDQ Z31, T0, T0; \
+	VPSUBQ Z25, A1, T1; VPADDQ TMP, T1, T1;  VPSRAQ $63, T1, TMP; VPANDQ Z31, T1, T1; \
+	VPSUBQ Z26, A2, T2; VPADDQ TMP, T2, T2;  VPSRAQ $63, T2, TMP; VPANDQ Z31, T2, T2; \
+	VPSUBQ Z27, A3, T3; VPADDQ TMP, T3, T3;  VPSRAQ $63, T3, TMP; VPANDQ Z31, T3, T3; \
+	VPSUBQ Z28, A4, T4; VPADDQ TMP, T4, T4; \
+	VPXORQ TMP, TMP, TMP; \
+	VPCMPQ $5, TMP, T4, K1; \
+	VMOVDQA64 T0, K1, A0; \
+	VMOVDQA64 T1, K1, A1; \
+	VMOVDQA64 T2, K1, A2; \
+	VMOVDQA64 T3, K1, A3; \
+	VMOVDQA64 T4, K1, A4
+
+// IFMA_CIOS_STEP performs one radix-2^52 CIOS step: T = (T + A * BI + m * q) >> 52.
+// Assumes Z23 = qInv52, Z24..Z28 = q52_0..q52_4, Z31 = mask52.
+#define IFMA_CIOS_STEP(A0, A1, A2, A3, A4, BI, T0, T1, T2, T3, T4, T5, M) \
+	VPMADD52LUQ A0, BI, T0; VPMADD52HUQ A0, BI, T1; \
+	VPMADD52LUQ A1, BI, T1; VPMADD52HUQ A1, BI, T2; \
+	VPMADD52LUQ A2, BI, T2; VPMADD52HUQ A2, BI, T3; \
+	VPMADD52LUQ A3, BI, T3; VPMADD52HUQ A3, BI, T4; \
+	VPMADD52LUQ A4, BI, T4; VPMADD52HUQ A4, BI, T5; \
+	VPXORQ M, M, M; \
+	VPMADD52LUQ T0, Z23, M; \
+	VPMADD52LUQ Z24, M, T0; VPMADD52HUQ Z24, M, T1; \
+	VPMADD52LUQ Z25, M, T1; VPMADD52HUQ Z25, M, T2; \
+	VPMADD52LUQ Z26, M, T2; VPMADD52HUQ Z26, M, T3; \
+	VPMADD52LUQ Z27, M, T3; VPMADD52HUQ Z27, M, T4; \
+	VPMADD52LUQ Z28, M, T4; VPMADD52HUQ Z28, M, T5; \
+	VPSRLQ $52, T0, T0; VPADDQ T0, T1, T1; VPXORQ T0, T0, T0
+
+// IFMA_MONT_MUL_LAZY computes montMul52(A0..A4, B0..B4) < 2q into (Z15, Z10, Z11, Z12, Z13).
+// B0..B4 must already be scaled by 16 (via SHL4_52). Clobbers Z10..Z15, Z21, Z22.
+#define IFMA_MONT_MUL_LAZY(A0, A1, A2, A3, A4, B0, B1, B2, B3, B4) \
+	VPXORQ Z10, Z10, Z10; \
+	VPXORQ Z11, Z11, Z11; \
+	VPXORQ Z12, Z12, Z12; \
+	VPXORQ Z13, Z13, Z13; \
+	VPXORQ Z14, Z14, Z14; \
+	VPXORQ Z15, Z15, Z15; \
+	IFMA_CIOS_STEP(A0, A1, A2, A3, A4, B0, Z10, Z11, Z12, Z13, Z14, Z15, Z21); \
+	IFMA_CIOS_STEP(A0, A1, A2, A3, A4, B1, Z11, Z12, Z13, Z14, Z15, Z10, Z21); \
+	IFMA_CIOS_STEP(A0, A1, A2, A3, A4, B2, Z12, Z13, Z14, Z15, Z10, Z11, Z21); \
+	IFMA_CIOS_STEP(A0, A1, A2, A3, A4, B3, Z13, Z14, Z15, Z10, Z11, Z12, Z21); \
+	IFMA_CIOS_STEP(A0, A1, A2, A3, A4, B4, Z14, Z15, Z10, Z11, Z12, Z13, Z21); \
+	CARRY_PROP52(Z15, Z10, Z11, Z12, Z13, Z22)
+
+// LOAD_IFMA_CONSTS initializes Z23..Z31 with BN254 IFMA52 constants.
+#define LOAD_IFMA_CONSTS() \
+	VPBROADCASTQ qInv52<>+0(SB), Z23; \
+	VPBROADCASTQ q52_0<>+0(SB), Z24; \
+	VPBROADCASTQ q52_1<>+0(SB), Z25; \
+	VPBROADCASTQ q52_2<>+0(SB), Z26; \
+	VPBROADCASTQ q52_3<>+0(SB), Z27; \
+	VPBROADCASTQ q52_4<>+0(SB), Z28; \
+	VMOVDQU64    permLoadEven<>+0(SB), Z29; \
+	VMOVDQU64    permLoadOdd<>+0(SB), Z30; \
+	VPBROADCASTQ mask52<>+0(SB), Z31
+
+// func mulVecLazyIFMAAsm(dst, src, tw *fr.Element, n int)
+// Processes floor(n/8)*8 elements in 8-way AVX-512 IFMA52.
+TEXT ·mulVecLazyIFMAAsm(SB), NOSPLIT, $0-32
+	MOVQ dst+0(FP), DI
+	MOVQ src+8(FP), SI
+	MOVQ tw+16(FP), R14
+	MOVQ n+24(FP), R15
+	SHRQ $3, R15
+	TESTQ R15, R15
+	JZ   mulVecIFMADone
+
+	LOAD_IFMA_CONSTS()
+
+mulVecIFMALoop:
+	LOAD8_TO_52(SI, Z0, Z1, Z2, Z3, Z4, Z10, Z11, Z12, Z13)
+	LOAD8_TO_52(R14, Z5, Z6, Z7, Z8, Z9, Z10, Z11, Z12, Z13)
+	SHL4_52(Z5, Z6, Z7, Z8, Z9, Z22)
+	IFMA_MONT_MUL_LAZY(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z8, Z9)
+	STORE8_FROM_52(DI, Z15, Z10, Z11, Z12, Z13, Z0, Z1, Z2, Z3, Z5, Z6, Z7, Z8)
+
+	ADDQ $256, DI
+	ADDQ $256, SI
+	ADDQ $256, R14
+	DECQ R15
+	JNZ  mulVecIFMALoop
+
+mulVecIFMADone:
+	VZEROUPPER
+	RET
+
+// LAZY_ADD_SUB_52 computes on 8-way radix-2^52 inputs X (Z0..Z4) and Y (Z16..Z20) in [0, 2q):
+//   U = (X + Y) mod 2q -> (Z16..Z20)
+//   D = X - Y + 2q     -> (Z0..Z4) (always in [1, 4q-1] < 4q, valid IFMA CIOS input!)
+// Clobbers Z5..Z9, Z22.
+#define LAZY_ADD_SUB_52() \
+	VPADDQ Z16, Z0, Z5;  VPSUBQ Z16, Z0, Z0; \
+	VPADDQ Z17, Z1, Z6;  VPSUBQ Z17, Z1, Z1; \
+	VPADDQ Z18, Z2, Z7;  VPSUBQ Z18, Z2, Z2; \
+	VPADDQ Z19, Z3, Z8;  VPSUBQ Z19, Z3, Z3; \
+	VPADDQ Z20, Z4, Z9;  VPSUBQ Z20, Z4, Z4; \
+	/* D = X - Y + 2q -> Z0..Z4 */ \
+	VPBROADCASTQ q2_52_0<>+0(SB), Z22; VPADDQ Z22, Z0, Z0; \
+	VPBROADCASTQ q2_52_1<>+0(SB), Z22; VPADDQ Z22, Z1, Z1; \
+	VPBROADCASTQ q2_52_2<>+0(SB), Z22; VPADDQ Z22, Z2, Z2; \
+	VPBROADCASTQ q2_52_3<>+0(SB), Z22; VPADDQ Z22, Z3, Z3; \
+	VPBROADCASTQ q2_52_4<>+0(SB), Z22; VPADDQ Z22, Z4, Z4; \
+	SIGNED_CARRY_PROP52(Z0, Z1, Z2, Z3, Z4, Z22); \
+	/* U = (X + Y) mod 2q -> Z16..Z20 */ \
+	VMOVDQA64 Z5, Z16; VMOVDQA64 Z6, Z17; VMOVDQA64 Z7, Z18; VMOVDQA64 Z8, Z19; VMOVDQA64 Z9, Z20; \
+	CARRY_PROP52(Z16, Z17, Z18, Z19, Z20, Z22); \
+	REDUCE_2Q52(Z16, Z17, Z18, Z19, Z20, Z5, Z6, Z7, Z8, Z9, Z22)
+
+// RADIX4_BUTTERFLY_8WAY executes 8 parallel radix-4 DIF butterflies at:
+//   DI = &a[i], R13 = strideBytes (q*32), SI = &tw0[i], R14 = &tw1[i].
+// Uses 960 bytes of stack scratch at 0(SP)..959(SP):
+//   0(SP)..319(SP)   : u0 (5 x 64 B)
+//   320(SP)..639(SP) : u1 (5 x 64 B)
+//   640(SP)..959(SP) : u2 (5 x 64 B)
+#define RADIX4_BUTTERFLY_8WAY() \
+	/* 1. Pair (x0=a[i], x2=a[i+2q]) -> u0 at 0(SP), u2 = montMul(d0, tw0[i]) at 640(SP) */ \
+	LOAD8_TO_52(DI, Z0, Z1, Z2, Z3, Z4, Z10, Z11, Z12, Z13); \
+	LEAQ (DI)(R13*2), R15; \
+	LOAD8_TO_52(R15, Z16, Z17, Z18, Z19, Z20, Z10, Z11, Z12, Z13); \
+	LAZY_ADD_SUB_52(); \
+	VMOVDQU64 Z16, 0(SP); VMOVDQU64 Z17, 64(SP); VMOVDQU64 Z18, 128(SP); VMOVDQU64 Z19, 192(SP); VMOVDQU64 Z20, 256(SP); \
+	LOAD8_TO_52(SI, Z5, Z6, Z7, Z8, Z9, Z10, Z11, Z12, Z13); \
+	SHL4_52(Z5, Z6, Z7, Z8, Z9, Z22); \
+	IFMA_MONT_MUL_LAZY(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z8, Z9); \
+	VMOVDQU64 Z15, 640(SP); VMOVDQU64 Z10, 704(SP); VMOVDQU64 Z11, 768(SP); VMOVDQU64 Z12, 832(SP); VMOVDQU64 Z13, 896(SP); \
+	\
+	/* 2. Pair (x1=a[i+q], x3=a[i+3q]) -> u1 at 320(SP), u3 = montMul(d1, tw0[i+q]) in Z16..Z20 */ \
+	LEAQ (DI)(R13*1), R12; \
+	LOAD8_TO_52(R12, Z0, Z1, Z2, Z3, Z4, Z10, Z11, Z12, Z13); \
+	LEAQ (R12)(R13*2), R15; \
+	LOAD8_TO_52(R15, Z16, Z17, Z18, Z19, Z20, Z10, Z11, Z12, Z13); \
+	LAZY_ADD_SUB_52(); \
+	VMOVDQU64 Z16, 320(SP); VMOVDQU64 Z17, 384(SP); VMOVDQU64 Z18, 448(SP); VMOVDQU64 Z19, 512(SP); VMOVDQU64 Z20, 576(SP); \
+	LEAQ (SI)(R13*1), R12; \
+	LOAD8_TO_52(R12, Z5, Z6, Z7, Z8, Z9, Z10, Z11, Z12, Z13); \
+	SHL4_52(Z5, Z6, Z7, Z8, Z9, Z22); \
+	IFMA_MONT_MUL_LAZY(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z8, Z9); \
+	/* Keep u3 in Z16..Z20 */ \
+	VMOVDQA64 Z15, Z16; VMOVDQA64 Z10, Z17; VMOVDQA64 Z11, Z18; VMOVDQA64 Z12, Z19; VMOVDQA64 Z13, Z20; \
+	\
+	/* 3. Stage 2 pair (u2 at 640(SP), u3 in Z16..Z20) -> a[i+2q], a[i+3q] */ \
+	VMOVDQU64 640(SP), Z0; VMOVDQU64 704(SP), Z1; VMOVDQU64 768(SP), Z2; VMOVDQU64 832(SP), Z3; VMOVDQU64 896(SP), Z4; \
+	LAZY_ADD_SUB_52(); \
+	LEAQ (DI)(R13*2), R12; \
+	STORE8_FROM_52(R12, Z16, Z17, Z18, Z19, Z20, Z5, Z6, Z7, Z8, Z10, Z11, Z12, Z13); \
+	/* Load tw1[i] -> Z5..Z9 (and save scaled 16*tw1 at 640(SP) for pair (u0,u1)!) */ \
+	LOAD8_TO_52(R14, Z5, Z6, Z7, Z8, Z9, Z10, Z11, Z12, Z13); \
+	SHL4_52(Z5, Z6, Z7, Z8, Z9, Z22); \
+	VMOVDQU64 Z5, 640(SP); VMOVDQU64 Z6, 704(SP); VMOVDQU64 Z7, 768(SP); VMOVDQU64 Z8, 832(SP); VMOVDQU64 Z9, 896(SP); \
+	IFMA_MONT_MUL_LAZY(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z8, Z9); \
+	LEAQ (DI)(R13*2), R12; ADDQ R13, R12; \
+	STORE8_FROM_52(R12, Z15, Z10, Z11, Z12, Z13, Z0, Z1, Z2, Z3, Z16, Z17, Z18, Z19); \
+	\
+	/* 4. Stage 2 pair (u0 at 0(SP), u1 at 320(SP)) -> a[i], a[i+q] */ \
+	VMOVDQU64 0(SP), Z0;   VMOVDQU64 64(SP), Z1;  VMOVDQU64 128(SP), Z2; VMOVDQU64 192(SP), Z3; VMOVDQU64 256(SP), Z4; \
+	VMOVDQU64 320(SP), Z16; VMOVDQU64 384(SP), Z17; VMOVDQU64 448(SP), Z18; VMOVDQU64 512(SP), Z19; VMOVDQU64 576(SP), Z20; \
+	LAZY_ADD_SUB_52(); \
+	STORE8_FROM_52(DI, Z16, Z17, Z18, Z19, Z20, Z5, Z6, Z7, Z8, Z10, Z11, Z12, Z13); \
+	VMOVDQU64 640(SP), Z5; VMOVDQU64 704(SP), Z6; VMOVDQU64 768(SP), Z7; VMOVDQU64 832(SP), Z8; VMOVDQU64 896(SP), Z9; \
+	IFMA_MONT_MUL_LAZY(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z8, Z9); \
+	LEAQ (DI)(R13*1), R12; \
+	STORE8_FROM_52(R12, Z15, Z10, Z11, Z12, Z13, Z0, Z1, Z2, Z3, Z16, Z17, Z18, Z19)
+
+// func difStageRadix4LazyRangeIFMAAsm(a, tw0, tw1 *fr.Element, strideBytes, start, count int)
+// Processes floor(count/8)*8 butterflies in 8-way AVX-512 IFMA52.
+TEXT ·difStageRadix4LazyRangeIFMAAsm(SB), $968-48
+	NO_LOCAL_POINTERS
+	MOVQ count+40(FP), AX
+	SHRQ $3, AX
+	TESTQ AX, AX
+	JZ   difR4IFMADone
+	MOVQ AX, 960(SP)
+
+	MOVQ a+0(FP), DI
+	MOVQ tw0+8(FP), SI
+	MOVQ tw1+16(FP), R14
+	MOVQ strideBytes+24(FP), R13
+	MOVQ start+32(FP), BX
+
+	SHLQ $5, BX
+	ADDQ BX, DI
+	ADDQ BX, SI
+	ADDQ BX, R14
+
+	LOAD_IFMA_CONSTS()
+
+difR4IFMALoop:
+	RADIX4_BUTTERFLY_8WAY()
+	ADDQ $256, DI
+	ADDQ $256, SI
+	ADDQ $256, R14
+	DECQ 960(SP)
+	JNZ  difR4IFMALoop
+
+difR4IFMADone:
+	VZEROUPPER
+	RET
+
+// func difStageRadix4LazyBlocksIFMAAsm(a, tw0, tw1 *fr.Element, strideBytes, q, numBlocks int)
+// Precondition: q is a multiple of 8 (q >= 8).
+TEXT ·difStageRadix4LazyBlocksIFMAAsm(SB), $976-48
+	NO_LOCAL_POINTERS
+	MOVQ numBlocks+40(FP), AX
+	TESTQ AX, AX
+	JZ   difR4BlkIFMADone
+	MOVQ AX, 968(SP)
+
+	MOVQ a+0(FP), DI
+	MOVQ strideBytes+24(FP), R13
+
+	LOAD_IFMA_CONSTS()
+
+difR4BlkIFMAOuter:
+	MOVQ tw0+8(FP), SI
+	MOVQ tw1+16(FP), R14
+	MOVQ q+32(FP), AX
+	SHRQ $3, AX
+	MOVQ AX, 960(SP)
+
+difR4BlkIFMAInner:
+	RADIX4_BUTTERFLY_8WAY()
+	ADDQ $256, DI
+	ADDQ $256, SI
+	ADDQ $256, R14
+	DECQ 960(SP)
+	JNZ  difR4BlkIFMAInner
+
+	LEAQ (DI)(R13*2), DI
+	ADDQ R13, DI
+	DECQ 968(SP)
+	JNZ  difR4BlkIFMAOuter
+
+difR4BlkIFMADone:
+	VZEROUPPER
+	RET
