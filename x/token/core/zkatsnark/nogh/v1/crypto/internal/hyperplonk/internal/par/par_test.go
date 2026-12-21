@@ -7,6 +7,7 @@ package par_test
 
 import (
 	"math"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -55,4 +56,25 @@ func TestRangeExtremeMinChunk(t *testing.T) {
 	})
 	require.Equal(t, int32(1), calls.Load(), "extreme minChunk must take sequential fast path without 2*minChunk overflow")
 	require.Equal(t, int64(10), covered.Load())
+}
+
+func TestClaimFairShare(t *testing.T) {
+	maxProcs := runtime.GOMAXPROCS(0)
+	if maxProcs < 4 {
+		t.Skip("requires GOMAXPROCS >= 4")
+	}
+
+	par.Enter()
+	par.Enter()
+	defer par.Leave()
+	defer par.Leave()
+
+	got1 := par.Claim(maxProcs - 1)
+	defer par.Release(got1)
+	got2 := par.Claim(maxProcs - 1)
+	defer par.Release(got2)
+
+	wantFair := maxProcs/2 - 1
+	require.Equal(t, wantFair, got1, "first prover must be capped to fair share")
+	require.Equal(t, wantFair, got2, "second prover must also receive its fair share without starvation")
 }

@@ -44,11 +44,11 @@ func (j *rangeJob) finishRef() {
 }
 
 func (j *rangeJob) wait() {
-	for spin := range 2048 {
+	for spin := range 512 {
 		if j.rem.Load() == 0 {
 			return
 		}
-		if spin&31 == 31 {
+		if spin == 256 {
 			runtime.Gosched()
 		}
 	}
@@ -73,6 +73,7 @@ type poolWorker struct {
 
 var (
 	activeWorkers atomic.Int64
+	activeProvers atomic.Int64
 	poolOnce      sync.Once
 	poolWorkers   []poolWorker
 	jobPool       = sync.Pool{
@@ -114,12 +115,13 @@ func initPool() {
 			for {
 				var job *rangeJob
 				// Brief spin before parking so back-to-back par.Range barriers
-				// within a proof avoid pthread_cond_wait/signal OS wakeups.
-				for spin := range 2000 {
+				// within a proof avoid OS wakeups without hammering sched.lock
+				// with repeated runtime.Gosched calls across 32+ cores.
+				for spin := range 512 {
 					if job = w.job.Load(); job != nil {
 						break
 					}
-					if spin&63 == 63 {
+					if spin == 256 {
 						runtime.Gosched()
 					}
 				}
@@ -150,10 +152,16 @@ func initPool() {
 
 // Enter records that the calling goroutine is performing CPU-bound work so
 // nested par.Range / FFT calls avoid oversubscribing GOMAXPROCS. Pair with Leave.
-func Enter() { activeWorkers.Add(1) }
+func Enter() {
+	activeProvers.Add(1)
+	activeWorkers.Add(1)
+}
 
 // Leave balances a prior Enter call.
-func Leave() { activeWorkers.Add(-1) }
+func Leave() {
+	activeWorkers.Add(-1)
+	activeProvers.Add(-1)
+}
 
 // Suspend temporarily releases one active CPU worker slot while the calling
 // goroutine blocks on external work (such as GPU execution), allowing other
@@ -165,6 +173,8 @@ func Suspend() bool {
 			return false
 		}
 		if activeWorkers.CompareAndSwap(cur, cur-1) {
+			activeProvers.Add(-1)
+
 			return true
 		}
 	}
@@ -173,17 +183,30 @@ func Suspend() bool {
 // Resume restores a worker slot previously released by Suspend.
 func Resume(suspended bool) {
 	if suspended {
+		activeProvers.Add(1)
 		activeWorkers.Add(1)
 	}
 }
 
 // Claim reserves up to want additional worker slots from the GOMAXPROCS budget
-// and returns the number granted (0..want). Pair with Release.
+// and returns the number granted (0..want). When multiple provers are active
+// concurrently (Enter > 1), each prover is capped to its fair share
+// (GOMAXPROCS/activeProvers - 1) so one prover cannot starve siblings and
+// inflate tail latency / CV. Pair with Release.
 func Claim(want int) int {
 	if want <= 0 {
 		return 0
 	}
 	limit := int64(runtime.GOMAXPROCS(0))
+	if provers := activeProvers.Load(); provers > 1 {
+		fairExtra := max(int64(0), limit/provers-1)
+		if int64(want) > fairExtra {
+			want = int(fairExtra)
+		}
+		if want <= 0 {
+			return 0
+		}
+	}
 	for {
 		cur := activeWorkers.Load()
 		avail := limit - cur
@@ -289,7 +312,12 @@ func Range(n, minChunk int, f func(start, end int)) {
 
 // Workers is the number of sub-ranges Range would use at most right now.
 func Workers() int {
-	avail := int64(runtime.GOMAXPROCS(0)) - activeWorkers.Load()
+	limit := int64(runtime.GOMAXPROCS(0))
+	avail := limit - activeWorkers.Load()
+	if provers := activeProvers.Load(); provers > 1 {
+		fair := max(int64(1), limit/provers)
+		avail = min(avail, fair)
+	}
 	if avail <= 1 {
 		return 1
 	}
