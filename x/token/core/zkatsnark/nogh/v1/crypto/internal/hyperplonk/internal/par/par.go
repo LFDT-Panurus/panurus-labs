@@ -44,13 +44,19 @@ func (j *rangeJob) finishRef() {
 }
 
 func (j *rangeJob) wait() {
-	for spin := range 512 {
+	// Brief PAUSE spin without runtime.Gosched(): long enough (~12 us on
+	// Sapphire Rapids) to absorb fast barrier completions without keeping all
+	// 32 SMT threads hot during serial phases (which throttles Xeon Turbo and
+	// causes SMT contention on the serial critical path).
+	spinLimit := 32
+	if p := activeProvers.Load(); p == 1 || p == 2 {
+		spinLimit = 256
+	}
+	for range spinLimit {
 		if j.rem.Load() == 0 {
 			return
 		}
-		if spin == 256 {
-			runtime.Gosched()
-		}
+		cpuPause()
 	}
 	j.waiting.Store(true)
 	for j.rem.Load() > 0 {
@@ -115,16 +121,19 @@ func initPool() {
 		go func(w *poolWorker) {
 			for {
 				var job *rangeJob
-				// Brief spin before parking so back-to-back par.Range barriers
-				// within a proof avoid OS wakeups without hammering sched.lock
-				// with repeated runtime.Gosched calls across 32+ cores.
-				for spin := range 512 {
-					if job = w.job.Load(); job != nil {
-						break
+				// Brief PAUSE spin before parking (no runtime.Gosched()): covers
+				// tight back-to-back barriers (~12 us on Sapphire Rapids) while
+				// parking quickly during longer serial spans so Xeon Turbo and
+				// SMT siblings stay uncontended.
+				if p := activeProvers.Load(); p == 1 || p == 2 {
+					for range 256 {
+						if job = w.job.Load(); job != nil {
+							break
+						}
+						cpuPause()
 					}
-					if spin == 256 {
-						runtime.Gosched()
-					}
+				} else {
+					job = w.job.Load()
 				}
 				if job == nil {
 					w.parked.Store(true)
@@ -233,8 +242,8 @@ func Claim(want int) int {
 		return 0
 	}
 	limit := int64(runtime.GOMAXPROCS(0))
-	if provers := activeProvers.Load(); provers > 1 {
-		fairExtra := max(int64(0), (limit+provers-1)/provers-1)
+	if total := activeProvers.Load() + activeMasks.Load(); total > 1 {
+		fairExtra := max(int64(0), (limit+total-1)/total-1)
 		if int64(want) > fairExtra {
 			want = int(fairExtra)
 		}
@@ -306,7 +315,9 @@ func Range(n, minChunk int, f func(start, end int)) {
 	job.n = n
 	job.taskSize = taskSize
 	job.next.Store(0)
-	job.rem.Store(1) // caller's own reference
+	// Single store for caller + extra planned workers; any undispatched slots
+	// are subtracted after the loop, avoiding 31 sequential atomic RMWs.
+	job.rem.Store(int64(1 + extra))
 	job.waiting.Store(false)
 	job.panicVal = nil
 	job.hasPanic.Store(false)
@@ -317,8 +328,7 @@ func Range(n, minChunk int, f func(start, end int)) {
 			break
 		}
 		w := &poolWorkers[i]
-		job.rem.Add(1)
-		if w.job.CompareAndSwap(nil, job) {
+		if w.job.Load() == nil && w.job.CompareAndSwap(nil, job) {
 			dispatched++
 			if w.parked.Load() {
 				select {
@@ -326,9 +336,10 @@ func Range(n, minChunk int, f func(start, end int)) {
 				default:
 				}
 			}
-		} else {
-			job.rem.Add(-1)
 		}
+	}
+	if undispatched := extra - dispatched; undispatched > 0 {
+		job.rem.Add(-int64(undispatched))
 	}
 
 	runJob(job)
@@ -349,8 +360,8 @@ func Range(n, minChunk int, f func(start, end int)) {
 func Workers() int {
 	limit := int64(runtime.GOMAXPROCS(0))
 	avail := limit - activeWorkers.Load()
-	if provers := activeProvers.Load(); provers > 1 {
-		fair := max(int64(1), (limit+provers-1)/provers)
+	if total := activeProvers.Load() + activeMasks.Load(); total > 1 {
+		fair := max(int64(1), (limit+total-1)/total)
 		avail = min(avail, fair)
 	}
 	if avail <= 1 {

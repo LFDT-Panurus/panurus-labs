@@ -41,8 +41,9 @@ PROVER_MILESTONES = [
     ("amd64-ifma52-r4-sapphire-rapids", "r4: 16x IFMA52 + fair par", "#9467bd", "D", "-", 1.6, False),
     ("amd64-ifma52-r5-sapphire-rapids", "r5: 31x IFMA52 + SOA + COBRA", "#2ca02c", "v", "-", 1.6, False),
     ("amd64-ifma52-r6-sapphire-rapids", "r6: VBMI2 + L2 SOA + CV fix", "#17becf", "P", "-", 1.8, True),
-    ("amd64-ifma52-r11-sapphire-rapids", "r11: AVX512 SHA256 + 2x IFMA", "#e67e22", "s", "-", 2.0, True),
-    ("amd64-ifma52-r12-sapphire-rapids", "r12: O(m log m) cbip + AVX512 SHA256 batch + 2x frvec", "#d62728", "o", "-", 2.6, True),
+    ("amd64-ifma52-r11-sapphire-rapids", "r11: AVX512 SHA256 + 2x IFMA", "#e67e22", "s", "-", 1.8, True),
+    ("amd64-ifma52-r12-sapphire-rapids", "r12: O(m log m) cbip + AVX512 SHA256 batch + 2x frvec", "#8c564b", "d", "-", 2.0, True),
+    ("amd64-ifma52-r13-sapphire-rapids", "r13: PAUSE par + fast solver + L1D wipe", "#d62728", "o", "-", 2.6, True),
 ]
 
 VERIFIER_MILESTONES = [
@@ -50,7 +51,8 @@ VERIFIER_MILESTONES = [
     ("amd64-asm-sapphire-rapids", "r1: SHA-NI + ADX", "#1f77b4", "s", "-.", 1.7),
     ("amd64-ifma52-r6-sapphire-rapids", "r6: VBMI2 + polyC", "#17becf", "P", "-", 1.8),
     ("amd64-ifma52-r11-sapphire-rapids", "r11: AVX512 SHA256 + RawLeaves", "#e67e22", "s", "-", 2.0),
-    ("amd64-ifma52-r12-sapphire-rapids", "r12: Control (unchanged verifier)", "#d62728", "o", "-", 2.5),
+    ("amd64-ifma52-r12-sapphire-rapids", "r12: Control (unchanged verifier)", "#8c564b", "d", "-", 2.0),
+    ("amd64-ifma52-r13-sapphire-rapids", "r13: Control (unchanged verifier)", "#d62728", "o", "-", 2.5),
 ]
 
 

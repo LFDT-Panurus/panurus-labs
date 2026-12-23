@@ -50,8 +50,11 @@ type LookupProof struct {
 // requiring only X = 1 and X = ∞ per round (plus X = 0 in the degenerate
 // 1 - z_j == 0 case).
 func logUpLayerGruenEvalPar(pL, pR, qL, qR, eqRem []fr.Element, lambda fr.Element, half int) (sum1, sumInf fr.Element) {
+	if half < 2048 || par.Workers() <= 1 {
+		return frvec.LogUpLayerGruenEvalRange(pL, pR, qL, qR, eqRem, lambda, 0, half, half)
+	}
 	var mu sync.Mutex
-	par.Range(half, 512, func(start, end int) {
+	par.Range(half, 1024, func(start, end int) {
 		l1, lInf := frvec.LogUpLayerGruenEvalRange(pL, pR, qL, qR, eqRem, lambda, start, end, half)
 		mu.Lock()
 		sum1.Add(&sum1, &l1)
@@ -63,6 +66,9 @@ func logUpLayerGruenEvalPar(pL, pR, qL, qR, eqRem []fr.Element, lambda fr.Elemen
 }
 
 func logUpLayerGruenEvalWithSum0Par(pL, pR, qL, qR, eqRem []fr.Element, lambda fr.Element, half int) (sum0, sum1, sumInf fr.Element) {
+	if half < 2048 || par.Workers() <= 1 {
+		return frvec.LogUpLayerGruenEvalWithSum0Range(pL, pR, qL, qR, eqRem, lambda, 0, half, half)
+	}
 	var mu sync.Mutex
 	par.Range(half, 2048, func(start, end int) {
 		l0, l1, lInf := frvec.LogUpLayerGruenEvalWithSum0Range(pL, pR, qL, qR, eqRem, lambda, start, end, half)
@@ -77,7 +83,15 @@ func logUpLayerGruenEvalWithSum0Par(pL, pR, qL, qR, eqRem []fr.Element, lambda f
 }
 
 func fold4Par(a, b, c, d []fr.Element, rj fr.Element, half int) ([]fr.Element, []fr.Element, []fr.Element, []fr.Element) {
-	par.Range(half, 512, func(start, end int) {
+	if half < 2048 || par.Workers() <= 1 {
+		frvec.FoldRange(a[:half], a[half:], rj)
+		frvec.FoldRange(b[:half], b[half:], rj)
+		frvec.FoldRange(c[:half], c[half:], rj)
+		frvec.FoldRange(d[:half], d[half:], rj)
+
+		return a[:half], b[:half], c[:half], d[:half]
+	}
+	par.Range(half, 1024, func(start, end int) {
 		frvec.FoldRange(a[start:end], a[half+start:half+end], rj)
 		frvec.FoldRange(b[start:end], b[half+start:half+end], rj)
 		frvec.FoldRange(c[start:end], c[half+start:half+end], rj)

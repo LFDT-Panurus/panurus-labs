@@ -179,8 +179,8 @@ func GetFrSlice(n int, zero bool) []fr.Element { return getFrSlice(n, zero) }
 func PutFrSlice(s []fr.Element) { putFrSlice(s) }
 
 func clearFrParallel(s []fr.Element) {
-	if len(s) >= 1<<18 && par.Workers() > 1 {
-		par.Range(len(s), 1<<16, func(start, end int) {
+	if len(s) >= 1<<16 && par.Workers() > 1 {
+		par.Range(len(s), 1<<14, func(start, end int) {
 			frvec.Clear(s[start:end])
 		})
 
