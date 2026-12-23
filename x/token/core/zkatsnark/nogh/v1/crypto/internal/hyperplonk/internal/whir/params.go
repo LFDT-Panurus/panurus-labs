@@ -20,6 +20,11 @@ const logField = 253.59669135500215
 // matching maxFinal in proof marshaling).
 const MaxFinalVars = 8
 
+// MaxRound0PoWBits is the maximum supported Round-0 proof-of-work grinding
+// difficulty in bits. Under post-quantum (Grover) budgeting, w bits of PoW
+// contribute w/2 bits of query soundness.
+const MaxRound0PoWBits = 24
+
 // Regime selects the proximity parameter δ and with it the theory the
 // soundness rests on (docs/hyperplonk/THEORY.md, W6, A1, D2).
 type Regime int
@@ -58,6 +63,7 @@ type Round struct {
 	LogDomain int // log₂|L_i|
 	Fold      int // k_i
 	Queries   int // t_i
+	PoWBits   int // optional PoW grinding bits (Round 0 only; PQ-budgeted at PoWBits/2)
 }
 
 // LogInvRate is log₂(1/ρ_i) = LogDomain − NumVars.
@@ -96,7 +102,21 @@ func NewParams(numVars, logInvRate, folding, securityBits int, regime Regime) (P
 // Otherwise maxFinalVars must lie in [1, MaxFinalVars], and folding stops
 // after round 0 as soon as remaining <= maxFinalVars (or remaining < folding).
 func NewParamsWithMaxFinalVars(numVars, logInvRate, folding, securityBits int, regime Regime, maxFinalVars int) (Params, error) {
-	if numVars < 0 || numVars > 26 || logInvRate < 1 || numVars+logInvRate > maxLogDomain || folding < 1 || securityBits < 1 || regime < UniqueDecoding || regime > Capacity || maxFinalVars < 0 || maxFinalVars > MaxFinalVars {
+	return NewParamsWithOptions(numVars, logInvRate, folding, securityBits, regime, maxFinalVars, 0)
+}
+
+// NewParamsWithOptions derives the WHIR schedule with optional early stopping
+// (maxFinalVars) and optional Round-0-only post-quantum-budgeted proof-of-work
+// grinding (round0PoWBits in [0, MaxRound0PoWBits]).
+//
+// Security: round0PoWBits is strictly post-quantum budgeted — w bits of SHA-256
+// grinding contribute w/2 bits of query soundness (accounting for Grover search),
+// preserving full securityBits-bit PQ query soundness.
+func NewParamsWithOptions(numVars, logInvRate, folding, securityBits int, regime Regime, maxFinalVars, round0PoWBits int) (Params, error) {
+	if numVars < 0 || numVars > 26 || logInvRate < 1 || numVars+logInvRate > maxLogDomain ||
+		folding < 1 || securityBits < 1 || regime < UniqueDecoding || regime > Capacity ||
+		maxFinalVars < 0 || maxFinalVars > MaxFinalVars ||
+		round0PoWBits < 0 || round0PoWBits > MaxRound0PoWBits || round0PoWBits >= 2*securityBits {
 		return Params{}, errors.New("whir: invalid parameters")
 	}
 	stopAt := folding - 1
@@ -109,8 +129,13 @@ func NewParamsWithMaxFinalVars(numVars, logInvRate, folding, securityBits int, r
 	for i := 0; i == 0 || (remaining > stopAt && remaining >= folding); i++ {
 		k := min(folding, remaining)
 		r := Round{NumVars: remaining, LogDomain: logDomain, Fold: k}
+		effectiveSec := float64(securityBits)
+		if i == 0 && round0PoWBits > 0 {
+			r.PoWBits = round0PoWBits
+			effectiveSec -= float64(round0PoWBits) / 2.0 // PQ Grover-safe budget
+		}
 		// the +0.01 leaves room for the additive term ℓ·(t+1)/|F|
-		r.Queries = int(math.Ceil((float64(securityBits) + 0.01) / -math.Log2(1-p.delta(r))))
+		r.Queries = int(math.Ceil((effectiveSec + 0.01) / -math.Log2(1-p.delta(r))))
 		p.Rounds = append(p.Rounds, r)
 		remaining -= k
 		logDomain--
@@ -218,8 +243,8 @@ func (p Params) Errors(nbClaims, nbPolys int) []ErrorTerm {
 			prev := p.Rounds[i-1]
 			// ε_out ≤ 2^m_i·ℓ²/(2|F|)
 			out = append(out, ErrorTerm{fmt.Sprintf("out[%d]", i), float64(r.NumVars) + 2*l - 1 - logField})
-			// ε_shift ≤ (1 − δ_{i−1})^t_{i−1} + ℓ·(t_{i−1} + 1)/|F|
-			q := float64(prev.Queries) * math.Log2(1-p.delta(prev))
+			// ε_shift ≤ 2^(-w/2)·(1 − δ_{i−1})^t_{i−1} + ℓ·(t_{i−1} + 1)/|F|
+			q := float64(prev.Queries)*math.Log2(1-p.delta(prev)) - float64(prev.PoWBits)/2.0
 			out = append(out, ErrorTerm{fmt.Sprintf("shift[%d]", i), logAdd(q, l+math.Log2(float64(prev.Queries+1))-logField)})
 		}
 		// ε_fold ≤ d·ℓ/|F| + err*(RS[L_i^(2^s), m_i − s], 2, δ_i), s = 1..k_i
@@ -228,7 +253,7 @@ func (p Params) Errors(nbClaims, nbPolys int) []ErrorTerm {
 		}
 	}
 	last := p.Rounds[len(p.Rounds)-1]
-	out = append(out, ErrorTerm{"final", float64(last.Queries) * math.Log2(1-p.delta(last))})
+	out = append(out, ErrorTerm{"final", float64(last.Queries)*math.Log2(1-p.delta(last)) - float64(last.PoWBits)/2.0})
 
 	return out
 }

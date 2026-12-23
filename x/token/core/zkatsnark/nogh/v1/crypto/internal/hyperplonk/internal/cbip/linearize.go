@@ -6,9 +6,13 @@ SPDX-License-Identifier: Apache-2.0
 package cbip
 
 import (
+	"math/bits"
+	"sync"
+
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr/fft"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/sumcheck"
 )
@@ -149,53 +153,250 @@ func evalPoly(coeffs []fr.Element, x fr.Element) fr.Element {
 	return res
 }
 
+// linPlan caches read-only mathematical constants for ProveLinearization at size m:
+//   - w[k]       = 1 / Z'(k+1) = (-1)^(m-1-k) / (k! * (m-1-k)!) for k = 0..m-1
+//   - invD[d]    = 1 / d for d = 1..m
+//   - harm[j]    = Σ_{k≠j} 1/(j - k) for j = 0..m-1
+//   - invFactM   = 1 / m!
+//   - dom, kHat  = radix-2 NTT domain of size N = nextPow2(2m-1) and DIF(K)
+//     where K[m-1+d] = 1/d for d ∈ [-(m-1), m-1] \ {0}, K[m-1] = 0.
+type linPlan struct {
+	m        int
+	w        []fr.Element
+	invD     []fr.Element
+	harm     []fr.Element
+	invFactM fr.Element
+	dom      *fft.Domain
+	kHat     []fr.Element
+}
+
+var linPlanCache sync.Map // map[int]*linPlan
+
+func getLinPlan(m int) *linPlan {
+	if p, ok := linPlanCache.Load(m); ok {
+		return p.(*linPlan)
+	}
+	plan := buildLinPlan(m)
+	actual, _ := linPlanCache.LoadOrStore(m, plan)
+
+	return actual.(*linPlan)
+}
+
+func buildLinPlan(m int) *linPlan {
+	// Batch-compute invFact[k] = 1/k! for k = 0..m and invD[d] = 1/d for d = 1..m
+	// using a single field inversion of m!.
+	fact := make([]fr.Element, m+1)
+	fact[0].SetOne()
+	var tmp fr.Element
+	for k := 1; k <= m; k++ {
+		tmp.SetUint64(uint64(k))
+		fact[k].Mul(&fact[k-1], &tmp)
+	}
+	invFact := make([]fr.Element, m+1)
+	invFact[m].Inverse(&fact[m])
+	for k := m - 1; k >= 0; k-- {
+		tmp.SetUint64(uint64(k + 1))
+		invFact[k].Mul(&invFact[k+1], &tmp)
+	}
+
+	invD := make([]fr.Element, m+1)
+	for d := 1; d <= m; d++ {
+		// 1/d = (d-1)! / d!
+		invD[d].Mul(&fact[d-1], &invFact[d])
+	}
+
+	w := make([]fr.Element, m)
+	for k := range m {
+		w[k].Mul(&invFact[k], &invFact[m-1-k])
+		if (m-1-k)&1 != 0 {
+			w[k].Neg(&w[k])
+		}
+	}
+
+	// Harmonic prefix sums H_t = Σ_{i=1..t} 1/i; harm[j] = H_j - H_{m-1-j}.
+	hPrefix := make([]fr.Element, m)
+	for t := 1; t < m; t++ {
+		hPrefix[t].Add(&hPrefix[t-1], &invD[t])
+	}
+	harm := make([]fr.Element, m)
+	for j := range m {
+		harm[j].Sub(&hPrefix[j], &hPrefix[m-1-j])
+	}
+
+	plan := &linPlan{
+		m:        m,
+		w:        w,
+		invD:     invD,
+		harm:     harm,
+		invFactM: invFact[m],
+	}
+
+	// Use radix-2 NTT Cauchy convolution for m > 32.
+	if m > 32 {
+		n := 1 << bits.Len(uint(2*m-2))
+		dom := fft.NewDomain(uint64(n)) //nolint:gosec // n is power of two
+		kHat := make([]fr.Element, n)
+		for d := 1; d < m; d++ {
+			kHat[m-1+d] = invD[d]
+			kHat[m-1-d].Neg(&invD[d])
+		}
+		dom.FFT(kHat, fft.DIF, fft.WithNbTasks(1))
+		plan.dom = dom
+		plan.kHat = kHat
+	}
+
+	return plan
+}
+
 // ProveLinearization runs the prover for the multiplication constraints whose
 // factor values at the pad are a[j]·b[j] = c[j].
+//
+// Uses the exact L'Hôpital / barycentric Cauchy-convolution identity for
+// q(X) = (p₁(X)·p₂(X) − p₃(X)) / Z(X) at X = 1..m:
+//
+//	p₁(X) = p̃₁(X) + α·Z(X),   α = t*/m! − Σ_{k=1..m} w_k·a_k / (m+1−k)
+//	q(j)  = α·b_j + b_j·S_a(j) + a_j·S_b(j) − S_c(j) + w_j·c_j·H(j)
+//
+// where S_x(j) = Σ_{k≠j} (w_k·x_k) / (j − k) is computed in O(m log m) via
+// radix-2 NTT convolution (or directly for m ≤ 32), and v = p₁(r) is evaluated
+// in O(m) via fillLagrange.
 func ProveLinearization(tr sumcheck.Challenger, tape *Tape, a, b, c []fr.Element) (LinearizationProof, error) {
 	m := len(a)
 	if m == 0 {
 		return LinearizationProof{}, nil
 	}
 	tStar := tape.Take()
-	p1 := interpolate(1, append(append([]fr.Element(nil), a...), tStar))
-	p2 := interpolate(1, b)
-	p3 := interpolate(1, c)
+	plan := getLinPlan(m)
 
-	// num = p₁·p₂ − p₃
-	num := make([]fr.Element, len(p1)+len(p2)-1)
-	var t fr.Element
-	for i := range p1 {
-		for j := range p2 {
-			t.Mul(&p1[i], &p2[j])
-			num[i+j].Add(&num[i+j], &t)
+	var sa, sb, sc []fr.Element
+	var wa, wb, wc []fr.Element
+	if plan.dom != nil {
+		n := len(plan.kHat)
+		buf := make([]fr.Element, 3*n)
+		defer clear(buf)
+		ya := buf[0:n]
+		yb := buf[n : 2*n]
+		yc := buf[2*n : 3*n]
+		for k := range m {
+			ya[k].Mul(&plan.w[k], &a[k])
+			yb[k].Mul(&plan.w[k], &b[k])
+			yc[k].Mul(&plan.w[k], &c[k])
 		}
-	}
-	for i := range p3 {
-		num[i].Sub(&num[i], &p3[i])
-	}
-	// divide by (X − j) for j = 1..m in place (synthetic division; exact for an honest prover)
-	q := num
-	for j := 1; j <= m; j++ {
-		var root, carry fr.Element
-		root.SetInt64(int64(j))
-		for i := len(q) - 1; i >= 1; i-- {
-			carry.Mul(&carry, &root).Add(&carry, &q[i])
-			q[i] = carry
+		// α = t*/m! − Σ_{k=0..m-1} ya[k] / (m - k) before FFT mutates ya.
+		var alpha, tmp fr.Element
+		alpha.Mul(&tStar, &plan.invFactM)
+		for k := range m {
+			tmp.Mul(&ya[k], &plan.invD[m-k])
+			alpha.Sub(&alpha, &tmp)
 		}
-		q = q[1:]
+
+		plan.dom.FFT(ya, fft.DIF, fft.WithNbTasks(1))
+		plan.dom.FFT(yb, fft.DIF, fft.WithNbTasks(1))
+		plan.dom.FFT(yc, fft.DIF, fft.WithNbTasks(1))
+		for i := range n {
+			kh := &plan.kHat[i]
+			ya[i].Mul(&ya[i], kh)
+			yb[i].Mul(&yb[i], kh)
+			yc[i].Mul(&yc[i], kh)
+		}
+		plan.dom.FFTInverse(ya, fft.DIT, fft.WithNbTasks(1))
+		plan.dom.FFTInverse(yb, fft.DIT, fft.WithNbTasks(1))
+		plan.dom.FFTInverse(yc, fft.DIT, fft.WithNbTasks(1))
+		sa = ya[m-1 : 2*m-1]
+		sb = yb[m-1 : 2*m-1]
+		sc = yc[m-1 : 2*m-1]
+
+		proof := LinearizationProof{Quotient: make([]fr.Element, m)}
+		var qj, term fr.Element
+		for j := range m {
+			// q(j+1) = (α + sa[j])*b[j] + a[j]*sb[j] - sc[j] + w[j]*c[j]*harm[j]
+			qj.Add(&alpha, &sa[j]).Mul(&qj, &b[j])
+			term.Mul(&a[j], &sb[j])
+			qj.Add(&qj, &term).Sub(&qj, &sc[j])
+			term.Mul(&plan.w[j], &c[j]).Mul(&term, &plan.harm[j])
+			qj.Add(&qj, &term)
+			proof.Quotient[j] = tape.Mask(qj)
+		}
+
+		return finishLinearization(tr, tape, proof, a, tStar)
 	}
+
+	// Small-m (m <= 32) direct stack-allocated path.
+	var waBuf, wbBuf, wcBuf [32]fr.Element
+	wa, wb, wc = waBuf[:m], wbBuf[:m], wcBuf[:m]
+	defer func() {
+		clear(wa)
+		clear(wb)
+		clear(wc)
+	}()
+	for k := range m {
+		wa[k].Mul(&plan.w[k], &a[k])
+		wb[k].Mul(&plan.w[k], &b[k])
+		wc[k].Mul(&plan.w[k], &c[k])
+	}
+	var alpha, tmp fr.Element
+	alpha.Mul(&tStar, &plan.invFactM)
+	for k := range m {
+		tmp.Mul(&wa[k], &plan.invD[m-k])
+		alpha.Sub(&alpha, &tmp)
+	}
+
 	proof := LinearizationProof{Quotient: make([]fr.Element, m)}
-	for j := 1; j <= m; j++ {
-		var x fr.Element
-		x.SetInt64(int64(j))
-		proof.Quotient[j-1] = tape.Mask(evalPoly(q, x))
+	for j := range m {
+		var saj, sbj, scj, inv fr.Element
+		for k := range j {
+			inv = plan.invD[j-k]
+			tmp.Mul(&wa[k], &inv)
+			saj.Add(&saj, &tmp)
+			tmp.Mul(&wb[k], &inv)
+			sbj.Add(&sbj, &tmp)
+			tmp.Mul(&wc[k], &inv)
+			scj.Add(&scj, &tmp)
+		}
+		for k := j + 1; k < m; k++ {
+			inv = plan.invD[k-j]
+			tmp.Mul(&wa[k], &inv)
+			saj.Sub(&saj, &tmp)
+			tmp.Mul(&wb[k], &inv)
+			sbj.Sub(&sbj, &tmp)
+			tmp.Mul(&wc[k], &inv)
+			scj.Sub(&scj, &tmp)
+		}
+		var qj, term fr.Element
+		qj.Add(&alpha, &saj).Mul(&qj, &b[j])
+		term.Mul(&a[j], &sbj)
+		qj.Add(&qj, &term).Sub(&qj, &scj)
+		term.Mul(&wc[j], &plan.harm[j])
+		qj.Add(&qj, &term)
+		proof.Quotient[j] = tape.Mask(qj)
 	}
+
+	return finishLinearization(tr, tape, proof, a, tStar)
+}
+
+func finishLinearization(tr sumcheck.Challenger, tape *Tape, proof LinearizationProof, a []fr.Element, tStar fr.Element) (LinearizationProof, error) {
+	m := len(a)
 	tr.AppendElements("cbip/quotient", proof.Quotient...)
 	r, err := drawOutside(tr, m)
 	if err != nil {
 		return proof, err
 	}
-	proof.V = evalPoly(p1, r)
+	var l1Buf [256]fr.Element
+	var l1 []fr.Element
+	if m+1 <= len(l1Buf) {
+		l1 = l1Buf[:m+1]
+	} else {
+		l1 = make([]fr.Element, m+1)
+	}
+	fillLagrange(l1, 1, r)
+	var v, tmp fr.Element
+	for j := range m {
+		tmp.Mul(&l1[j], &a[j])
+		v.Add(&v, &tmp)
+	}
+	tmp.Mul(&l1[m], &tStar)
+	v.Add(&v, &tmp)
+	proof.V = v
 	tr.AppendElements("cbip/v", proof.V)
 
 	return proof, tape.Err()

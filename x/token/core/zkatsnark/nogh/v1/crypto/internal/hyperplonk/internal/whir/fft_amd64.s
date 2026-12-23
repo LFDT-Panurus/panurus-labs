@@ -478,8 +478,30 @@ TEXT ·subVecInPlaceAsm(SB), NOSPLIT, $0-24
 	TESTQ R15, R15
 	JZ   subVecDone
 
+	// Keep BN254 modulus q in R11..R14 across the entire loop to avoid 4 memory loads/elem.
+	MOVQ ·frModulus+0(SB), R11
+	MOVQ ·frModulus+8(SB), R12
+	MOVQ ·frModulus+16(SB), R13
+	MOVQ ·frModulus+24(SB), R14
+
 subVecLoop:
-	SUB_MOD_Q(DI, SI)
+	MOVQ 0(DI), AX;  SUBQ 0(SI), AX
+	MOVQ 8(DI), BX;  SBBQ 8(SI), BX
+	MOVQ 16(DI), CX; SBBQ 16(SI), CX
+	MOVQ 24(DI), DX; SBBQ 24(SI), DX
+	SBBQ BP, BP
+	MOVQ R11, R8;  ANDQ BP, R8
+	MOVQ R12, R9;  ANDQ BP, R9
+	MOVQ R13, R10; ANDQ BP, R10
+	ANDQ R14, BP
+	ADDQ R8, AX
+	ADCQ R9, BX
+	ADCQ R10, CX
+	ADCQ BP, DX
+	MOVQ AX, 0(DI)
+	MOVQ BX, 8(DI)
+	MOVQ CX, 16(DI)
+	MOVQ DX, 24(DI)
 	ADDQ $32, DI
 	ADDQ $32, SI
 	DECQ R15
@@ -674,4 +696,142 @@ addScaled2Loop:
 	JNZ  addScaled2Loop
 
 addScaled2Done:
+	RET
+
+// SUB_AXDX_MOD_Q subtracts the 4-limb fr.Element at (SI) from (AX, BX, CX, DX)
+// modulo q (kept in R11..R14), clobbering BP, R8, R9, R10.
+#define SUB_AXDX_MOD_Q(SRC) \
+	SUBQ 0(SRC), AX; \
+	SBBQ 8(SRC), BX; \
+	SBBQ 16(SRC), CX; \
+	SBBQ 24(SRC), DX; \
+	SBBQ BP, BP; \
+	MOVQ R11, R8;  ANDQ BP, R8; \
+	MOVQ R12, R9;  ANDQ BP, R9; \
+	MOVQ R13, R10; ANDQ BP, R10; \
+	ANDQ R14, BP; \
+	ADDQ R8, AX; \
+	ADCQ R9, BX; \
+	ADCQ R10, CX; \
+	ADCQ BP, DX
+
+// func subVec4InPlaceAsm(q0, q1, q2, q3 *fr.Element, n int)
+// Applies two consecutive hypercube-to-monomial passes in a single streaming
+// pass over (q0, q1, q2, q3):
+//   q2[i] = q2[i] - q0[i]
+//   q3[i] = (q3[i] - q1[i]) - q2[i]
+//   q1[i] = q1[i] - q0[i]
+TEXT ·subVec4InPlaceAsm(SB), NOSPLIT, $40-40
+	MOVQ n+32(FP), R15
+	TESTQ R15, R15
+	JLE  subVec4Done
+
+	SHLQ $5, R15 // byte length = n * 32
+	MOVQ R15, 0(SP)
+	XORQ R15, R15 // byte offset = 0
+
+	MOVQ ·frModulus+0(SB), R11
+	MOVQ ·frModulus+8(SB), R12
+	MOVQ ·frModulus+16(SB), R13
+	MOVQ ·frModulus+24(SB), R14
+
+subVec4Loop:
+	// 1) c2 = q2[i] - q0[i]
+	MOVQ q2+16(FP), DI; ADDQ R15, DI
+	MOVQ q0+0(FP), SI;  ADDQ R15, SI
+	MOVQ 0(DI), AX; MOVQ 8(DI), BX; MOVQ 16(DI), CX; MOVQ 24(DI), DX
+	SUB_AXDX_MOD_Q(SI)
+	MOVQ AX, 0(DI);  MOVQ BX, 8(DI);  MOVQ CX, 16(DI); MOVQ DX, 24(DI)
+	MOVQ AX, 8(SP);  MOVQ BX, 16(SP); MOVQ CX, 24(SP); MOVQ DX, 32(SP)
+
+	// 2) q3[i] = (q3[i] - q1[i]) - c2
+	MOVQ q3+24(FP), DI; ADDQ R15, DI
+	MOVQ q1+8(FP), SI;  ADDQ R15, SI
+	MOVQ 0(DI), AX; MOVQ 8(DI), BX; MOVQ 16(DI), CX; MOVQ 24(DI), DX
+	SUB_AXDX_MOD_Q(SI)
+	LEAQ 8(SP), SI
+	SUB_AXDX_MOD_Q(SI)
+	MOVQ AX, 0(DI); MOVQ BX, 8(DI); MOVQ CX, 16(DI); MOVQ DX, 24(DI)
+
+	// 3) q1[i] = q1[i] - q0[i]
+	MOVQ q1+8(FP), DI; ADDQ R15, DI
+	MOVQ q0+0(FP), SI; ADDQ R15, SI
+	MOVQ 0(DI), AX; MOVQ 8(DI), BX; MOVQ 16(DI), CX; MOVQ 24(DI), DX
+	SUB_AXDX_MOD_Q(SI)
+	MOVQ AX, 0(DI); MOVQ BX, 8(DI); MOVQ CX, 16(DI); MOVQ DX, 24(DI)
+
+	ADDQ $32, R15
+	CMPQ R15, 0(SP)
+	JL   subVec4Loop
+
+	// Wipe c2 temp on stack.
+	MOVQ $0, 8(SP)
+	MOVQ $0, 16(SP)
+	MOVQ $0, 24(SP)
+	MOVQ $0, 32(SP)
+
+subVec4Done:
+	RET
+
+// func copySub4Asm(c0, c1, c2, c3, t0, t1, t2, t3 *fr.Element, n int)
+// Fuses initial table copy with the top two (radix-4) hypercube-to-monomial
+// subtraction passes in one streaming pass, eliminating separate memmove.
+TEXT ·copySub4Asm(SB), NOSPLIT, $40-72
+	MOVQ n+64(FP), R15
+	TESTQ R15, R15
+	JLE  copySub4Done
+
+	SHLQ $5, R15
+	MOVQ R15, 0(SP)
+	XORQ R15, R15
+
+	MOVQ ·frModulus+0(SB), R11
+	MOVQ ·frModulus+8(SB), R12
+	MOVQ ·frModulus+16(SB), R13
+	MOVQ ·frModulus+24(SB), R14
+
+copySub4Loop:
+	// 1) c0[i] = t0[i]
+	MOVQ t0+32(FP), SI; ADDQ R15, SI
+	MOVQ c0+0(FP), DI;  ADDQ R15, DI
+	MOVQ 0(SI), AX; MOVQ 8(SI), BX; MOVQ 16(SI), CX; MOVQ 24(SI), DX
+	MOVQ AX, 0(DI); MOVQ BX, 8(DI); MOVQ CX, 16(DI); MOVQ DX, 24(DI)
+
+	// 2) c2[i] = t2[i] - t0[i]
+	MOVQ t2+48(FP), DI; ADDQ R15, DI
+	MOVQ 0(DI), AX; MOVQ 8(DI), BX; MOVQ 16(DI), CX; MOVQ 24(DI), DX
+	SUB_AXDX_MOD_Q(SI)
+	MOVQ c2+16(FP), DI; ADDQ R15, DI
+	MOVQ AX, 0(DI); MOVQ BX, 8(DI); MOVQ CX, 16(DI); MOVQ DX, 24(DI)
+	MOVQ AX, 8(SP); MOVQ BX, 16(SP); MOVQ CX, 24(SP); MOVQ DX, 32(SP)
+
+	// 3) c3[i] = (t3[i] - t1[i]) - c2[i]
+	MOVQ t3+56(FP), DI; ADDQ R15, DI
+	MOVQ t1+40(FP), SI; ADDQ R15, SI
+	MOVQ 0(DI), AX; MOVQ 8(DI), BX; MOVQ 16(DI), CX; MOVQ 24(DI), DX
+	SUB_AXDX_MOD_Q(SI)
+	LEAQ 8(SP), SI
+	SUB_AXDX_MOD_Q(SI)
+	MOVQ c3+24(FP), DI; ADDQ R15, DI
+	MOVQ AX, 0(DI); MOVQ BX, 8(DI); MOVQ CX, 16(DI); MOVQ DX, 24(DI)
+
+	// 4) c1[i] = t1[i] - t0[i]
+	MOVQ t1+40(FP), DI; ADDQ R15, DI
+	MOVQ t0+32(FP), SI; ADDQ R15, SI
+	MOVQ 0(DI), AX; MOVQ 8(DI), BX; MOVQ 16(DI), CX; MOVQ 24(DI), DX
+	SUB_AXDX_MOD_Q(SI)
+	MOVQ c1+8(FP), DI; ADDQ R15, DI
+	MOVQ AX, 0(DI); MOVQ BX, 8(DI); MOVQ CX, 16(DI); MOVQ DX, 24(DI)
+
+	ADDQ $32, R15
+	CMPQ R15, 0(SP)
+	JL   copySub4Loop
+
+	// Wipe c2 temp on stack.
+	MOVQ $0, 8(SP)
+	MOVQ $0, 16(SP)
+	MOVQ $0, 24(SP)
+	MOVQ $0, 32(SP)
+
+copySub4Done:
 	RET

@@ -1044,6 +1044,9 @@ func readQueries(r *reader) []whir.Query {
 		}
 		if r.arena != nil && r.src != nil {
 			q.StdLeaves = r.stdLeaves
+			if r.stdLeaves {
+				q.RawLeaves = arena.allocSaltRows(trees)
+			}
 		}
 		for t := 0; t < trees && r.err == nil; t++ {
 			leafLen := r.u32(maxLeaf)
@@ -1062,8 +1065,12 @@ func readQueries(r *reader) []whir.Query {
 				maxElems = (len(r.src) - r.pos) / fr.Bytes
 			}
 			leaf := arena.allocElems(leafLen, maxElems)
+			rawStart := r.pos
 			if q.StdLeaves {
 				r.elemsIntoStd(leaf)
+				if r.err == nil && q.RawLeaves != nil {
+					q.RawLeaves[t] = r.src[rawStart:r.pos]
+				}
 			} else {
 				r.elemsInto(leaf)
 			}
@@ -1269,6 +1276,9 @@ func readQueriesOctopus(r *reader) ([]whir.Query, [][]whir.Digest) {
 			}
 			if r.arena != nil && r.src != nil {
 				q.StdLeaves = r.stdLeaves
+				if r.stdLeaves {
+					q.RawLeaves = arena.allocSaltRows(nbTrees)
+				}
 			}
 			for t := 0; t < nbTrees && r.err == nil; t++ {
 				leafLen := leafLens[t]
@@ -1277,8 +1287,12 @@ func readQueriesOctopus(r *reader) ([]whir.Query, [][]whir.Digest) {
 					maxElems = (len(r.src) - r.pos) / fr.Bytes
 				}
 				leaf := arena.allocElems(leafLen, maxElems)
+				rawStart := r.pos
 				if q.StdLeaves {
 					r.elemsIntoStd(leaf)
+					if r.err == nil && q.RawLeaves != nil {
+						q.RawLeaves[t] = r.src[rawStart:r.pos]
+					}
 				} else {
 					r.elemsInto(leaf)
 				}

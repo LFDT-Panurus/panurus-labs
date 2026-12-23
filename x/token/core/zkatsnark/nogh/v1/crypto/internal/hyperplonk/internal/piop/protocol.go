@@ -426,12 +426,7 @@ func buildEqSuffixes(out [][]fr.Element, buf []fr.Element, z []fr.Element) {
 		zi := &z[j+1]
 		if m >= 2048 && par.Workers() > 1 {
 			par.Range(m, 1024, func(start, end int) {
-				var sub fr.Element
-				for x := start; x < end; x++ {
-					sub.Mul(&prev[x], zi)
-					cur[x].Sub(&prev[x], &sub)
-					cur[x+m] = sub
-				}
+				frvec.EqLevelSplitRange(cur[start:end], cur[m+start:m+end], prev[start:end], zi)
 			})
 		} else if m >= 8 {
 			frvec.EqLevelSplit(cur, prev, zi)
@@ -1282,35 +1277,74 @@ func (p *proverSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.El
 	case evWiringStart:
 		p.beta, p.gamma = p.point[0], p.point[1]
 		m := len(p.w) // 4*n
-		b := p.buf    // 26*n = 4*m + 5*(m/2)
-		num := polynomial.MultiLin(b[0:m:m])
-		den := polynomial.MultiLin(b[m : 2*m : 2*m])
-		tree1Slab := b[2*m : 3*m : 3*m]
-		tree2Slab := b[3*m : 4*m : 4*m]
-		if m < 2*4096 || par.Workers() <= 1 {
-			var id fr.Element
-			frvec.WiringLeaves(num, den, p.w, p.idx.Sigma, &p.beta, &p.gamma, &id)
-		} else {
+		d := p.idx.NumVars + 2
+		b := p.buf
+		if p.cheat == 0 && m >= 2 {
+			// Fused WiringLeaves + bottom layer of grandprod.TreeInto:
+			// write num/den in L1D-sized chunks and immediately multiply
+			// adjacent pairs into layer d-1 of each tree slab while hot in
+			// L1D cache (eliminating the 16 MiB DRAM re-read of num/den in
+			// TreeInto while avoiding recomputing WiringLeaves at layer d-1).
+			num := polynomial.MultiLin(b[0:m:m])
+			den := polynomial.MultiLin(b[m : 2*m : 2*m])
+			tree1Slab := b[2*m : 3*m : 3*m]
+			tree2Slab := b[3*m : 4*m : 4*m]
+			half := m / 2
+			layer1 := polynomial.MultiLin(tree1Slab[half-1 : m-1 : m-1])
+			layer2 := polynomial.MultiLin(tree2Slab[half-1 : m-1 : m-1])
 			beta, gamma := p.beta, p.gamma
 			w, sigma := p.w, p.idx.Sigma
-			par.Range(m, 4096, func(start, end int) {
+			runFused := func(pStart, pEnd int) {
+				for pOff := pStart; pOff < pEnd; pOff += 256 {
+					pTake := min(256, pEnd-pOff)
+					off := 2 * pOff
+					take := 2 * pTake
+					var id fr.Element
+					id.SetUint64(uint64(off)) //nolint:gosec // off >= 0
+					frvec.WiringLeaves(num[off:off+take], den[off:off+take], w[off:off+take], sigma[off:off+take], &beta, &gamma, &id)
+					frvec.MulPairs(layer1[pOff:pOff+pTake], num[off:off+take])
+					frvec.MulPairs(layer2[pOff:pOff+pTake], den[off:off+take])
+				}
+			}
+			if half < 2*2048 || par.Workers() <= 1 {
+				runFused(0, half)
+			} else {
+				par.Range(half, 2048, runFused)
+			}
+			t1 := grandprod.TreeIntoFromLayer(tree1Slab, layer1, d)
+			t2 := grandprod.TreeIntoFromLayer(tree2Slab, layer2, d)
+			t1[d] = num
+			t2[d] = den
+			p.trees = [2][]polynomial.MultiLin{t1, t2}
+			p.layerBuf = b[4*m : 4*m+5*(m/2)]
+		} else {
+			num := polynomial.MultiLin(b[0:m:m])
+			den := polynomial.MultiLin(b[m : 2*m : 2*m])
+			tree1Slab := b[2*m : 3*m : 3*m]
+			tree2Slab := b[3*m : 4*m : 4*m]
+			if m < 2*4096 || par.Workers() <= 1 {
 				var id fr.Element
-				id.SetUint64(uint64(start)) //nolint:gosec // start >= 0
-				frvec.WiringLeaves(num[start:end], den[start:end], w[start:end], sigma[start:end], &beta, &gamma, &id)
-			})
+				frvec.WiringLeaves(num, den, p.w, p.idx.Sigma, &p.beta, &p.gamma, &id)
+			} else {
+				beta, gamma := p.beta, p.gamma
+				w, sigma := p.w, p.idx.Sigma
+				par.Range(m, 4096, func(start, end int) {
+					var id fr.Element
+					id.SetUint64(uint64(start)) //nolint:gosec // start >= 0
+					frvec.WiringLeaves(num[start:end], den[start:end], w[start:end], sigma[start:end], &beta, &gamma, &id)
+				})
+			}
+			switch p.cheat {
+			case cheatSameTree1:
+				copy(num, den)
+			case cheatSameTree2:
+				copy(den, num)
+			}
+			p.trees = [2][]polynomial.MultiLin{grandprod.TreeInto(tree1Slab, num), grandprod.TreeInto(tree2Slab, den)}
+			p.layerBuf = b[4*m : 4*m+5*(m/2)]
 		}
-		switch p.cheat {
-		case cheatSameTree1:
-			copy(num, den)
-		case cheatSameTree2:
-			copy(den, num)
-		}
-		p.trees = [2][]polynomial.MultiLin{grandprod.TreeInto(tree1Slab, num), grandprod.TreeInto(tree2Slab, den)}
 		p.layer, p.z = 0, nil
-		// Reuse the tail of p.buf for [eq, l1, r1, l2, r2] across all layers.
-		p.layerBuf = b[4*m : 4*m+5*(m/2)]
 		// Pre-size layer round/eval slabs and mult slices once for all d layers.
-		d := p.idx.NumVars + 2
 		totalRounds := d * (d - 1) / 2
 		p.layerRoundsBuf = make([][]fr.Element, totalRounds)
 		p.layerRoundsOff = 0
@@ -1332,9 +1366,47 @@ func (p *proverSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.El
 		r1 := polynomial.MultiLin(p.layerBuf[2*sz : 3*sz : 3*sz])
 		l2 := polynomial.MultiLin(p.layerBuf[3*sz : 4*sz : 4*sz])
 		r2 := polynomial.MultiLin(p.layerBuf[4*sz : 5*sz : 5*sz])
-		grandprod.HalvesInto(l1, r1, p.trees[0][i+1])
-		if i > 0 && !x.IsZero() {
-			grandprod.HalvesScaledInto(l2, r2, p.trees[1][i+1], x)
+		scaled := i > 0 && !x.IsZero()
+		if p.trees[0][i+1] == nil {
+			// Final layer (d-1) with fused WiringLeaves: stream leaves in
+			// L1D-sized chunks directly into (l1, r1, l2, r2).
+			half := len(p.w) / 2
+			beta, gamma := p.beta, p.gamma
+			w, sigma := p.w, p.idx.Sigma
+			scale := x
+			runHalves := func(pStart, pEnd int) {
+				var tmpNum, tmpDen [512]fr.Element
+				for pOff := pStart; pOff < pEnd; pOff += 256 {
+					pTake := min(256, pEnd-pOff)
+					off := 2 * pOff
+					take := 2 * pTake
+					var id fr.Element
+					id.SetUint64(uint64(off)) //nolint:gosec // off >= 0
+					frvec.WiringLeaves(tmpNum[:take], tmpDen[:take], w[off:off+take], sigma[off:off+take], &beta, &gamma, &id)
+					grandprod.HalvesInto(l1[pOff:pOff+pTake], r1[pOff:pOff+pTake], tmpNum[:take])
+					if scaled {
+						frvec.HalvesScaled(l2[pOff:pOff+pTake], r2[pOff:pOff+pTake], tmpDen[:take], &scale)
+					} else {
+						grandprod.HalvesInto(l2[pOff:pOff+pTake], r2[pOff:pOff+pTake], tmpDen[:take])
+					}
+				}
+				clear(tmpNum[:])
+				clear(tmpDen[:])
+			}
+			if half < 2*2048 || par.Workers() <= 1 {
+				runHalves(0, half)
+			} else {
+				par.Range(half, 2048, runHalves)
+			}
+		} else {
+			grandprod.HalvesInto(l1, r1, p.trees[0][i+1])
+			if scaled {
+				grandprod.HalvesScaledInto(l2, r2, p.trees[1][i+1], x)
+			} else {
+				grandprod.HalvesInto(l2, r2, p.trees[1][i+1])
+			}
+		}
+		if scaled {
 			p.l2Scaled = true
 			p.lambdaInv.Inverse(&x)
 			p.layerGruen = true
@@ -1346,7 +1418,6 @@ func (p *proverSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.El
 			if i > 0 {
 				eq.Eq(p.z)
 			}
-			grandprod.HalvesInto(l2, r2, p.trees[1][i+1])
 			p.l2Scaled = false
 			p.layerGruen = false
 			p.g = grandprod.Gate(x)

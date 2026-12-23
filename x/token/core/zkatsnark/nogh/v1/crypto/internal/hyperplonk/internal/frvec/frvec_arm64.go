@@ -195,6 +195,17 @@ func innerProdStrided4Kernel(t, eq []fr.Element, col int) fr.Element {
 	return out
 }
 
+func innerProdMaskedColsKernel(t, eq []fr.Element, mask uint8) [4]fr.Element {
+	var out [4]fr.Element
+	for col := range 4 {
+		if mask&(1<<col) != 0 {
+			out[col] = innerProdStrided4Kernel(t, eq, col)
+		}
+	}
+
+	return out
+}
+
 func addScaledStrided4Kernel(w, eq []fr.Element, scalar *fr.Element, col int) {
 	addScaledStrided4Asm(&w[col], &eq[0], scalar, len(eq))
 }
@@ -215,6 +226,15 @@ func eqLevelSplitKernel(dst, prev []fr.Element, pt *fr.Element) {
 	eqLevelSplitAsm(&dst[0], &prev[0], pt, len(prev))
 }
 
+func eqLevelSplitRangeKernel(dstLo, dstHi, prev []fr.Element, pt *fr.Element) {
+	for i := range prev {
+		var hi fr.Element
+		hi.Mul(&prev[i], pt)
+		dstHi[i] = hi
+		dstLo[i].Sub(&prev[i], &hi)
+	}
+}
+
 func wiringLeavesKernel(num, den, w, sigma []fr.Element, beta, gamma, startID *fr.Element) {
 	var one fr.Element
 	one.SetOne()
@@ -229,4 +249,8 @@ func logUpBuildLeavesKernel(dstQ, id, col1, col2 []fr.Element, beta, gamma *fr.E
 	var beta2 fr.Element
 	beta2.Square(beta)
 	logUpBuildLeavesAsm(&dstQ[0], &id[0], &col1[0], &col2[0], beta, &beta2, gamma, len(dstQ))
+}
+
+func clearKernel(s []fr.Element) {
+	clear(s)
 }

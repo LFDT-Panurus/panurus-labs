@@ -107,6 +107,36 @@ func TreeInto(slab []fr.Element, leaves polynomial.MultiLin) []polynomial.MultiL
 	return layers
 }
 
+// TreeIntoFromLayer builds internal layers V_0..V_{d-2} of a depth-d product
+// tree given that layer V_{d-1} (length 1<<(d-1)) has already been written at
+// slab[(1<<(d-1))-1 : (1<<d)-1]. The returned slice has length d+1 with
+// layers[d] == nil (caller did not materialize leaves).
+func TreeIntoFromLayer(slab []fr.Element, layerDm1 polynomial.MultiLin, d int) []polynomial.MultiLin {
+	layers := make([]polynomial.MultiLin, d+1)
+	if d == 0 {
+		return layers
+	}
+	layers[d-1] = layerDm1
+	off := (1 << (d - 1)) - 1
+	workers := par.Workers()
+	for i := d - 2; i >= 0; i-- {
+		next := layers[i+1]
+		sz := len(next) / 2
+		off -= sz
+		cur := polynomial.MultiLin(slab[off : off+sz : off+sz])
+		if sz < 2*(1<<12) || workers <= 1 {
+			frvec.MulPairs(cur, next)
+		} else {
+			par.Range(sz, 1<<12, func(start, end int) {
+				frvec.MulPairs(cur[start:end], next[2*start:2*end])
+			})
+		}
+		layers[i] = cur
+	}
+
+	return layers
+}
+
 // Halves splits V_{i+1} into the tables x ↦ V_{i+1}(x, 0) and x ↦ V_{i+1}(x, 1).
 func Halves(v polynomial.MultiLin) (polynomial.MultiLin, polynomial.MultiLin) {
 	half := len(v) / 2

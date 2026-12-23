@@ -194,6 +194,25 @@ func InnerProdStrided4(t, eq []fr.Element, col int) fr.Element {
 	return innerProdStrided4Kernel(t, eq, col)
 }
 
+// InnerProd4Cols returns [Σ_i t[4*i+col] * eq[i] mod q] for all 4 columns
+// col = 0..3 in a single L1D-tiled pass over t and eq.
+func InnerProd4Cols(t, eq []fr.Element) [4]fr.Element {
+	return InnerProdMaskedCols(t, eq, 0xF)
+}
+
+// InnerProdMaskedCols returns [Σ_i t[4*i+col] * eq[i] mod q] for every column
+// col in 0..3 with (mask&(1<<col)) != 0 (and zero for unrequested columns) in
+// a single L1D-tiled pass over t and eq.
+func InnerProdMaskedCols(t, eq []fr.Element, mask uint8) [4]fr.Element {
+	mask &= 0xF
+	if len(eq) == 0 || mask == 0 {
+		return [4]fr.Element{}
+	}
+	_ = t[4*len(eq)-1]
+
+	return innerProdMaskedColsKernel(t, eq, mask)
+}
+
 // AddScaledStrided4 computes w[4*i+col] += (*scalar) * eq[i] for 0 <= i < len(eq).
 func AddScaledStrided4(w, eq []fr.Element, scalar *fr.Element, col int) {
 	if len(eq) > 0 {
@@ -236,6 +255,19 @@ func EqLevelSplit(dst, prev []fr.Element, pt *fr.Element) {
 	}
 }
 
+// EqLevelSplitRange expands prev[0..m-1] into separate dstLo[0..m-1] and
+// dstHi[0..m-1] slices: dstLo[x] = prev[x]*(1 - *pt) and dstHi[x] = prev[x]*(*pt).
+func EqLevelSplitRange(dstLo, dstHi, prev []fr.Element, pt *fr.Element) {
+	m := len(prev)
+	if m == 0 {
+		return
+	}
+	if len(dstLo) < m || len(dstHi) < m {
+		panic("frvec: EqLevelSplitRange destination slice too short")
+	}
+	eqLevelSplitRangeKernel(dstLo, dstHi, prev, pt)
+}
+
 // WiringLeaves computes num[i] = beta*w[i] + gamma + (startID + i) and
 // den[i] = beta*w[i] + gamma + sigma[i] for 0 <= i < len(num).
 func WiringLeaves(num, den, w, sigma []fr.Element, beta, gamma, startID *fr.Element) {
@@ -269,5 +301,14 @@ func LogUpBuildLeaves(dstQ, id, col1, col2 []fr.Element, beta, gamma *fr.Element
 		_ = col1[n-1]
 		_ = col2[n-1]
 		logUpBuildLeavesKernel(dstQ, id, col1, col2, beta, gamma)
+	}
+}
+
+// Clear zeroes all elements of s. On amd64 CPUs with AVX-512F, large slices
+// (>= 256 KiB) are wiped using non-temporal streaming stores (VMOVNTDQ + SFENCE)
+// to avoid DRAM RFO reads and L2/L3 cache pollution.
+func Clear(s []fr.Element) {
+	if len(s) > 0 {
+		clearKernel(s)
 	}
 }

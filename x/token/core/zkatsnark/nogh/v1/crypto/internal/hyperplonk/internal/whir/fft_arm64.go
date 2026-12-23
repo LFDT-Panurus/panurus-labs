@@ -70,6 +70,34 @@ func subVecInPlace(dst, src []fr.Element) {
 	}
 }
 
+func subVec4InPlace(q0, q1, q2, q3 []fr.Element) {
+	const chunk = 1024
+	h := len(q0)
+	for off := 0; off < h; off += chunk {
+		ce := min(off+chunk, h)
+		subVecInPlace(q2[off:ce], q0[off:ce])
+		subVecInPlace(q3[off:ce], q1[off:ce])
+		subVecInPlace(q1[off:ce], q0[off:ce])
+		subVecInPlace(q3[off:ce], q2[off:ce])
+	}
+}
+
+func copySub4(c0, c1, c2, c3, t0, t1, t2, t3 []fr.Element) {
+	const chunk = 1024
+	h := len(c0)
+	for off := 0; off < h; off += chunk {
+		ce := min(off+chunk, h)
+		copy(c0[off:ce], t0[off:ce])
+		copy(c1[off:ce], t1[off:ce])
+		copy(c2[off:ce], t2[off:ce])
+		copy(c3[off:ce], t3[off:ce])
+		subVecInPlace(c2[off:ce], c0[off:ce])
+		subVecInPlace(c3[off:ce], c1[off:ce])
+		subVecInPlace(c1[off:ce], c0[off:ce])
+		subVecInPlace(c3[off:ce], c2[off:ce])
+	}
+}
+
 func addScaledVec(dst, src []fr.Element, scalar *fr.Element) {
 	if len(dst) > 0 {
 		_ = src[len(dst)-1]
@@ -101,6 +129,10 @@ func fromMontLazy(a []fr.Element) {
 
 // hasRadix4Range reports whether difStageRadix4LazyRange is supported natively.
 const hasRadix4Range = true
+
+func difStageRadix4LazyRangeStage(a []fr.Element, twiddles [][]fr.Element, stage, start, count int) {
+	difStageRadix4LazyRange(a, twiddles[stage], twiddles[stage+1], start, count)
+}
 
 // difStageRadix4LazyRange runs two fused lazy DIF stages on a[0..4q-1] for
 // butterfly indices [start, start+count).

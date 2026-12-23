@@ -53,6 +53,17 @@ func innerProdStrided4Kernel(t, eq []fr.Element, col int) fr.Element {
 	return innerProdStrided4Generic(t, eq, col)
 }
 
+func innerProdMaskedColsKernel(t, eq []fr.Element, mask uint8) [4]fr.Element {
+	var out [4]fr.Element
+	for col := range 4 {
+		if mask&(1<<col) != 0 {
+			out[col] = innerProdStrided4Generic(t, eq, col)
+		}
+	}
+
+	return out
+}
+
 func addScaledStrided4Kernel(w, eq []fr.Element, scalar *fr.Element, col int) {
 	addScaledStrided4Generic(w, eq, scalar, col)
 }
@@ -73,6 +84,15 @@ func eqLevelSplitKernel(dst, prev []fr.Element, pt *fr.Element) {
 	eqLevelSplitGeneric(dst, prev, pt)
 }
 
+func eqLevelSplitRangeKernel(dstLo, dstHi, prev []fr.Element, pt *fr.Element) {
+	for i := range prev {
+		var hi fr.Element
+		hi.Mul(&prev[i], pt)
+		dstHi[i] = hi
+		dstLo[i].Sub(&prev[i], &hi)
+	}
+}
+
 func wiringLeavesKernel(num, den, w, sigma []fr.Element, beta, gamma, startID *fr.Element) {
 	wiringLeavesGeneric(num, den, w, sigma, beta, gamma, startID)
 }
@@ -83,4 +103,8 @@ func logUpCombineLayerKernel(curP, curQ, nextP, nextQ []fr.Element) {
 
 func logUpBuildLeavesKernel(dstQ, id, col1, col2 []fr.Element, beta, gamma *fr.Element) {
 	logUpBuildLeavesGeneric(dstQ, id, col1, col2, beta, gamma)
+}
+
+func clearKernel(s []fr.Element) {
+	clear(s)
 }

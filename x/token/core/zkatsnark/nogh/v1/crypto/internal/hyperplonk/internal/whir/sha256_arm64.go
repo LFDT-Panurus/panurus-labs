@@ -65,3 +65,15 @@ func packStdLeaf16Fast(dst []byte, c []fr.Element) {
 	_ = c[15]
 	packStdLeaf16Asm(&dst[0], &c[0])
 }
+
+func hashBitRevLeaves16Fast(_ []Digest, _ []fr.Element, _ []byte, _, _, _ int) bool {
+	return false
+}
+
+func hashNodeRange16Fast(_, _ []Digest, start, _ int) int {
+	return start
+}
+
+func hashLeaves16Fast(_ []Digest, _ []Query, _ []int, _ int, _ bool) int {
+	return 0
+}

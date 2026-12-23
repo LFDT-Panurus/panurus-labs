@@ -57,6 +57,18 @@ func SetHyperPlonkOctopusProofs(enabled bool) {
 	hyperplonk.SetOctopusProofs(enabled)
 }
 
+// SetHyperPlonkMaxConcurrentProvers configures the HyperPlonk proveSem
+// admission cap (<= 0 restores GOMAXPROCS).
+func SetHyperPlonkMaxConcurrentProvers(n int) {
+	hyperplonk.SetMaxConcurrentProvers(n)
+}
+
+// SetHyperPlonkFastSolver toggles the zero-allocation pooled SparseR1CS
+// witness solver (enabled by default).
+func SetHyperPlonkFastSolver(enabled bool) {
+	hyperplonk.SetFastSolver(enabled)
+}
+
 // hyperPlonkBackend implements ProofSystemBackend for HyperPlonk (ePrint
 // 2022/1355) with WHIR (ePrint 2024/1586) as the commitment to every
 // multilinear polynomial. Like plonkfri it needs no SRS: the setup is

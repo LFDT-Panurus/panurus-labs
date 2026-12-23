@@ -74,7 +74,35 @@ func TestClaimFairShare(t *testing.T) {
 	got2 := par.Claim(maxProcs - 1)
 	defer par.Release(got2)
 
-	wantFair := maxProcs/2 - 1
-	require.Equal(t, wantFair, got1, "first prover must be capped to fair share")
-	require.Equal(t, wantFair, got2, "second prover must also receive its fair share without starvation")
+	wantFair1 := (maxProcs+1)/2 - 1
+	wantFair2 := maxProcs/2 - 1
+	require.Equal(t, wantFair1, got1, "first prover must be capped to ceil fair share")
+	require.Equal(t, wantFair2, got2, "second prover must also receive its fair share without starvation")
+}
+
+func TestClaimFractionalRemainder(t *testing.T) {
+	maxProcs := runtime.GOMAXPROCS(0)
+	if maxProcs < 4 {
+		t.Skip("requires GOMAXPROCS >= 4")
+	}
+
+	// Simulate W = maxProcs - 1 provers: 1 remainder core should be claimable
+	// instead of idling, while total granted extras never exceed 1.
+	provers := maxProcs - 1
+	for range provers {
+		par.Enter()
+	}
+	defer func() {
+		for range provers {
+			par.Leave()
+		}
+	}()
+
+	got1 := par.Claim(maxProcs)
+	defer par.Release(got1)
+	got2 := par.Claim(maxProcs)
+	defer par.Release(got2)
+
+	require.Equal(t, 1, got1, "first prover should claim the single idle remainder core")
+	require.Equal(t, 0, got2, "no further cores remain after remainder is claimed")
 }

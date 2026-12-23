@@ -50,6 +50,7 @@ var (
 	benchWHIRLogInvRate   = flag.Int("whir_log_inv_rate", 0, "override WHIR log2(1/ρ) for hyperplonk / hyperplonk-johnson (0 = default 3; supported: 1, 2, 3)")
 	benchMaskPool         = flag.Int("mask_pool", 0, "optional offline WHIR mask pool capacity for hyperplonk (0 = disabled)")
 	benchOctopus          = flag.Bool("octopus", false, "optional Octopus batched Merkle multi-proofs (versionV9 compact wire format) for hyperplonk")
+	benchMaxProvers       = flag.Int("max_provers", 0, "optional proveSem admission cap for hyperplonk (0 = GOMAXPROCS)")
 )
 
 func benchmarkProofSystem() (string, error) {
@@ -87,6 +88,7 @@ func curveFromCaseID(id mathlib.CurveID) (ecc.ID, error) {
 func transferBenchmarkConfigurations(cases []benchmark2.TestCase) (map[uint64]*testutils.SetupConfigurations, error) {
 	backend.SetHyperPlonkMaskPoolCapacity(*benchMaskPool)
 	backend.SetHyperPlonkOctopusProofs(*benchOctopus)
+	backend.SetHyperPlonkMaxConcurrentProvers(*benchMaxProvers)
 	proofSystem, err := benchmarkProofSystem()
 	if err != nil {
 		return nil, err

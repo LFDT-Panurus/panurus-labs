@@ -216,3 +216,104 @@ cd x/token/core/zkatsnark && \
   go test ./nogh/v1/crypto/internal/hyperplonk/bn254 -run='^$' -bench='Benchmark(Prove|Verify)16' -benchtime=10s -count=3 && \
   go test -tags metal ./nogh/v1/crypto/internal/hyperplonk/bn254 -run='^$' -bench='Benchmark(Prove|Verify)16' -benchtime=10s -count=3
 ```
+
+---
+
+## 6. Reproducing Intel Xeon Sapphire Rapids (`amd64`) Benchmarks & Regenerating Plots
+
+The authoritative `amd64` scaling figures under `docs/drivers/images/` are generated from raw `30s`/step sequential
+unprofiled logs archived on the Intel Xeon Sapphire Rapids benchmark machine (32 vCPUs / 16 physical cores,
+AVX-512F/BW/VL/IFMA52/VBMI2 + SHA-NI + ADX/BMI2).
+
+### Remote Directory Layout & Naming Conventions
+
+On the benchmark host (`PERF_HOST`, accessed with `PERF_SSH_KEY`), repositories and raw logs follow a fixed layout:
+
+- **Workspace:** `~/panurus-labs/x/token/core/zkatsnark/`
+- **Archived raw logs:** `~/baseline-results/<milestone>/`
+  - Historical milestones already archived: `0a1c9fa-sapphire-rapids`, `amd64-asm-sapphire-rapids`,
+    `amd64-ifma52-r3-sapphire-rapids` through `amd64-ifma52-r12-sapphire-rapids`.
+  - New optimization waves should be stored under `~/baseline-results/amd64-ifma52-r<N>-sapphire-rapids/`.
+- **Required files per milestone directory:**
+  - `prover_sha256-compact_johnson_rate1.txt`
+  - `prover_sha256-compact_johnson_rate2.txt`
+  - `verifier_sha256-compact_johnson_rate2.txt`
+  - Optional: `microbench_prove_verify16.txt` and separate `.prof` files (`r1_w1_cpu.prof`, `r1_w24_cpu.prof`, etc.).
+
+### Step-by-Step Remote Run & Plot Regeneration
+
+Set `PERF_HOST` (e.g. `user@host`) and `PERF_SSH_KEY` (path to the SSH private key) in your shell:
+
+```bash
+export PERF_HOST="user@<sapphire-rapids-host>"
+export PERF_SSH_KEY="~/.ssh/perf_machine"
+export SSH_OPTS="-n -i $PERF_SSH_KEY -o ServerAliveInterval=30 -o ServerAliveCountMax=6"
+export MILESTONE="amd64-ifma52-r13-sapphire-rapids"
+```
+
+1. **Sync `zkatsnark` to the remote host:**
+   ```bash
+   rsync -az --exclude='.git' --exclude='plan.md' \
+     -e "ssh -i $PERF_SSH_KEY -o ServerAliveInterval=30 -o ServerAliveCountMax=6" \
+     x/token/core/zkatsnark/ "$PERF_HOST:~/panurus-labs/x/token/core/zkatsnark/"
+   ```
+
+2. **Verify correctness on `amd64` (`-race` and `-tags purego`):**
+   ```bash
+   ssh $SSH_OPTS "$PERF_HOST" 'export PATH=$PATH:/usr/local/go/bin && cd ~/panurus-labs/x/token/core/zkatsnark && \
+     go test -race -count=1 ./nogh/v1/crypto/internal/hyperplonk/internal/frvec/... \
+       ./nogh/v1/crypto/internal/hyperplonk/internal/whir/... \
+       ./nogh/v1/crypto/internal/hyperplonk/internal/cbip/... \
+       ./nogh/v1/crypto/internal/hyperplonk/internal/piop/... \
+       ./nogh/v1/crypto/backend/... && \
+     go test -tags purego -count=1 ./nogh/v1/crypto/internal/hyperplonk/internal/frvec/... \
+       ./nogh/v1/crypto/internal/hyperplonk/internal/whir/... \
+       ./nogh/v1/crypto/internal/hyperplonk/internal/cbip/...'
+   ```
+
+3. **Run the authoritative sequential unprofiled `30s`/step sweep (~12 min total):**
+   ```bash
+   ssh $SSH_OPTS "$PERF_HOST" "export PATH=\$PATH:/usr/local/go/bin && cd ~/panurus-labs/x/token/core/zkatsnark && \
+     OUT=~/baseline-results/$MILESTONE && mkdir -p \"\$OUT\" && \
+     go test -v -count=1 -timeout=40m ./nogh/v1 \
+       -run='^TestParallelBenchmarkTransferServiceTransfer\$' \
+       -proof_system=hyperplonk-johnson -commitment_scheme=sha256-compact -native_lookups \
+       -whir_log_inv_rate=1 -bits=64 -curves=BN254 -num_inputs=2 -num_outputs=2 \
+       -workers=1,2,4,8,16,24,32 -duration=30s > \"\$OUT/prover_sha256-compact_johnson_rate1.txt\" 2>&1 && \
+     go test -v -count=1 -timeout=40m ./nogh/v1 \
+       -run='^TestParallelBenchmarkTransferServiceTransfer\$' \
+       -proof_system=hyperplonk-johnson -commitment_scheme=sha256-compact -native_lookups \
+       -whir_log_inv_rate=2 -bits=64 -curves=BN254 -num_inputs=2 -num_outputs=2 \
+       -workers=1,2,4,8,16,24,32 -duration=30s > \"\$OUT/prover_sha256-compact_johnson_rate2.txt\" 2>&1 && \
+     go test -v -count=1 -timeout=40m ./nogh/v1/validator \
+       -run='^TestParallelBenchmarkValidatorTransfer\$' \
+       -proof_system=hyperplonk-johnson -commitment_scheme=sha256-compact -native_lookups \
+       -whir_log_inv_rate=2 -bits=64 -curves=BN254 -num_inputs=2 -num_outputs=2 \
+       -workers=1,2,4,8,16,24,32 -duration=30s > \"\$OUT/verifier_sha256-compact_johnson_rate2.txt\" 2>&1"
+   ```
+   > **Cloud-VM Host Variance Check:** Always inspect `verifier_sha256-compact_johnson_rate2.txt` alongside prover
+   > results. When verifier code is untouched, any >1.5% shift or CV spike in the verifier run signals shared-host
+   > noisy-neighbor / DRAM-bandwidth contention on the VPC VM; verify with `vmstat 1 2` and re-run on a quiet window
+   > before making accept/reject calls on marginal high-`W` deltas.
+
+4. **Sync raw logs locally and regenerate all 3 plots under `docs/drivers/images/`:**
+   ```bash
+   mkdir -p /tmp/zkatsnark-baseline-results
+   rsync -az -e "ssh -i $PERF_SSH_KEY -o ServerAliveInterval=30 -o ServerAliveCountMax=6" \
+     "$PERF_HOST:~/baseline-results/" /tmp/zkatsnark-baseline-results/
+
+   # If adding a new milestone r<N>, append its folder/label entry to PROVER_MILESTONES
+   # (and VERIFIER_MILESTONES) in x/token/core/zkatsnark/scripts/plot_amd64_scaling.py first.
+   uv run --with matplotlib python3 x/token/core/zkatsnark/scripts/plot_amd64_scaling.py \
+     --data-dir /tmp/zkatsnark-baseline-results \
+     --out-dir docs/drivers/images
+   ```
+   This regenerates:
+   - `docs/drivers/images/zkatsnark-amd64-prover-rate1-w-scaling.png`
+   - `docs/drivers/images/zkatsnark-amd64-prover-rate2-w-scaling.png`
+   - `docs/drivers/images/zkatsnark-amd64-verifier-rate2-w-scaling.png`
+
+5. **Validate documentation build (strict mode):**
+   ```bash
+   make docs
+   ```

@@ -74,6 +74,7 @@ type poolWorker struct {
 var (
 	activeWorkers atomic.Int64
 	activeProvers atomic.Int64
+	activeMasks   atomic.Int64
 	poolOnce      sync.Once
 	poolWorkers   []poolWorker
 	jobPool       = sync.Pool{
@@ -163,6 +164,39 @@ func Leave() {
 	activeProvers.Add(-1)
 }
 
+// ActiveProvers returns the number of goroutines currently inside an
+// Enter/Leave region.
+func ActiveProvers() int {
+	return int(activeProvers.Load())
+}
+
+// TryClaimMask reserves a background mask-commit slot if activeProvers +
+// activeMasks < GOMAXPROCS. Unlike Claim(1), it ignores transient par.Range
+// workers so concurrent provers get deterministic mask overlap instead of
+// losing a lottery to another prover's short par.Range call. Pair a true
+// return with ReleaseMask.
+func TryClaimMask() bool {
+	limit := int64(runtime.GOMAXPROCS(0))
+	for {
+		p := activeProvers.Load()
+		m := activeMasks.Load()
+		if p*2 > limit || p+m >= limit {
+			return false
+		}
+		if activeMasks.CompareAndSwap(m, m+1) {
+			activeWorkers.Add(1)
+
+			return true
+		}
+	}
+}
+
+// ReleaseMask releases a slot previously obtained from TryClaimMask.
+func ReleaseMask() {
+	activeWorkers.Add(-1)
+	activeMasks.Add(-1)
+}
+
 // Suspend temporarily releases one active CPU worker slot while the calling
 // goroutine blocks on external work (such as GPU execution), allowing other
 // concurrent provers to claim the idle core. Pair with Resume.
@@ -190,16 +224,17 @@ func Resume(suspended bool) {
 
 // Claim reserves up to want additional worker slots from the GOMAXPROCS budget
 // and returns the number granted (0..want). When multiple provers are active
-// concurrently (Enter > 1), each prover is capped to its fair share
-// (GOMAXPROCS/activeProvers - 1) so one prover cannot starve siblings and
-// inflate tail latency / CV. Pair with Release.
+// concurrently (Enter > 1), each prover is capped to its fractional fair share
+// (ceil(GOMAXPROCS/activeProvers) - 1) so no prover can starve siblings while
+// still allowing remainder cores (when GOMAXPROCS % activeProvers != 0) to be
+// utilized instead of idling. Pair with Release.
 func Claim(want int) int {
 	if want <= 0 {
 		return 0
 	}
 	limit := int64(runtime.GOMAXPROCS(0))
 	if provers := activeProvers.Load(); provers > 1 {
-		fairExtra := max(int64(0), limit/provers-1)
+		fairExtra := max(int64(0), (limit+provers-1)/provers-1)
 		if int64(want) > fairExtra {
 			want = int(fairExtra)
 		}
@@ -315,7 +350,7 @@ func Workers() int {
 	limit := int64(runtime.GOMAXPROCS(0))
 	avail := limit - activeWorkers.Load()
 	if provers := activeProvers.Load(); provers > 1 {
-		fair := max(int64(1), limit/provers)
+		fair := max(int64(1), (limit+provers-1)/provers)
 		avail = min(avail, fair)
 	}
 	if avail <= 1 {

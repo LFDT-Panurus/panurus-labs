@@ -769,13 +769,13 @@ func TestSaltedLeaves(t *testing.T) {
 	k := p.Rounds[0].Fold
 	leaf := c1.leaf(k, 3)
 	nb := p.Rounds[0].Leaves()
-	if !verifyPath(c1.Root, nb, 3, leaf, c1.saltBuf[3*SaltSize:4*SaltSize], c1.tree.path(3)) {
+	if !verifyPath(c1.Root, nb, 3, leaf, c1.leafSalt(3), c1.tree.path(3)) {
 		t.Fatal("honest salted opening rejected")
 	}
 	if verifyPath(c1.Root, nb, 3, leaf, nil, c1.tree.path(3)) {
 		t.Fatal("opened without the salt")
 	}
-	if verifyPath(c1.Root, nb, 3, leaf, c1.saltBuf[4*SaltSize:5*SaltSize], c1.tree.path(3)) {
+	if verifyPath(c1.Root, nb, 3, leaf, c1.leafSalt(4), c1.tree.path(3)) {
 		t.Fatal("opened with another salt")
 	}
 	// end to end: a salted commitment opens under VerifyBatch only when declared salted
