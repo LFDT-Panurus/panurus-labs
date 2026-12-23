@@ -861,6 +861,41 @@ func BenchmarkFoldRange(b *testing.B) {
 	}
 }
 
+func TestInnerProdEq52(t *testing.T) {
+	var qMinusOne fr.Element
+	qMinusOne.SetOne().Neg(&qMinusOne)
+	for _, n := range []int{0, 1, 7, 8, 9, 16, 19, 128, 256, 517} {
+		a := make([]fr.Element, n)
+		eq := make([]fr.Element, n)
+		tab := make([]fr.Element, 4*n)
+		for i := range n {
+			switch i % 5 {
+			case 0:
+				a[i].SetZero()
+				eq[i] = qMinusOne
+			case 1:
+				a[i] = qMinusOne
+				eq[i] = qMinusOne
+			default:
+				_, err := a[i].SetRandom()
+				require.NoError(t, err)
+				_, err = eq[i].SetRandom()
+				require.NoError(t, err)
+			}
+			for c := range 4 {
+				_, err := tab[4*i+c].SetRandom()
+				require.NoError(t, err)
+			}
+		}
+		eq52 := make([]uint64, 5*(n&^7))
+		ToSOA52(eq52, eq)
+		require.Equal(t, innerProdGeneric(a, eq), InnerProdEq52(a, eq52, eq), "InnerProdEq52 n=%d", n)
+		for c := range 4 {
+			require.Equal(t, innerProdStrided4Generic(tab, eq, c), InnerProdStrided4Eq52(tab, eq52, eq, c), "InnerProdStrided4Eq52 n=%d col=%d", n, c)
+		}
+	}
+}
+
 func BenchmarkInnerProdMaskedCols(b *testing.B) {
 	const n = 1024
 	tab := make([]fr.Element, 4*n)

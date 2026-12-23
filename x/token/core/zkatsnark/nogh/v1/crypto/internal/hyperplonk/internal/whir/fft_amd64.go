@@ -86,6 +86,9 @@ func subVecInPlaceAsm(dst, src *fr.Element, n int)
 func addScaledVecAsm(dst, src, scalar *fr.Element, n int)
 
 //go:noescape
+func addScaledVecIFMAAsm(dst, src, scalar *fr.Element, n int)
+
+//go:noescape
 func addScaledVec2Asm(dst, s0, c0, s1, c1 *fr.Element, n int)
 
 //go:noescape
@@ -252,15 +255,52 @@ func difStageRadix4LazyRangeStage(a []fr.Element, twiddles [][]fr.Element, stage
 	difStageRadix4LazyRange(a, twiddles[stage], twiddles[stage+1], start, count)
 }
 
+const soaMaxElems = 4096
+
+type fftScratch struct {
+	soa     [5 * soaMaxElems]uint64
+	maxUsed int
+}
+
 var soa4096Pool = sync.Pool{
 	New: func() any {
-		return new([5 * 4096]uint64)
+		return new(fftScratch)
 	},
 }
 
+func getFFTScratch() *fftScratch {
+	if !hasAVX512IFMA {
+		return nil
+	}
+
+	return soa4096Pool.Get().(*fftScratch)
+}
+
+func putFFTScratch(sc *fftScratch) {
+	if sc == nil {
+		return
+	}
+	if sc.maxUsed > 0 {
+		clear(sc.soa[:5*sc.maxUsed])
+		sc.maxUsed = 0
+	}
+	soa4096Pool.Put(sc)
+}
+
+func fftMinPeeledSubSize(_ int) int {
+	return 4096
+}
+
 func difFFTLazy(a []fr.Element, twiddles [][]fr.Element, stage int) {
+	difFFTLazyWithHash(a, twiddles, stage, nil, nil)
+}
+
+func difFFTLazyWithHash(a []fr.Element, twiddles [][]fr.Element, stage int, sc *fftScratch, onLeafBlock func(blockOff, blockLen int)) {
 	if !hasAMD64ADX {
 		difFFTLazyGeneric(a, twiddles, stage)
+		if onLeafBlock != nil {
+			onLeafBlock(0, len(a))
+		}
 
 		return
 	}
@@ -270,34 +310,31 @@ func difFFTLazy(a []fr.Element, twiddles [][]fr.Element, stage int) {
 	}
 	if hasAVX512IFMA && n >= 32 {
 		if tw52 := getTwiddles52(twiddles); tw52 != nil {
-			soa := soa4096Pool.Get().(*[5 * 4096]uint64)
-			difFFTLazySOARec(a, twiddles, tw52, stage, soa)
-			clear(soa[:])
-			soa4096Pool.Put(soa)
+			owned := false
+			if sc == nil {
+				sc = soa4096Pool.Get().(*fftScratch)
+				owned = true
+			}
+			used := min(n, soaMaxElems)
+			if used > sc.maxUsed {
+				sc.maxUsed = used
+			}
+			difFFTLazySOARec(a, 0, twiddles, tw52, stage, &sc.soa, onLeafBlock)
+			if owned {
+				putFFTScratch(sc)
+			}
 
 			return
 		}
 	}
 	difFFTLazyLegacy(a, twiddles, stage)
+	if onLeafBlock != nil {
+		onLeafBlock(0, len(a))
+	}
 }
 
-func difFFTLazySOARec(a []fr.Element, twiddles [][]fr.Element, tw52 [][]uint64, stage int, soa *[5 * 4096]uint64) {
+func difFFTLazySOABase(a []fr.Element, soa []uint64, twiddles [][]fr.Element, tw52 [][]uint64, stage int) {
 	n := len(a)
-	if n > 4096 {
-		q := n >> 2
-		_ = twiddles[stage][2*q-1]
-		_ = twiddles[stage+1][q-1]
-		difStageRadix4LazyRangeTw52IFMAAsm(&a[0], &tw52[stage][0], &tw52[stage+1][0], q<<5, 0, q)
-		difFFTLazySOARec(a[0:q], twiddles, tw52, stage+2, soa)
-		difFFTLazySOARec(a[q:2*q], twiddles, tw52, stage+2, soa)
-		difFFTLazySOARec(a[2*q:3*q], twiddles, tw52, stage+2, soa)
-		difFFTLazySOARec(a[3*q:4*q], twiddles, tw52, stage+2, soa)
-
-		return
-	}
-	// n <= 4096 and n >= 32: convert AoS -> AoSoA-8 once, run all stages in L2-resident SOA,
-	// and convert/reduce back into AoS in the final stage.
-	aosToSOA52Asm(&soa[0], &a[0], n)
 	s := stage
 	blk := n
 	for blk >= 16 {
@@ -321,6 +358,46 @@ func difFFTLazySOARec(a []fr.Element, twiddles [][]fr.Element, tw52 [][]uint64, 
 	}
 	_ = twiddles[s][1]
 	difLastTwoStagesReduceFromSOAIFMAAsm(&a[0], &soa[0], &twiddles[s][1], n)
+}
+
+func difFFTLazySOARec(a []fr.Element, baseOff int, twiddles [][]fr.Element, tw52 [][]uint64, stage int, soa *[5 * soaMaxElems]uint64, onLeafBlock func(blockOff, blockLen int)) {
+	n := len(a)
+	if n > soaMaxElems {
+		q := n >> 2
+		_ = twiddles[stage][2*q-1]
+		_ = twiddles[stage+1][q-1]
+		difStageRadix4LazyRangeTw52IFMAAsm(&a[0], &tw52[stage][0], &tw52[stage+1][0], q<<5, 0, q)
+		difFFTLazySOARec(a[0:q], baseOff, twiddles, tw52, stage+2, soa, onLeafBlock)
+		difFFTLazySOARec(a[q:2*q], baseOff+q, twiddles, tw52, stage+2, soa, onLeafBlock)
+		difFFTLazySOARec(a[2*q:3*q], baseOff+2*q, twiddles, tw52, stage+2, soa, onLeafBlock)
+		difFFTLazySOARec(a[3*q:4*q], baseOff+3*q, twiddles, tw52, stage+2, soa, onLeafBlock)
+
+		return
+	}
+	// n <= 4096 and n >= 32: convert AoS -> AoSoA-8 once into the 160 KiB
+	// L2-resident SOA buffer, run top radix-4 stages down to blk <= 1024, then
+	// finish each 1024-elem (40 KiB < 48 KiB L1D) sub-block depth-first.
+	// Invoke onLeafBlock once for the entire n-element (<= 128 KiB) block while
+	// it stays hot in private L2 so hashBitRevLeaves16AVX512 amortizes its
+	// 18 KiB stack-frame initialization over 256 leaves instead of 16.
+	aosToSOA52Asm(&soa[0], &a[0], n)
+	s := stage
+	blk := n
+	for blk > 1024 {
+		q := blk >> 2
+		_ = twiddles[s][2*q-1]
+		_ = twiddles[s+1][q-1]
+		numBlocks := n / blk
+		difStageRadix4SOAIFMAAsm(&soa[0], &tw52[s][0], &tw52[s+1][0], q*40, q, numBlocks)
+		blk >>= 2
+		s += 2
+	}
+	for bi := 0; bi < n; bi += blk {
+		difFFTLazySOABase(a[bi:bi+blk], soa[bi*5:(bi+blk)*5], twiddles, tw52, s)
+	}
+	if onLeafBlock != nil {
+		onLeafBlock(baseOff, n)
+	}
 }
 
 func difFFTLazyLegacy(a []fr.Element, twiddles [][]fr.Element, stage int) {
@@ -375,7 +452,13 @@ func difFFTLazyLegacy(a []fr.Element, twiddles [][]fr.Element, stage int) {
 func subVec4InPlaceAsm(q0, q1, q2, q3 *fr.Element, n int)
 
 //go:noescape
+func subVec4InPlaceAVX512Asm(q0, q1, q2, q3 *fr.Element, n int)
+
+//go:noescape
 func copySub4Asm(c0, c1, c2, c3, t0, t1, t2, t3 *fr.Element, n int)
+
+//go:noescape
+func copySub4AVX512Asm(c0, c1, c2, c3, t0, t1, t2, t3 *fr.Element, n int)
 
 func subVecInPlace(dst, src []fr.Element) {
 	if len(dst) > 0 {
@@ -390,6 +473,15 @@ func subVec4InPlace(q0, q1, q2, q3 []fr.Element) {
 		_ = q1[n-1]
 		_ = q2[n-1]
 		_ = q3[n-1]
+		if hasAVX512IFMA && n >= 8 {
+			n8 := n &^ 7
+			subVec4InPlaceAVX512Asm(&q0[0], &q1[0], &q2[0], &q3[0], n8)
+			if n > n8 {
+				subVec4InPlaceAsm(&q0[n8], &q1[n8], &q2[n8], &q3[n8], n-n8)
+			}
+
+			return
+		}
 		subVec4InPlaceAsm(&q0[0], &q1[0], &q2[0], &q3[0], n)
 	}
 }
@@ -404,6 +496,15 @@ func copySub4(c0, c1, c2, c3, t0, t1, t2, t3 []fr.Element) {
 		_ = t1[n-1]
 		_ = t2[n-1]
 		_ = t3[n-1]
+		if hasAVX512IFMA && n >= 8 {
+			n8 := n &^ 7
+			copySub4AVX512Asm(&c0[0], &c1[0], &c2[0], &c3[0], &t0[0], &t1[0], &t2[0], &t3[0], n8)
+			if n > n8 {
+				copySub4Asm(&c0[n8], &c1[n8], &c2[n8], &c3[n8], &t0[n8], &t1[n8], &t2[n8], &t3[n8], n-n8)
+			}
+
+			return
+		}
 		copySub4Asm(&c0[0], &c1[0], &c2[0], &c3[0], &t0[0], &t1[0], &t2[0], &t3[0], n)
 	}
 }
@@ -420,10 +521,23 @@ func addScaledVec(dst, src []fr.Element, scalar *fr.Element) {
 
 		return
 	}
-	if len(dst) > 0 {
-		_ = src[len(dst)-1]
-		addScaledVecAsm(&dst[0], &src[0], scalar, len(dst))
+	n := len(dst)
+	if n == 0 {
+		return
 	}
+	if len(src) < n {
+		panic("whir: addScaledVec source slice too short")
+	}
+	if hasAVX512IFMA && n >= 8 {
+		n8 := n &^ 7
+		addScaledVecIFMAAsm(&dst[0], &src[0], scalar, n8)
+		if n > n8 {
+			addScaledVecAsm(&dst[n8], &src[n8], scalar, n-n8)
+		}
+
+		return
+	}
+	addScaledVecAsm(&dst[0], &src[0], scalar, n)
 }
 
 func addScaledVec2(dst, s0 []fr.Element, c0 *fr.Element, s1 []fr.Element, c1 *fr.Element) {

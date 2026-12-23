@@ -571,10 +571,10 @@ func encodeBitRevAndHashCPUSaltOrderMode(table polynomial.MultiLin, logDomain, f
 				}
 			}
 		}
-		if nbBlocks < 4 || workers <= 1 {
+		if nbBlocks < 2 || workers <= 1 {
 			runBottom(0, nbBlocks)
 		} else {
-			par.Range(nbBlocks, 2, runBottom)
+			par.Range(nbBlocks, 1, runBottom)
 		}
 	}
 	if n > 1 {
@@ -590,16 +590,52 @@ func encodeBitRevAndHashCPUSaltOrderMode(table polynomial.MultiLin, logDomain, f
 		for 1<<k < numBlocks {
 			k++
 		}
-		expandPrunedCosetsMode(coeffs, n, logDomain, k, stdForm && !fuseFromMontInBottom, serial)
-		// When numBlocks < 2*workers (e.g. logInvRate=1 has only 2 blocks),
-		// peel 1-2 parallel radix-4 stages so all cores participate in both
-		// the top butterflies and the L2-resident sub-FFTs + fused hashing.
 		subBlocks := numBlocks
 		subSize := n
 		subStage := 0
+		if hasRadix4Range && k == 1 && n >= 1024 && (!stdForm || fuseFromMontInBottom) && len(subTwiddles) >= 2 {
+			// Fuse k=1 coset expansion (coeffs[n:2n] = coeffs[0:n] * twTop)
+			// with the top radix-4 DIF stage of both blocks in 128-butterfly
+			// (32 KiB < 48 KiB L1D) tiles, eliminating 1 barrier and 32 MiB/commit
+			// of DRAM round-trip traffic for both parallel (W=1..16) and serial (W=32).
+			q := n >> 2
+			twTop := twiddlePrefix(logDomain, n)
+			runFusedCosetStage0 := func(start, end int) {
+				const tile = 128
+				for off := start; off < end; off += tile {
+					tEnd := min(off+tile, end)
+					if off == 0 {
+						coeffs[n] = coeffs[0]
+						if tEnd > 1 {
+							mulVecLazy(coeffs[n+1:n+tEnd], coeffs[1:tEnd], twTop[1:tEnd])
+						}
+					} else {
+						mulVecLazy(coeffs[n+off:n+tEnd], coeffs[off:tEnd], twTop[off:tEnd])
+					}
+					mulVecLazy(coeffs[n+q+off:n+q+tEnd], coeffs[q+off:q+tEnd], twTop[q+off:q+tEnd])
+					mulVecLazy(coeffs[n+2*q+off:n+2*q+tEnd], coeffs[2*q+off:2*q+tEnd], twTop[2*q+off:2*q+tEnd])
+					mulVecLazy(coeffs[n+3*q+off:n+3*q+tEnd], coeffs[3*q+off:3*q+tEnd], twTop[3*q+off:3*q+tEnd])
+					difStageRadix4LazyRangeStage(coeffs[0:n], subTwiddles, 0, off, tEnd-off)
+					difStageRadix4LazyRangeStage(coeffs[n:2*n], subTwiddles, 0, off, tEnd-off)
+				}
+			}
+			if serial || par.Workers() <= 1 || q < 2*1024 {
+				runFusedCosetStage0(0, q)
+			} else {
+				par.Range(q, 1024, runFusedCosetStage0)
+			}
+			subBlocks = 8
+			subSize = q
+			subStage = 2
+		} else {
+			expandPrunedCosetsMode(coeffs, n, logDomain, k, stdForm && !fuseFromMontInBottom, serial)
+		}
+		// When numBlocks < 2*workers, peel 1-2 parallel radix-4 stages so all
+		// cores participate in both the top butterflies and the L2-resident
+		// sub-FFTs + fused L1D leaf hashing.
 		if hasRadix4Range && !serial {
 			if w := par.Workers(); w > 1 {
-				minSubSize := max(4096, 1<<foldK)
+				minSubSize := max(fftMinPeeledSubSize(w), 1<<foldK)
 				for subBlocks < 4*w && subSize >= 4*minSubSize && subStage+1 < len(subTwiddles) {
 					q := subSize >> 2
 					totalButterflies := subBlocks * q
@@ -619,24 +655,32 @@ func encodeBitRevAndHashCPUSaltOrderMode(table polynomial.MultiLin, logDomain, f
 			}
 		}
 		fuseHash := level != nil && subSize >= (1<<foldK)
+		fuseInL2 := fuseHash && (1<<foldK) <= 4096
 		leavesPerBlock := subSize >> foldK
 		logNb := logDomain - foldK
-		if serial || subBlocks < 2 || par.Workers() <= 1 {
-			for b := range subBlocks {
-				difFFTLazy(coeffs[b*subSize:(b+1)*subSize], subTwiddles, subStage)
-				if fuseHash {
+		runSubBlocks := func(start, end int) {
+			sc := getFFTScratch()
+			defer putFFTScratch(sc)
+			for b := start; b < end; b++ {
+				var onLeaf func(blockOff, blockLen int)
+				if fuseInL2 {
+					blockBase := b * subSize
+					onLeaf = func(blockOff, blockLen int) {
+						lStart := (blockBase + blockOff) >> foldK
+						lEnd := lStart + (blockLen >> foldK)
+						hashBitRevBlockWithSaltOrder(level, coeffs, foldK, logNb, lStart, lEnd, saltBuf, stdForm, saltBitRev)
+					}
+				}
+				difFFTLazyWithHash(coeffs[b*subSize:(b+1)*subSize], subTwiddles, subStage, sc, onLeaf)
+				if fuseHash && !fuseInL2 {
 					hashBitRevBlockWithSaltOrder(level, coeffs, foldK, logNb, b*leavesPerBlock, (b+1)*leavesPerBlock, saltBuf, stdForm, saltBitRev)
 				}
 			}
+		}
+		if serial || subBlocks < 2 || par.Workers() <= 1 {
+			runSubBlocks(0, subBlocks)
 		} else {
-			par.Range(subBlocks, 1, func(start, end int) {
-				for b := start; b < end; b++ {
-					difFFTLazy(coeffs[b*subSize:(b+1)*subSize], subTwiddles, subStage)
-					if fuseHash {
-						hashBitRevBlockWithSaltOrder(level, coeffs, foldK, logNb, b*leavesPerBlock, (b+1)*leavesPerBlock, saltBuf, stdForm, saltBitRev)
-					}
-				}
-			})
+			par.Range(subBlocks, 1, runSubBlocks)
 		}
 		if level != nil && !fuseHash {
 			hashBitRevBlockWithSaltOrder(level, coeffs, foldK, logNb, 0, size>>foldK, saltBuf, stdForm, saltBitRev)

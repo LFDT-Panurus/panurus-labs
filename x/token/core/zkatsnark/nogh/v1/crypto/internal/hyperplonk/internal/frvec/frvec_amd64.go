@@ -689,12 +689,65 @@ func logUpBuildLeavesKernel(dstQ, id, col1, col2 []fr.Element, beta, gamma *fr.E
 }
 
 //go:noescape
+func toSOA52IFMAAsm(dst *uint64, src *fr.Element, n int)
+
+//go:noescape
+func innerProdEq52IFMAAsm(a *fr.Element, eq52 *uint64, n int, out *fr.Element)
+
+//go:noescape
+func innerProdStrided4Eq52IFMAAsm(t *fr.Element, eq52 *uint64, n int, out *fr.Element)
+
+func hasPreconvEq52Kernel() bool { return hasAVX512IFMA }
+
+func toSOA52Kernel(dst []uint64, src []fr.Element, n8 int) {
+	if hasAVX512IFMA && n8 > 0 {
+		toSOA52IFMAAsm(&dst[0], &src[0], n8)
+	}
+}
+
+func innerProdEq52Kernel(a []fr.Element, eq52 []uint64, eqOrig []fr.Element) fr.Element {
+	n := len(a)
+	if hasAVX512IFMA && n >= 8 && len(eq52) >= 5*(n&^7) {
+		n8 := n &^ 7
+		var out fr.Element
+		innerProdEq52IFMAAsm(&a[0], &eq52[0], n8, &out)
+		if n > n8 {
+			var tail fr.Element
+			innerProdAsm(&a[n8], &eqOrig[n8], n-n8, &tail)
+			out.Add(&out, &tail)
+		}
+
+		return out
+	}
+
+	return innerProdKernel(a, eqOrig)
+}
+
+func innerProdStrided4Eq52Kernel(t []fr.Element, eq52 []uint64, eqOrig []fr.Element, col int) fr.Element {
+	n := len(eqOrig)
+	if hasAVX512IFMA && n >= 8 && len(eq52) >= 5*(n&^7) {
+		n8 := n &^ 7
+		var out fr.Element
+		innerProdStrided4Eq52IFMAAsm(&t[col], &eq52[0], n8, &out)
+		if n > n8 {
+			var tail fr.Element
+			innerProdStrided4Asm(&t[4*n8+col], &eqOrig[n8], n-n8, &tail)
+			out.Add(&out, &tail)
+		}
+
+		return out
+	}
+
+	return innerProdStrided4Kernel(t, eqOrig, col)
+}
+
+//go:noescape
 func memclrNTAsm(ptr *fr.Element, n int)
 
 func clearKernel(s []fr.Element) {
-	// Use non-temporal streaming stores (VMOVNTDQ + SFENCE) only for buffers >= 2 MiB
-	// (65536 fr.Elements) that exceed private L2 cache, avoiding DRAM RFO reads on
-	// multi-MiB codewords while keeping smaller pooled buffers warm in L2/L3.
+	// Use non-temporal streaming stores (VMOVNTDQ + SFENCE) for buffers >= 2 MiB
+	// (65536 fr.Elements) so zeroing large codewords/wire slabs never evicts
+	// hot preprocessed tables from L2/L3 or triggers DRAM RFO reads.
 	if hasAVX512IFMA && len(s) >= 65536 {
 		memclrNTAsm(&s[0], len(s))
 

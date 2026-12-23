@@ -1038,12 +1038,16 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 		}
 	}
 
-	// Remaining forms: evaluate sequentially so each dense form's addForms and
-	// innerProductMultiMeta receive all available workers instead of starving
-	// behind already-handled forms in an outer par.Range.
-	subTables := make([]polynomial.MultiLin, 0, len(tables))
-	subMetas := make([]polyMeta, 0, len(tables))
-	subIdx := make([]int, 0, len(tables))
+	// Remaining forms: collect dense forms and evaluate them together in a
+	// single L1D-tiled pass over tables so each table is read from DRAM once
+	// across all dense forms and each w[d] is converted to radix-2^52 once per tile.
+	type denseBatchItem struct {
+		formIdx   int
+		knownMask uint64
+		w         polynomial.MultiLin
+	}
+	var denseBatchBuf [8]denseBatchItem
+	denseBatch := denseBatchBuf[:0]
 	for k := range forms {
 		if handled[k] {
 			continue
@@ -1064,9 +1068,8 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 				one[0].SetOne()
 				addForms(w, forms[k:k+1], one[:])
 			}
-			subTables = subTables[:0]
-			subMetas = subMetas[:0]
-			subIdx = subIdx[:0]
+			// Evaluate any sparse col-0 polynomials inline; remaining tables
+			// go into the batched dense inner product pass below.
 			for j, t := range tables {
 				if j < 64 && km&(uint64(1)<<uint(j)) != 0 {
 					continue
@@ -1082,24 +1085,9 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 						acc.Add(&acc, &x)
 					}
 					out[j][k] = acc
-
-					continue
-				}
-				subTables = append(subTables, t)
-				subMetas = append(subMetas, m)
-				subIdx = append(subIdx, j)
-			}
-			if len(subTables) > 0 {
-				dots := innerProductMultiMeta(subTables, subMetas, w)
-				for m := range subTables {
-					out[subIdx[m]][k] = dots[m]
 				}
 			}
-			if keepWeights {
-				fw.dense = append(fw.dense, cachedDenseForm{formIdx: k, w: w})
-			} else {
-				putPublicFrSlice(w)
-			}
+			denseBatch = append(denseBatch, denseBatchItem{formIdx: k, knownMask: km, w: w})
 
 			continue
 		}
@@ -1114,11 +1102,152 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 		}
 	}
 
+	if len(denseBatch) > 0 {
+		ws := make([][]fr.Element, len(denseBatch))
+		needMasks := make([]uint64, len(tables))
+		for d, item := range denseBatch {
+			ws[d] = item.w
+			for j := range tables {
+				if j < 64 && item.knownMask&(uint64(1)<<uint(j)) != 0 {
+					continue
+				}
+				m := metas[j]
+				if m.nzStart >= m.nzEnd {
+					continue
+				}
+				if m.colMask == 1 || (j < 64 && sparseCol0Mask&(uint64(1)<<uint(j)) != 0) {
+					continue
+				}
+				if d < 64 {
+					needMasks[j] |= uint64(1) << uint(d)
+				}
+			}
+		}
+		if len(denseBatch) <= 64 {
+			dots := innerProductMultiMetaBatch(tables, metas, needMasks, ws)
+			for d, item := range denseBatch {
+				bit := uint64(1) << uint(d)
+				for j := range tables {
+					if needMasks[j]&bit != 0 {
+						out[j][item.formIdx] = dots[j*len(denseBatch)+d]
+					}
+				}
+			}
+		} else {
+			subTables := make([]polynomial.MultiLin, 0, len(tables))
+			subMetas := make([]polyMeta, 0, len(tables))
+			subIdx := make([]int, 0, len(tables))
+			for _, item := range denseBatch {
+				subTables = subTables[:0]
+				subMetas = subMetas[:0]
+				subIdx = subIdx[:0]
+				for j, t := range tables {
+					if j < 64 && item.knownMask&(uint64(1)<<uint(j)) != 0 {
+						continue
+					}
+					m := metas[j]
+					if m.nzStart >= m.nzEnd {
+						continue
+					}
+					if m.colMask == 1 || (j < 64 && sparseCol0Mask&(uint64(1)<<uint(j)) != 0) {
+						continue
+					}
+					subTables = append(subTables, t)
+					subMetas = append(subMetas, m)
+					subIdx = append(subIdx, j)
+				}
+				if len(subTables) > 0 {
+					dots := innerProductMultiMeta(subTables, subMetas, item.w)
+					for m := range subTables {
+						out[subIdx[m]][item.formIdx] = dots[m]
+					}
+				}
+			}
+		}
+		for _, item := range denseBatch {
+			if keepWeights {
+				fw.dense = append(fw.dense, cachedDenseForm{formIdx: item.formIdx, w: item.w})
+			} else {
+				putPublicFrSlice(item.w)
+			}
+		}
+	}
+
 	if mask != nil {
 		return out[:nbCommitPolys], out[nbCommitPolys], fw
 	}
 
 	return out, nil, fw
+}
+
+// innerProductMultiMetaBatch computes res[j*len(ws)+d] = <tables[j], ws[d]>
+// for every (j, d) with needMasks[j]&(1<<d) != 0 in a single L1D-tiled pass
+// over tables, pre-converting each ws[d] tile to AoSoA-8 radix-2^52 once across
+// all tables.
+func innerProductMultiMetaBatch(tables []polynomial.MultiLin, metas []polyMeta, needMasks []uint64, ws [][]fr.Element) []fr.Element {
+	nbT := len(tables)
+	nbD := len(ws)
+	res := make([]fr.Element, nbT*nbD)
+	if nbT == 0 || nbD == 0 {
+		return res
+	}
+	wLen := len(ws[0])
+	const tile = 256
+	preconv := frvec.HasPreconvEq52()
+	evalRange := func(start, end int, acc []fr.Element) {
+		var w52Buf [5 * tile]uint64
+		for off := start; off < end; off += tile {
+			tEnd := min(off+tile, end)
+			for d := range nbD {
+				bit := uint64(1) << uint(d)
+				wTile := ws[d][off:tEnd]
+				use52 := preconv && len(wTile) >= 8
+				if use52 {
+					frvec.ToSOA52(w52Buf[:], wTile)
+				}
+				for j, t := range tables {
+					if needMasks[j]&bit == 0 {
+						continue
+					}
+					lo := max(off, metas[j].nzStart)
+					hi := min(tEnd, metas[j].nzEnd)
+					if lo >= hi {
+						continue
+					}
+					var dot fr.Element
+					if rel := lo - off; use52 && (rel&7) == 0 && (hi-lo) >= 8 {
+						dot = frvec.InnerProdEq52(t[lo:hi], w52Buf[5*rel:], ws[d][lo:hi])
+					} else {
+						dot = innerProd(t[lo:hi], ws[d][lo:hi])
+					}
+					acc[j*nbD+d].Add(&acc[j*nbD+d], &dot)
+				}
+			}
+		}
+	}
+	if wLen < 2*(1<<12) || par.Workers() <= 1 {
+		evalRange(0, wLen, res)
+
+		return res
+	}
+	var mu sync.Mutex
+	par.Range(wLen, 1<<12, func(start, end int) {
+		var accBuf [64]fr.Element
+		var acc []fr.Element
+		if len(res) <= len(accBuf) {
+			acc = accBuf[:len(res)]
+		} else {
+			acc = make([]fr.Element, len(res))
+		}
+		evalRange(start, end, acc)
+		mu.Lock()
+		for i := range res {
+			res[i].Add(&res[i], &acc[i])
+		}
+		mu.Unlock()
+	})
+
+	return res
 }
 
 // innerProductMultiMeta returns [Σ_i tables[j][i]·w[i]], skipping known-zero
@@ -1212,11 +1341,17 @@ func innerProductStridedGroupOffset(tables []polynomial.MultiLin, metas []polyMe
 	// Montgomery reduction across the full tile.
 	const tile = 256
 	eqLen := len(eq)
+	preconv := frvec.HasPreconvEq52()
 	evalRange := func(start, end int, acc [][4]fr.Element) {
+		var eq52 [5 * tile]uint64
 		for off := start; off < end; off += tile {
 			tEnd := min(off+tile, end)
 			rStart := rowOff + off
 			rEnd := rowOff + tEnd
+			use52 := preconv && (tEnd-off) >= 8
+			if use52 {
+				frvec.ToSOA52(eq52[:], eq[off:tEnd])
+			}
 			for j, t := range tables {
 				mask := needMask[j]
 				if mask == 0 {
@@ -1229,21 +1364,42 @@ func innerProductStridedGroupOffset(tables []polynomial.MultiLin, metas []polyMe
 				}
 				tSub := t[4*lo : 4*hi]
 				eqSub := eq[lo-rowOff : hi-rowOff]
-				if mask&1 != 0 {
-					d := frvec.InnerProdStrided4(tSub, eqSub, 0)
-					acc[j][0].Add(&acc[j][0], &d)
-				}
-				if mask&2 != 0 {
-					d := frvec.InnerProdStrided4(tSub, eqSub, 1)
-					acc[j][1].Add(&acc[j][1], &d)
-				}
-				if mask&4 != 0 {
-					d := frvec.InnerProdStrided4(tSub, eqSub, 2)
-					acc[j][2].Add(&acc[j][2], &d)
-				}
-				if mask&8 != 0 {
-					d := frvec.InnerProdStrided4(tSub, eqSub, 3)
-					acc[j][3].Add(&acc[j][3], &d)
+				relOff := lo - rowOff - off
+				if use52 && (relOff&7) == 0 && (hi-lo) >= 8 {
+					eq52Sub := eq52[5*relOff:]
+					if mask&1 != 0 {
+						d := frvec.InnerProdStrided4Eq52(tSub, eq52Sub, eqSub, 0)
+						acc[j][0].Add(&acc[j][0], &d)
+					}
+					if mask&2 != 0 {
+						d := frvec.InnerProdStrided4Eq52(tSub, eq52Sub, eqSub, 1)
+						acc[j][1].Add(&acc[j][1], &d)
+					}
+					if mask&4 != 0 {
+						d := frvec.InnerProdStrided4Eq52(tSub, eq52Sub, eqSub, 2)
+						acc[j][2].Add(&acc[j][2], &d)
+					}
+					if mask&8 != 0 {
+						d := frvec.InnerProdStrided4Eq52(tSub, eq52Sub, eqSub, 3)
+						acc[j][3].Add(&acc[j][3], &d)
+					}
+				} else {
+					if mask&1 != 0 {
+						d := frvec.InnerProdStrided4(tSub, eqSub, 0)
+						acc[j][0].Add(&acc[j][0], &d)
+					}
+					if mask&2 != 0 {
+						d := frvec.InnerProdStrided4(tSub, eqSub, 1)
+						acc[j][1].Add(&acc[j][1], &d)
+					}
+					if mask&4 != 0 {
+						d := frvec.InnerProdStrided4(tSub, eqSub, 2)
+						acc[j][2].Add(&acc[j][2], &d)
+					}
+					if mask&8 != 0 {
+						d := frvec.InnerProdStrided4(tSub, eqSub, 3)
+						acc[j][3].Add(&acc[j][3], &d)
+					}
 				}
 			}
 		}

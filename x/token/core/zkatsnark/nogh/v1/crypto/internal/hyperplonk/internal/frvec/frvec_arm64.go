@@ -195,6 +195,15 @@ func innerProdStrided4Kernel(t, eq []fr.Element, col int) fr.Element {
 	return out
 }
 
+func hasPreconvEq52Kernel() bool                      { return false }
+func toSOA52Kernel(_ []uint64, _ []fr.Element, _ int) {}
+func innerProdEq52Kernel(a []fr.Element, _ []uint64, eqOrig []fr.Element) fr.Element {
+	return innerProdKernel(a, eqOrig)
+}
+func innerProdStrided4Eq52Kernel(t []fr.Element, _ []uint64, eqOrig []fr.Element, col int) fr.Element {
+	return innerProdStrided4Kernel(t, eqOrig, col)
+}
+
 func innerProdMaskedColsKernel(t, eq []fr.Element, mask uint8) [4]fr.Element {
 	var out [4]fr.Element
 	for col := range 4 {

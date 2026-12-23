@@ -268,6 +268,15 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
   **`66.71 ms`** (`29.74 ops/s`) at `W=2`, **`79.08 ms`** (`50.37 ops/s`) at `W=4`, and **+5.2%–+5.7%** throughput
   over `r12` at `W=16..32` (`100.86 ops/s`, up to `104.53 ops/s` on quiet windows); `rate=2` broke under 70 ms at `W=1`
   (**`69.99 ms`**, `14.20 ops/s`, **15.3×** vs. `0a1c9fa`).
+  In **`r14`** (hoisted `soa4096Pool` with `maxUsed` prefix clearing, depth-first `1024`-elem L1D sub-blocks + fused
+  `4096`-elem L2-hot leaf hashing, fused `k=1` coset+Stage-0 radix-4 in 128-butterfly L1D tiles, pre-converted 5×52
+  `innerProdEq52` / `innerProdStrided4Eq52` + dense form batching, `addScaledVecIFMAAsm`, AVX-512 `subVec4` /
+  `copySub4`, and lifted `runBottom` 8-core cap), every single `(rate, W)` point set a new record: `rate=1` reached
+  **`64.86 ms`** (`15.32 ops/s`, **15.5×** vs. `0a1c9fa`) at `W=1`, **`65.78 ms`** (`30.22 ops/s`) at `W=2`,
+  **`76.86 ms`** (`51.63 ops/s`) at `W=4`, and **`299.20 ms`** (**`105.88 ops/s`**, **+5.0%** vs. `r13`) at `W=32`;
+  `rate=2` reached **`69.52 ms`** (`14.32 ops/s`) at `W=1`, **`73.69 ms`** (`26.87 ops/s`) at `W=2`, and
+  **`418.80 ms`** (**`75.51 ops/s`**, **+7.1%** vs. `r13`) at `W=32`; `BenchmarkProve16Johnson-32` dropped to
+  **`60.47 ms`** (vs. `64.1 ms` in `r11`).
 
 ![Prover rate=1 scaling vs. W across optimization phases](images/zkatsnark-amd64-prover-rate1-w-scaling.png)
 
