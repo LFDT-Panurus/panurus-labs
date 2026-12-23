@@ -748,6 +748,141 @@ innerProdS4IFMAZero:
 	MOVQ AX, 0(R13); MOVQ AX, 8(R13); MOVQ AX, 16(R13); MOVQ AX, 24(R13)
 	RET
 
+// func toSOA52IFMAAsm(dst *uint64, src *fr.Element, n int)
+// Converts floor(n/8)*8 canonical fr.Elements into AoSoA-8 radix-2^52 layout
+// (320 bytes per 8 elements: 5 consecutive ZMMs for limbs 0..4).
+TEXT ·toSOA52IFMAAsm(SB), NOSPLIT, $0-24
+	MOVQ n+16(FP), R15
+	SHRQ $3, R15
+	TESTQ R15, R15
+	JZ   toSOA52IFMADone
+
+	MOVQ dst+0(FP), DI
+	MOVQ src+8(FP), SI
+	VMOVDQU64    permLoadEven<>+0(SB), Z29
+	VMOVDQU64    permLoadOdd<>+0(SB), Z30
+	VPBROADCASTQ mask52<>+0(SB), Z31
+
+toSOA52IFMALoop:
+	LOAD8_TO_52(SI, Z0, Z1, Z2, Z3, Z4, Z10, Z11, Z12, Z13)
+	VMOVDQU64 Z0, 0(DI)
+	VMOVDQU64 Z1, 64(DI)
+	VMOVDQU64 Z2, 128(DI)
+	VMOVDQU64 Z3, 192(DI)
+	VMOVDQU64 Z4, 256(DI)
+	ADDQ $256, SI
+	ADDQ $320, DI
+	DECQ R15
+	JNZ  toSOA52IFMALoop
+
+toSOA52IFMADone:
+	VZEROUPPER
+	RET
+
+// func innerProdEq52IFMAAsm(a *fr.Element, eq52 *uint64, n int, out *fr.Element)
+// Computes *out = sum_{i=0}^{n8-1} montMul(a[i], eq[i]) where n8 = floor(n/8)*8
+// and eq52 holds eq pre-converted to AoSoA-8 radix-2^52 via toSOA52IFMAAsm.
+TEXT ·innerProdEq52IFMAAsm(SB), $576-32
+	NO_LOCAL_POINTERS
+	MOVQ a+0(FP), DI
+	MOVQ eq52+8(FP), SI
+	MOVQ n+16(FP), R15
+	SHRQ $3, R15
+	TESTQ R15, R15
+	JZ   innerProdEq52Zero
+
+	LOAD_IFMA_CONSTS()
+	VPXORQ Z10, Z10, Z10
+	VMOVDQU64 Z10, 0(SP); VMOVDQU64 Z10, 64(SP); VMOVDQU64 Z10, 128(SP); VMOVDQU64 Z10, 192(SP); VMOVDQU64 Z10, 256(SP)
+	VPXORQ Z11, Z11, Z11; VPXORQ Z12, Z12, Z12; VPXORQ Z13, Z13, Z13; VPXORQ Z14, Z14, Z14
+	VPXORQ Z15, Z15, Z15; VPXORQ Z16, Z16, Z16; VPXORQ Z17, Z17, Z17; VPXORQ Z18, Z18, Z18; VPXORQ Z19, Z19, Z19
+
+innerProdEq52Chunk:
+	MOVQ $128, R14
+	CMPQ R15, R14
+	CMOVQLT R15, R14
+	SUBQ R14, R15
+
+innerProdEq52Loop:
+	LOAD8_TO_52(DI, Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z8)
+	VMOVDQU64 0(SI), Z5
+	VMOVDQU64 64(SI), Z6
+	VMOVDQU64 128(SI), Z7
+	VMOVDQU64 192(SI), Z8
+	VMOVDQU64 256(SI), Z9
+	SCHOOLBOOK_5X5_ACC(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z8, Z9)
+	ADDQ $256, DI
+	ADDQ $320, SI
+	DECQ R14
+	JNZ  innerProdEq52Loop
+
+	REDUCE_10_AND_ACCUM(0)
+	TESTQ R15, R15
+	JNZ  innerProdEq52Chunk
+
+	MOVQ out+24(FP), R13
+	HORIZ_SUM8_MUL16_STORE(0, 320, R13)
+	VZEROUPPER
+	RET
+
+innerProdEq52Zero:
+	MOVQ out+24(FP), R13
+	XORQ AX, AX
+	MOVQ AX, 0(R13); MOVQ AX, 8(R13); MOVQ AX, 16(R13); MOVQ AX, 24(R13)
+	RET
+
+// func innerProdStrided4Eq52IFMAAsm(t *fr.Element, eq52 *uint64, n int, out *fr.Element)
+// Computes *out = sum_{i=0}^{n8-1} montMul(t[4*i], eq[i]) where n8 = floor(n/8)*8
+// and eq52 holds eq pre-converted to AoSoA-8 radix-2^52 via toSOA52IFMAAsm.
+TEXT ·innerProdStrided4Eq52IFMAAsm(SB), $576-32
+	NO_LOCAL_POINTERS
+	MOVQ t+0(FP), DI
+	MOVQ eq52+8(FP), SI
+	MOVQ n+16(FP), R15
+	SHRQ $3, R15
+	TESTQ R15, R15
+	JZ   innerProdS4Eq52Zero
+
+	LOAD_IFMA_CONSTS()
+	VPXORQ Z10, Z10, Z10
+	VMOVDQU64 Z10, 0(SP); VMOVDQU64 Z10, 64(SP); VMOVDQU64 Z10, 128(SP); VMOVDQU64 Z10, 192(SP); VMOVDQU64 Z10, 256(SP)
+	VPXORQ Z11, Z11, Z11; VPXORQ Z12, Z12, Z12; VPXORQ Z13, Z13, Z13; VPXORQ Z14, Z14, Z14
+	VPXORQ Z15, Z15, Z15; VPXORQ Z16, Z16, Z16; VPXORQ Z17, Z17, Z17; VPXORQ Z18, Z18, Z18; VPXORQ Z19, Z19, Z19
+
+innerProdS4Eq52Chunk:
+	MOVQ $128, R14
+	CMPQ R15, R14
+	CMOVQLT R15, R14
+	SUBQ R14, R15
+
+innerProdS4Eq52Loop:
+	LOAD8_STRIDE4_TO_52_LO(DI, Z5, Z6, Z7, Z8)
+	VMOVDQU64 0(SI), Z5
+	VMOVDQU64 64(SI), Z6
+	VMOVDQU64 128(SI), Z7
+	VMOVDQU64 192(SI), Z8
+	VMOVDQU64 256(SI), Z9
+	SCHOOLBOOK_5X5_ACC(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z8, Z9)
+	ADDQ $1024, DI
+	ADDQ $320, SI
+	DECQ R14
+	JNZ  innerProdS4Eq52Loop
+
+	REDUCE_10_AND_ACCUM(0)
+	TESTQ R15, R15
+	JNZ  innerProdS4Eq52Chunk
+
+	MOVQ out+24(FP), R13
+	HORIZ_SUM8_MUL16_STORE(0, 320, R13)
+	VZEROUPPER
+	RET
+
+innerProdS4Eq52Zero:
+	MOVQ out+24(FP), R13
+	XORQ AX, AX
+	MOVQ AX, 0(R13); MOVQ AX, 8(R13); MOVQ AX, 16(R13); MOVQ AX, 24(R13)
+	RET
+
 // func innerProdMaskedColsIFMAAsm(t, eq *fr.Element, n int, mask uint64, out *[4]fr.Element)
 // Computes out[col] = sum_{i=0}^{n8-1} montMul(t[4*i+col], eq[i]) for every col
 // in 0..3 with (mask&(1<<col)) != 0 (and sets out[col]=0 otherwise), where

@@ -19,6 +19,19 @@ func fromMontLazy(a []fr.Element) {
 
 const hasRadix4Range = false
 
+type fftScratch struct{}
+
+func getFFTScratch() *fftScratch    { return nil }
+func putFFTScratch(_ *fftScratch)   {}
+func fftMinPeeledSubSize(_ int) int { return 4096 }
+
+func difFFTLazyWithHash(a []fr.Element, twiddles [][]fr.Element, stage int, _ *fftScratch, onLeafBlock func(blockOff, blockLen int)) {
+	difFFTLazy(a, twiddles, stage)
+	if onLeafBlock != nil {
+		onLeafBlock(0, len(a))
+	}
+}
+
 func difStageRadix4LazyRange(_, _, _ []fr.Element, _, _ int) {}
 
 func difStageRadix4LazyRangeStage(_ []fr.Element, _ [][]fr.Element, _, _, _ int) {}

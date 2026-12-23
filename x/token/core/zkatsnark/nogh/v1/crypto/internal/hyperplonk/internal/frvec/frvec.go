@@ -194,6 +194,47 @@ func InnerProdStrided4(t, eq []fr.Element, col int) fr.Element {
 	return innerProdStrided4Kernel(t, eq, col)
 }
 
+// HasPreconvEq52 reports whether ToSOA52 + InnerProdEq52 / InnerProdStrided4Eq52
+// use AVX-512 IFMA52 pre-converted AoSoA-8 tables on this CPU.
+func HasPreconvEq52() bool {
+	return hasPreconvEq52Kernel()
+}
+
+// ToSOA52 converts floor(len(src)/8)*8 elements of src into AoSoA-8 radix-2^52
+// layout in dst (which must have length >= 5*(len(src)&^7)). On platforms
+// without IFMA52 it is a no-op.
+func ToSOA52(dst []uint64, src []fr.Element) {
+	n8 := len(src) &^ 7
+	if n8 == 0 {
+		return
+	}
+	_ = dst[5*n8-1]
+	toSOA52Kernel(dst, src, n8)
+}
+
+// InnerProdEq52 returns Σ_i a[i] * eqOrig[i] mod q, using pre-converted
+// AoSoA-8 radix-2^52 eq52 (produced by ToSOA52 for eqOrig) when supported.
+func InnerProdEq52(a []fr.Element, eq52 []uint64, eqOrig []fr.Element) fr.Element {
+	if len(a) == 0 {
+		return fr.Element{}
+	}
+	_ = eqOrig[len(a)-1]
+
+	return innerProdEq52Kernel(a, eq52, eqOrig)
+}
+
+// InnerProdStrided4Eq52 returns Σ_i t[4*i+col] * eqOrig[i] mod q, using
+// pre-converted AoSoA-8 radix-2^52 eq52 (produced by ToSOA52 for eqOrig) when
+// supported.
+func InnerProdStrided4Eq52(t []fr.Element, eq52 []uint64, eqOrig []fr.Element, col int) fr.Element {
+	if len(eqOrig) == 0 {
+		return fr.Element{}
+	}
+	_ = t[4*(len(eqOrig)-1)+col]
+
+	return innerProdStrided4Eq52Kernel(t, eq52, eqOrig, col)
+}
+
 // InnerProd4Cols returns [Σ_i t[4*i+col] * eq[i] mod q] for all 4 columns
 // col = 0..3 in a single L1D-tiled pass over t and eq.
 func InnerProd4Cols(t, eq []fr.Element) [4]fr.Element {

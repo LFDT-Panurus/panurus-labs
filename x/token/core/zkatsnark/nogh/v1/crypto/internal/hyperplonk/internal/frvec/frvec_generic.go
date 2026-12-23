@@ -108,3 +108,12 @@ func logUpBuildLeavesKernel(dstQ, id, col1, col2 []fr.Element, beta, gamma *fr.E
 func clearKernel(s []fr.Element) {
 	clear(s)
 }
+
+func hasPreconvEq52Kernel() bool                      { return false }
+func toSOA52Kernel(_ []uint64, _ []fr.Element, _ int) {}
+func innerProdEq52Kernel(a []fr.Element, _ []uint64, eqOrig []fr.Element) fr.Element {
+	return innerProdGeneric(a, eqOrig)
+}
+func innerProdStrided4Eq52Kernel(t []fr.Element, _ []uint64, eqOrig []fr.Element, col int) fr.Element {
+	return innerProdStrided4Generic(t, eqOrig, col)
+}

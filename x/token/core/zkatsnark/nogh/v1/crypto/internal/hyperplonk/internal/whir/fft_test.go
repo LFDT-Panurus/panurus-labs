@@ -216,6 +216,72 @@ func TestVectorKernelsMatchReference(t *testing.T) {
 	packStdLeaf16(wantPack[:], leaf)
 	packStdLeaf16Fast(gotPack[:], leaf)
 	require.Equal(t, wantPack, gotPack)
+
+	// subVec4InPlace, copySub4, and addScaledVec boundary tests (0, q-1, random, non-mult of 8).
+	var qMinusOne fr.Element
+	qMinusOne.SetOne().Neg(&qMinusOne)
+	for _, m := range []int{1, 7, 8, 9, 19, 64} {
+		t0 := make([]fr.Element, m)
+		t1 := make([]fr.Element, m)
+		t2 := make([]fr.Element, m)
+		t3 := make([]fr.Element, m)
+		for i := range m {
+			switch i % 4 {
+			case 0:
+				t0[i], t1[i], t2[i], t3[i] = fr.Element{}, qMinusOne, fr.Element{}, qMinusOne
+			case 1:
+				t0[i], t1[i], t2[i], t3[i] = qMinusOne, fr.Element{}, qMinusOne, fr.Element{}
+			case 2:
+				t0[i], t1[i], t2[i], t3[i] = qMinusOne, qMinusOne, qMinusOne, qMinusOne
+			default:
+				_, err := t0[i].SetRandom()
+				require.NoError(t, err)
+				_, err = t1[i].SetRandom()
+				require.NoError(t, err)
+				_, err = t2[i].SetRandom()
+				require.NoError(t, err)
+				_, err = t3[i].SetRandom()
+				require.NoError(t, err)
+			}
+		}
+		w0 := append([]fr.Element(nil), t0...)
+		w1 := append([]fr.Element(nil), t1...)
+		w2 := append([]fr.Element(nil), t2...)
+		w3 := append([]fr.Element(nil), t3...)
+		subVecInPlaceGeneric(w2, w0)
+		subVecInPlaceGeneric(w3, w1)
+		subVecInPlaceGeneric(w1, w0)
+		subVecInPlaceGeneric(w3, w2)
+
+		g0 := append([]fr.Element(nil), t0...)
+		g1 := append([]fr.Element(nil), t1...)
+		g2 := append([]fr.Element(nil), t2...)
+		g3 := append([]fr.Element(nil), t3...)
+		subVec4InPlace(g0, g1, g2, g3)
+		require.Equal(t, w0, g0, "subVec4InPlace q0 m=%d", m)
+		require.Equal(t, w1, g1, "subVec4InPlace q1 m=%d", m)
+		require.Equal(t, w2, g2, "subVec4InPlace q2 m=%d", m)
+		require.Equal(t, w3, g3, "subVec4InPlace q3 m=%d", m)
+
+		c0 := make([]fr.Element, m)
+		c1 := make([]fr.Element, m)
+		c2 := make([]fr.Element, m)
+		c3 := make([]fr.Element, m)
+		copySub4(c0, c1, c2, c3, t0, t1, t2, t3)
+		require.Equal(t, w0, c0, "copySub4 c0 m=%d", m)
+		require.Equal(t, w1, c1, "copySub4 c1 m=%d", m)
+		require.Equal(t, w2, c2, "copySub4 c2 m=%d", m)
+		require.Equal(t, w3, c3, "copySub4 c3 m=%d", m)
+
+		var sc fr.Element
+		_, err := sc.SetRandom()
+		require.NoError(t, err)
+		wantAS := append([]fr.Element(nil), t0...)
+		addScaledVecGeneric(wantAS, t1, &sc)
+		gotAS := append([]fr.Element(nil), t0...)
+		addScaledVec(gotAS, t1, &sc)
+		require.Equal(t, wantAS, gotAS, "addScaledVec m=%d", m)
+	}
 }
 
 func TestEncodeBitRevAndHashCPUMatchesReference(t *testing.T) {
