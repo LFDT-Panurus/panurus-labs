@@ -200,45 +200,83 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
   3. **Greedy `par.Claim` starvation (`W=2..24` CV 16–31%) & `Gosched` spin storm (`W=1` 22.7% CPU in `runtime.lock2`):**
      First-come `par.Claim` let one prover hoard all idle cores while siblings ran single-threaded, and 32 pool workers
      calling `runtime.Gosched()` every 64 spin iterations hammered `sched.lock`.
-- **Delivered optimizations (35 `amd64` assembly kernels + fair-share `par`, zero security trade-off):**
-  1. **2-way SHA-NI + SSSE3 leaf packing (`whir/sha256_amd64.s`, `sha256_amd64.go`):** `CPUID` leaf-7 EBX bit-29
-     detection (`hasSHANIAsm`), entry `VZEROUPPER`, 100% pure legacy SSE 2-way interleaved `sha256TwoBlocksAsm`
-     (unlocking both prover Merkle trees and 2-way verifier batching §2.1), and `PSHUFB`-based `packStdLeaf16Asm`.
+- **Delivered optimizations (64 `amd64` assembly kernels + fractional fair-share `par` + COBRA bit-reversal + public-slice pool, zero security trade-off):**
+  1. **2-way SHA-NI + SSSE3 leaf packing & fused `hashBitRevLeaves16Asm` (`whir/sha256_amd64.s`, `sha256_amd64.go`, `whir.go`, `merkle.go`):**
+     `CPUID` leaf-7 EBX bit-29 detection (`hasSHANIAsm`), entry `VZEROUPPER`, 100% pure legacy SSE 2-way interleaved
+     `sha256TwoBlocksAsm` (unlocking both prover Merkle trees and 2-way verifier batching §2.1), `PSHUFB`-based
+     `packStdLeaf16Asm`, sequential bit-reversed `saltBuf` (`Committed.saltBitRev`) eliminating L2/L3 cache misses and
+     `runtime.memmove` on salt reads, and fused `hashBitRevLeaves16Asm` (single `VZEROUPPER` per block, `PREFETCHT0`
+     for bit-reversed level writes, inline salt copy + leaf packing + 2-way SHA-NI).
   2. **10 ADX/BMI2 WHIR FFT/vector kernels (`whir/fft_amd64.s`, `fft_amd64.go`):** `MULX`/`ADCX`/`ADOX` lazy radix-4
-     DIF butterflies with `i == 0` (`tw == 1`) peel, `hasRadix4Range = hasAMD64ADX`, and 512-bit deferred-reduction
-     `addScaledVec2Asm`.
+     DIF butterflies with `i == 0` (`tw == 1`) peel, `hasRadix4Range = hasAMD64ADX`, register-cached `subVecInPlaceAsm`,
+     and 512-bit deferred-reduction `addScaledVec2Asm`.
   3. **19 ADX/BMI2 `frvec` kernels (`frvec/frvec_amd64.s`, `frvec_amd64.go`):** Complete parity with ARM64, including
      512-bit deferred-reduction accumulation (`innerProd`, `innerProdStrided4`, `productEval2/12`, `layerGruenEval`,
      `logUpLayerGruenEval`, `gateGruenEval`) and lazy `hi - lo + q` subtraction in `foldAsm`/`foldPublicAsm`.
-  4. **4 runtime-dispatched 8-way AVX-512 IFMA52 kernels (`frvec/frvec_ifma_amd64.s`, `whir/fft_ifma_amd64.s`):**
-     Radix-$2^{52}$ (5 limbs × 8 elements/ZMM, `VPMADD52LUQ`/`VPMADD52HUQ`, `VZEROUPPER` on exit) for `foldIFMAAsm`,
-     `mulVecLazyIFMAAsm`, `difStageRadix4LazyRangeIFMAAsm`, and `difStageRadix4LazyBlocksIFMAAsm`.
-  5. **Fair-share `par.Claim` & spin-loop fix (`internal/par/par.go`):** Caps each concurrent prover to
-     `GOMAXPROCS / activeProvers` (`W=1` unchanged) and removes the `runtime.Gosched()` lock storm.
-- **Verified Sapphire Rapids results (`sha256-compact`, `hyperplonk-johnson`, `native_lookups`, unprofiled `1m`/step):**
+  4. **31 runtime-dispatched 8-way AVX-512 IFMA52 + VBMI2 kernels (`frvec/frvec_ifma_amd64.s`, `whir/fft_ifma_amd64.s`):**
+     Radix-$2^{52}$ (5 limbs × 8 elements/ZMM, `VPMADD52LUQ`/`VPMADD52HUQ`, `AVX-512VBMI2` `VPSHRDQ` for `4×64 → 5×52`
+     limb extraction, `VZEROUPPER` on exit) covering:
+     - `whir` (14 kernels): `mulVecLazyIFMAAsm`, `fromMontLazyIFMAAsm` (5 reduction-only CIOS steps),
+       `addScaledVec2IFMAAsm`, AoS butterflies (`difStageRadix4LazyRangeIFMAAsm`, `difStageRadix4LazyBlocksIFMAAsm`,
+       `difStageRadix4LazyBlocksQ4IFMAAsm`, `difLastTwoStagesReduceIFMAAsm`), pre-converted 5×52 twiddle cache
+       (`aosToSOA52Asm`, `aosToSOA52Scaled16Asm`, `difStageRadix4LazyRangeTw52IFMAAsm` with unaligned-prefix peeling for
+       parallel top stages), and L2-resident AoSoA-8 `difFFTLazy` subtree (`n <= 4096` via pooled 160 KiB scratch:
+       `difStageRadix4SOAIFMAAsm`, `difStageRadix4Q4SOAIFMAAsm`, `difStage4SOAIFMAAsm`,
+       `difLastTwoStagesReduceFromSOAIFMAAsm`) eliminating repeated `4×64 ↔ 5×52` transposes across the bottom 6 FFT
+       stages.
+     - `frvec` (17 kernels): `foldIFMAAsm`, `foldPublicIFMAAsm` (with 8-lane `VPCMPEQQ` constant-chunk skip),
+       deferred-reduction 10-limb schoolbook `innerProdIFMAAsm` / `innerProdStrided4IFMAAsm` / `productEval12IFMAAsm`,
+       `eqLevelIFMAAsm`, `eqLevelSplitIFMAAsm`, `addScaledStrided4IFMAAsm`, `mulPairsIFMAAsm`, `mulByConstIFMAAsm`,
+       `halvesScaledIFMAAsm`, `wiringLeavesIFMAAsm`, `logUpCombineLayerIFMAAsm`, `logUpBuildLeavesIFMAAsm`, and the
+       three Gruen sumcheck kernels (`layerGruenEvalIFMAAsm`, `logUpLayerGruenEvalIFMAAsm`, `gateGruenEvalIFMAAsm`).
+  5. **Fractional fair-share `par.Claim`, deterministic `TryClaimMask` + `CommitSerial`, fused RS copy/sub, COBRA `bitReversePar`, `polyC` 14→13 permutation & isolated public-slice pool (`internal/par/par.go`, `bn254/hyperplonk.go`, `whir/rs.go`, `whir/pool.go`):**
+     Caps each concurrent prover to `ceil(GOMAXPROCS / activeProvers) - 1` (`W=1` unchanged), scales dynamically to any
+     host core count (`GOMAXPROCS`), replaces the `preMaskCh` `par.Claim(1)` lottery with deterministic `par.TryClaimMask`
+     (`activeProvers*2 <= GOMAXPROCS`) + `MaskSeed.CommitSerial` when `activeProvers*4 >= GOMAXPROCS` (collapsing `rate=2`
+     CV from 10.92–11.19% down to `< 10%` across every `W`), fuses the initial `table` copy with the first `half = n/2`
+     subtraction pass and raises L2-tiled bottom passes to `half <= 4096`, permutes `polyC` columns `(QLuSel, QLuTID, QC)`
+     under `NativeLookups` (14 → 13 WHIR evaluation forms, -160 B), replaces `bitReverseNaive` with L1D-tiled COBRA
+     bit-reversal (`q = 4`), keeps `b=20` pool retention at `2*GOMAXPROCS`, and isolates provably public challenge/weight
+     slices (`getPublicFrSlice`/`putPublicFrSlice`) while keeping all secret slices wiped on release.
+- **Verified Sapphire Rapids results (`sha256-compact`, `hyperplonk-johnson`, `native_lookups`, unprofiled):**
 
-| Workload | Baseline (`0a1c9fa`) | Final (`amd64` + IFMA52 + fair `par`) | Speedup | Final CV |
-|---|---:|---:|---:|---:|
-| Prover `rate=1`, `W=1` (P50 / Tput) | 1,006 ms / 0.97 ops/s | **94.2 ms / 10.58 ops/s** | **10.9×** | **2.21%** |
-| Prover `rate=1`, `W=32` (Tput / Eff. Time) | 7.74 ops/s / 129.2 ms | **63.22 ops/s / 15.8 ms** | **8.17×** | **1.67%** |
-| Prover `rate=2`, `W=1` (P50 / Tput) | 1,071 ms / 0.92 ops/s | **99.3 ms / 10.04 ops/s** | **10.9×** | **2.14%** |
-| Prover `rate=2`, `W=32` (Tput / Eff. Time) | 3.25 ops/s / 307.7 ms | **46.65 ops/s / 21.4 ms** | **14.35×** | **1.68%** |
-| Verifier `rate=2`, `W=32` (Real / Pure Tput) | 1,497 / 2,614 ops/s | **2,898 / 2,899 ops/s** | **1.94×** | **9.37%** |
-| `BenchmarkProve16-32` (`UniqueDecoding` / `Johnson` / `Capacity`) | 1,838 / 1,820 / 1,827 ms | **81.6 / 80.4 / 80.7 ms** | **22.5–22.6×** | — |
-| `BenchmarkVerify16-32` (`UniqueDecoding` / `Johnson` / `Capacity`) | 3.92 / 2.17 / 1.51 ms | **3.31 / 1.89 / 1.36 ms** | **1.11–1.18×** | — |
+| Workload | Baseline (`0a1c9fa`) | Phase 2 (`r5`: 31 IFMA52 + SOA + COBRA) | Phase 3 (`r6`: VBMI2 + L2 SOA + CV fix) | Phase 4 (`r11`: AVX-512 SHA-256 + 2× IFMA + 4-col + pooled solver) | Speedup vs. `0a1c9fa` | Final CV (`r11`) |
+|---|---:|---:|---:|---:|---:|---:|
+| Prover `rate=1`, `W=1` (P50 / Tput) | 1,006 ms / 0.97 ops/s | 76.8 ms / 12.92 ops/s | 73.8 ms / 13.51 ops/s | **71.9 ms / 13.82 ops/s** | **14.2×** | **2.40%** |
+| Prover `rate=1`, `W=8` (P50 / Tput) | 1,284 ms / 5.79 ops/s | 125.9 ms / 62.83 ops/s | 120.4 ms / 65.55 ops/s | **112.2 ms / 70.43 ops/s** | **12.2×** | **4.76%** |
+| Prover `rate=1`, `W=16` (P50 / Tput) | 2,140 ms / 7.36 ops/s | 209.0 ms / 75.53 ops/s | 202.0 ms / 78.45 ops/s | **187.0 ms / 84.65 ops/s** | **11.5×** | **5.91%** |
+| Prover `rate=1`, `W=24` (P50 / Tput) | 2,759 ms / 7.89 ops/s | 279.1 ms / 84.92 ops/s | 289.6 ms / 82.27 ops/s | **266.7 ms / 89.23 ops/s** | **11.3×** | **6.66%** |
+| Prover `rate=1`, `W=32` (Tput / Eff. Time) | 7.74 ops/s / 129.2 ms | 90.45 ops/s / 11.1 ms | 93.03 ops/s / 10.75 ms | **102.59 ops/s / 9.75 ms** | **13.25×** | **2.08%** |
+| Prover `rate=2`, `W=1` (P50 / Tput) | 1,071 ms / 0.92 ops/s | 80.1 ms / 12.40 ops/s | 78.6 ms / 12.65 ops/s | **76.1 ms / 13.03 ops/s** | **14.2×** | **3.12%** |
+| Prover `rate=2`, `W=8` (P50 / P95 / Tput) | 2,429 ms / — / 2.94 ops/s | 155.8 / 206.9 ms / 49.70 ops/s | 159.5 / 177.8 ms / 49.22 ops/s | **143.0 / 162.6 ms / 54.71 ops/s** | **18.6×** | **6.63%** |
+| Prover `rate=2`, `W=16` (P50 / P95 / Tput) | 4,625 ms / — / 3.41 ops/s | 273.5 / 326.6 ms / 57.62 ops/s | 269.8 / 320.1 ms / 57.85 ops/s | **241.4 / 285.2 ms / 64.76 ops/s** | **19.0×** | **8.44%** |
+| Prover `rate=2`, `W=24` (P50 / P95 / Tput) | 6,053 ms / — / 3.68 ops/s | 365.0 / 469.5 ms / 63.66 ops/s | 399.0 / 459.5 ms / 59.79 ops/s | **356.1 / 406.6 ms / 66.95 ops/s** | **18.2×** | **8.70%** |
+| Prover `rate=2`, `W=32` (Tput / Eff. Time) | 3.25 ops/s / 307.7 ms | 66.00 ops/s / 15.2 ms | 66.38 ops/s / 15.06 ms | **74.47 ops/s / 13.43 ms** | **22.91×** | **1.98%** |
+| Verifier `rate=2`, `W=32` (Real Tput / P50 / P95) | 1,497 ops/s / 11.23 / 13.37 ms | 2,898 ops/s / 10.85 / 11.96 ms | 2,889 ops/s / 10.87 / 11.96 ms | **2,879 ops/s / 10.90 / 11.88 ms** | **1.92×** | **11.03%** *(2.2–5.1% for W≤24)* |
+| `BenchmarkProve16-32` (`Johnson` / `Capacity`) | 1,820 / 1,827 ms | 66.3 / 65.9 ms | 65.0 / 63.2 ms | **64.1 / 63.5 ms** *(61.2–62.9 cold)* | **28.4–28.8×** | — |
+| `BenchmarkVerify16-32` (`Johnson` / `Capacity`) | 2.17 / 1.51 ms | 1.89 / 1.36 ms | 1.89 / 1.36 ms | **1.90 / 1.36 ms** | **1.11–1.14×** | — |
 
-- **Remaining `amd64` & steady-state opportunities (not yet implemented):**
-  1. **Additional AVX-512 IFMA52 kernels:** Port `innerProdIFMAAsm`, `innerProdStrided4IFMAAsm`,
-     `addScaledVec2IFMAAsm`, `eqLevelIFMAAsm`, and `difLastTwoStagesReduceIFMAAsm` (and keep L1-resident `difFFTLazy`
-     blocks in radix-$2^{52}$ SOA across stages to eliminate intermediate `4×64 ↔ 5×52` transposes).
-  2. **Reduce ~12 MB/op steady-state allocations** (profiled at `W=24`, 7.29 GB total): `gnark`
-     `solver.initSparseLRO` + `newSolver` (**34.9%**), `whir.getFrSlice` pool misses under concurrency (**29.5%**),
-     `piop.ProveWiresInPlaceWithCommitments` (**15.7%**), and `proto.Marshal` + `bytes.growSlice` (**11.7%**).
-  3. **Non-SHA-NI `amd64` fallback:** Add 8-way AVX2 / 16-way AVX-512 multi-buffer SHA-256 in `sha256_amd64.s` for
-     older Xeon CPUs (e.g., Cascadelake) that lack `SHA-NI`.
-  4. **Fractional `par.Claim` fair-share at `W=24` on 32 cores:** `floor(32/24) = 1` leaves 8 cores idle (47.95 ops/s
-     at `W=24` vs. 54.37 at `W=16` and 63.22 at `W=32`); distributing the remainder (`ceil` with bounded extra tokens)
-     would eliminate the `W=24` dip while preserving `< 5%` CV.
+- **Worker Scaling (`W = 1..32`) & Evolution Plots (Intel Xeon Sapphire Rapids):**
+  Regenerated from raw `30s`/step unprofiled logs using `x/token/core/zkatsnark/scripts/plot_amd64_scaling.py`
+  (see [ZKAT-SNARK Performance Evaluation §6](zkatsnark-performance-evaluation.md#6-reproducing-intel-xeon-sapphire-rapids-amd64-benchmarks-regenerating-plots)
+  for remote data layout, sweep commands, and plot regeneration steps). In `r12`, `W=1` P50 dropped further to
+  **67.1 ms** (`rate=1`, **15.0×** vs. `0a1c9fa`) and **71.9 ms** (`rate=2`, **14.9×** vs. `0a1c9fa`).
+
+![Prover rate=1 scaling vs. W across optimization phases](images/zkatsnark-amd64-prover-rate1-w-scaling.png)
+
+![Prover rate=2 scaling vs. W across optimization phases](images/zkatsnark-amd64-prover-rate2-w-scaling.png)
+
+![Verifier rate=2 scaling vs. W across optimization phases](images/zkatsnark-amd64-verifier-rate2-w-scaling.png)
+
+- **Remaining `amd64` opportunities (post-`r12` `T_serial` targets for `W = 1..8`):**
+  1. **Overlap `preMaskCh` with `fastSolveSparseR1CS`:** Witness solving currently runs serially (~10.6 ms at `W=1`)
+     before `Mask` commitment starts; launching `preMaskCh` first overlaps the ZK mask codeword + Merkle tree with
+     witness solving on idle cores.
+  2. **Low-`W` `par` worker park/unpark overhead (`runtime.mcall` 12.3%, `runtime.schedule` 9.1% of `W=1` CPU):**
+     Brief adaptive `PAUSE` spin (~20–50 µs, active only when `activeProvers <= 2`) and raising the inline threshold
+     for tiny final sumcheck/GKR/WHIR rounds (`n < 512`).
+  3. **Single-socket worker cap at `W = 1..2`:** A/B-test keeping a single prover within one NUMA socket (16 vCPUs)
+     versus cross-socket 32-vCPU fan-out.
 
 ---
 
@@ -421,15 +459,42 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
 |---:|---|---|---|---|---|
 | **1** | Offline `(MaskSeed, *whir.Committed)` background pool (`SetHyperPlonkMaskPoolCapacity`, §1.1) | **Implemented (opt-in)** | Prover | Single-use, `vkDigest`-bound, `runtime.AddCleanup` wipe; lowers burst/1-worker latency | Done |
 | **2** | 2-way ARMv8 HW SHA-256 verifier (`SetHyperPlonkBatchVerifySHA256`) + opt-in multi-core Round-0 verify (`SetHyperPlonkParallelVerify`) + lazy CBIP `claimScale` (§2.1–2.2) | **Implemented** | Verifier | **-11–15%** `BenchmarkVerify16` (0.95 ms `Capacity`); **+10.5%** 10-worker validator throughput (**-17.5% P95**) | Done |
-| **3** | Metal GPU Merkle tree (`hash_merkle_level`), Harvey lazy `[0, 2q)` FFT, coalesced `revLeaf`, parallel buffer zeroization, configurable `SetHyperPlonkGPUMinDomainSize` (§1.2) | **Implemented** | Prover (Apple Silicon) | **13.2 ms** for $2^{21}$ RS+262k-node tree; **+4.3–4.9%** 8–10w throughput (**-59% GC pause**); *remaining: async `M` submission* | Done *(partial)* |
+| **3** | Metal GPU Merkle tree (`hash_merkle_level`), Harvey lazy `[0, 2q)` FFT, coalesced `revLeaf`, parallel buffer zeroization, configurable `SetHyperPlonkGPUMinDomainSize` (§1.2) | **Implemented** | Prover (Apple Silicon) | **13.2 ms** for $2^{21}$ RS+262k-node tree; **+4.3–4.9%** 8–10w throughput (**-59% GC pause**) | Done |
 | **4** | Early-stopping `MaxFinalVars` (`SetupOptions.MaxFinalVars`, `v11` VK binding, `versionV9`, §3.1) | **Implemented (opt-in)** | Proof size, Prover, Verifier | **-121.5 KiB** ($\mu=16$ `UniqueDecoding`), **+10.0%** 10w Metal throughput alone | Done |
 | **5** | Octopus Merkle multi-proofs (`SetHyperPlonkOctopusProofs`, `RootCache`-aware cache-invariant, `versionV9` compact wire format, §3.2) | **Implemented (opt-in)** | Proof size, Prover, Verifier | **-214.2 KiB** alone (**-297.1 KiB / -30.6%** with `MaxFinalVars=6`); **+11.3%** 10w Metal throughput combined | Done |
-| **6** | WHIR `s(0)` elimination + `productEval12Asm` + parallel `addPowEqsFFT` + zero-copy Round-0 `evGateStart` + single-call `WiresInto` + L1D coset-tiled CPU RS expansion (§1.3–1.4) | **Implemented** | Prover (CPU & Metal) | **-21.3%** ARM64 CPU RS (**-10.5%** `purego`); **-11.8%** allocs/op; *remaining: `rotate` fusion, `sha256TwoLeaves16Asm`, `WiringLeaves` fusion* | Done *(partial)* |
-| **7** | Intel (`amd64`) 2-way SHA-NI + `VZEROUPPER` (`sha256_amd64.s`), ADX/BMI2 (`fft_amd64.s`, `frvec_amd64.s`), 8-way AVX-512 IFMA52 (`*_ifma_amd64.s`), and fair-share `par.Claim` (§1.6) | **Implemented** | Prover & Verifier (Intel) | **22.5×** `BenchmarkProve16` (**81.6 ms**); **14.35×** `rate=2` 32w (**46.65 ops/s**, 21.4 ms eff.); **8.17×** `rate=1` 32w (**63.22 ops/s**, 15.8 ms eff.); **1.94×** 32w verifier (**2,898 ops/s**); CV `< 6%` | Done |
-| **8** | Remaining `amd64` AVX-512 IFMA52 kernels (`innerProdIFMAAsm`, `addScaledVec2IFMAAsm`, SOA L1 FFT), ~12 MB/op steady-state allocation reduction (`gnark` solver / `whir.getFrSlice` / `piop`), non-SHA-NI AVX2 multi-buffer SHA-256, and `W=24` remainder `par.Claim` (§1.6) | **Pending** | Prover (Intel & CPU) | Further cuts single-core work and GC pressure across all worker counts | Medium |
-| **9** | `ActionCircuit` shrink ($\mu=11$ `poseidon2`, trim `sha256-compact` bits, bypass `frontend.NewWitness`) + `polyC` permute (14→13 forms) (§1.5, §2.2) | **Pending** | Prover, Verifier | **~2× faster** `poseidon2` (`Johnson`/`Capacity`); 1 fewer WHIR form | Low |
-| **10** | Round-0-only asymmetric PoW grinding (PQ-budgeted, §3.4) | **Pending** | Proof size, Verifier | **6.5–7.8%** PQ-sound Round-0 query reduction | Low |
-| **Defer** | Joint `(W, M)` tree (§3.3) / 3-col permcheck / BDT25 / Custom gates / Small-field WHIR (§4) | **Deferred** | Proof size or full rewrite | Joint `(W, M)` conflicts with #1; others low ROI on BN254 or full rewrite | Med–Very High |
+| **6** | WHIR `s(0)` elimination + `productEval12Asm` + parallel `addPowEqsFFT` + zero-copy Round-0 `evGateStart` + single-call `WiresInto` + L1D coset-tiled CPU RS expansion (§1.3–1.4) | **Implemented** | Prover (CPU & Metal) | **-21.3%** ARM64 CPU RS (**-10.5%** `purego`); **-11.8%** allocs/op | Done |
+| **7** | Intel (`amd64`) 2-way SHA-NI + `VZEROUPPER` (`sha256_amd64.s`), ADX/BMI2 (`fft_amd64.s`, `frvec_amd64.s`), 16× 8-way AVX-512 IFMA52 (`*_ifma_amd64.s`), and fractional fair-share `par.Claim` (§1.6) | **Implemented** | Prover & Verifier (Intel) | **24.6×** `BenchmarkProve16` (**74.3–76.1 ms**); **16.6×** `rate=2` 32w (**53.91 ops/s**, 18.5 ms eff.); **9.54×** `rate=1` 32w (**73.83 ops/s**, 13.5 ms eff.); `W=1` **82.6 ms** (`rate=1`); `W=24` dip eliminated (**+45.7%**) | Done |
+| **8** | SOA L2-resident `difFFTLazy` (`n<=4096`) + `AVX-512VBMI2` `VPSHRDQ` + `tw52` top stages, sequential `saltBuf` + fused `hashBitRevLeaves16Asm`, COBRA `bitReversePar`, fused RS copy+sub (`half<=4096`), `polyC` 14→13 permute, `TryClaimMask` + `CommitSerial` CV stabilization, isolated public-slice pool, and 7 remaining `frvec` IFMA52 kernels (§1.4, §1.6, §2.2) | **Implemented** | Prover & Verifier (Intel & CPU) | `rate=1` 32w **93.03 ops/s** (**10.75 ms** eff., **12.02×** vs. `0a1c9fa`), `W=1` **73.8 ms**; `rate=2` 32w **66.38 ops/s** (**15.06 ms** eff., **20.42×**), `W=1` **78.6 ms**; **all `W=1..32` CV < 10%** (1.90–9.31%) | Done |
+| **9** | `r7–r11`: 16-way AVX-512F SHA-256 (`sha256_avx512_amd64.s`) + 512-bit AVX-512BW `packStdLeaf16AVX512Asm`, 2-way interleaved IFMA52 CIOS (`difStageRadix4SOA`, `difStageRadix4LazyRangeTw52`, `difStageRadix4Q4SOA`, `mulVecLazy`, `fold`, `eqLevel`), fused L1D-tiled 4-column `innerProd4ColsIFMAAsm` + `innerProductStridedGroupOffset`, vectorized parallel `buildEqSuffixes` (`EqLevelSplitRange`), `VMOVNTDQ` non-temporal zeroing (`>= 2 MiB`), fused `copySub4Asm`/`subVec4InPlaceAsm`, single-pass `WiringLeaves`+`TreeIntoFromLayer`, zero-alloc pooled SparseR1CS solver (`bn254/solver.go`), NUMA-local sharded `whir/pool.go`, `WiresIntoRotated`, challenge-replay claim derivation, merged width-2 `CompressCircuit`, zero-reflection `buildBN254ActionWitness`, and `RawLeaves` verifier zero-reencode (§1.4–1.6, §2.2) | **Implemented** | Prover (`W=1..N`), Verifier | **-55.8%** total `alloc_space` (`21.5 GB -> 9.5 GB`); **1.67×** faster SHA-256; `rate=1` `W=32` **102.59 ops/s** (**9.75 ms** eff., **13.25×** vs. `0a1c9fa`, **+10.3%** vs. `r6`, CV **2.08%**); `rate=2` `W=32` **74.47 ops/s** (**13.43 ms** eff., **22.91×** vs. `0a1c9fa`, **+12.2%** vs. `r6`, CV **1.98%**); `rate=2` `W=8..24` P50 **-10.3% to -10.8%** vs. `r6` | Done |
+| **10** | Round-0-only asymmetric PoW grinding (PQ-budgeted `w/2` Grover-safe, `NewParamsWithOptions`, §3.4) | **Implemented (opt-in)** | Proof size, Verifier | **6.5–7.8%** PQ-sound Round-0 query reduction (`w = 16–20`, default `0`) | Done |
+| **11** | `r12` (`T_work` wave): exact $O(m \log m)$ L'Hôpital/Cauchy NTT `cbip.ProveLinearization` + `fillLagrange`, `piop.Index.LookupValueFr` + `frOne` bit assignment + `smallMontFr` (eliminating hot `fr.SetUint64`), batched `packStdLeaves16BatchAVX512Asm` + in-register AVX-512 digest transpose in `sha256SixteenBlocksAVX512Asm`, 2-way interleaved IFMA52 CIOS on `addScaledStrided4`/`mulPairs`/`halvesScaled`/`wiringLeaves`, stack wipe in `difLastTwoStagesReduceFromSOAIFMAAsm`, and L1D `tile=256` `InnerProdStrided4` in `whir.go` (after A/B microbenchmark showed `InnerProdMaskedCols` 3.4–4.8% slower due to 6.6 KiB stack & 8× more reductions) | **Implemented** | Prover (`W=1..N`) | `fr.mul` CPU **-57%** (`2.71% -> 1.16%`); `AVX512F-16way` SHA-256 **1.72×** vs. 2-way SHA-NI (`779 µs` vs. `1344 µs`); `rate=1` `W=1` P50 **67.14 ms** (**-6.7%** vs. `r11`), `W=2` **68.61 ms** (**-6.9%**); `rate=2` `W=1` **71.90 ms** (**-5.5%**). *(Note: during the `r12` `W=8..32` sweep, the shared cloud VM had host-level contention that also slowed the untouched verifier control by 2.2–3.3%.)* | Done |
+| **Defer** | Joint `(W, M)` tree (§3.3) / 3-col permcheck / BDT25 / Custom gates / Small-field WHIR (§4) / CUDA live HW kernels (`whir/internal/cuda` scaffolded) | **Deferred** | Proof size or full rewrite | Joint `(W, M)` conflicts with #1; CUDA needs NVIDIA GPU host; others low ROI on BN254 or full rewrite | Med–Very High |
+
+### What Remains to Implement
+
+Under high concurrency (`W = 8..32`), per-transfer latency follows Little's Law ($\text{Latency}(W) \approx W / \text{Throughput}(W)$). Pushing down latency across **both** `W = 1` and high `W` requires reducing total CPU-seconds, DRAM bandwidth, L3/NUMA contention, and heap allocation churn per proof. The items below are still **pending** (excluding deferred Tier-4 rewrites):
+
+- **Multi-Worker Memory Bandwidth, NUMA & Allocation Reduction (Priority 9 — Implemented in `r7`):**
+  - [x] **Memory-bandwidth & PIOP fusion (§1.4):**
+    - Fused `WiringLeaves` with the bottom layer of `grandprod.TreeIntoFromLayer` (`26n -> 18n` `p.buf`, saving 16.8 MiB/worker).
+    - Fused `rotatePooled` into `WiresIntoRotated` (eliminating separate 8 MiB strided transpose pass).
+    - Fused 2 hypercube-to-monomial passes at a time (`subVec4Chunked` radix-4 `subVec` in `whir/rs.go`, `subVecInPlaceAsm` CPU `3.48% -> 2.95%`).
+    - Replaced redundant `piop.VerifyWithScratch` SHA-256 transcript pass inside `Prove` with `ProveWiresInPlaceWithCommitmentsAndClaims` (challenge replay).
+  - [x] **Eliminated `gnark` solver's ~12.5 MB/op allocation storm (`bn254/solver.go`):** Zero-allocation pooled SparseR1CS witness solver with native `fr.Element` `nBits` and `NativeLookupHintPlaceholder` fast paths (all scratch wiped on release), slashing total `alloc_space` by **-55.8%** (`21.5 GB -> 9.5 GB`, `4.96 MB/op` at `rate=2 W=32`).
+  - [x] **NUMA-local slice pooling (`whir/pool.go`, `pool_numa_linux.go`):** Sharded `frRetained`/`publicFrRetained`/`digestRetained`/`saltRetained` by Linux NUMA node (`SYS_GETCPU`) with cross-shard fallback stealing for low-`W` socket migration.
+  - [x] **A/B tested configurable `proveSem` admission cap (`SetHyperPlonkMaxConcurrentProvers`, `-max_provers`):** Capping `rate=2` to `16` (`GOMAXPROCS/2`) regressed `W=32` by **-17.3%** (`55.87` vs `67.57 ops/s`) and `W=24` by **-6.2%** (`57.09` vs `60.86 ops/s`); kept default `GOMAXPROCS` (`0`) with `-max_provers` retained as opt-in.
+- **Compute, Kernel & GPU Acceleration (Priorities 3, 6, 9):**
+  - [x] **16-way AVX-512F SHA-256 (`VPTERNLOGD` + `VPRORD`) for `whir/sha256_avx512_amd64.s` (§1.6):** Verified bit-for-bit against `crypto/sha256` and 2-way SHA-NI with stack wipe; **1.67× faster** than 2-way SHA-NI on Sapphire Rapids (`806 µs` vs `1,343 µs` per 4096 leaves), cutting total SHA-256 CPU share from **11.43% → 5.87%** across both leaves and internal Merkle nodes (and serving as the multi-buffer fast path on non-SHA-NI AVX-512 Xeons).
+  - [ ] **ARM64 fused `sha256TwoLeaves16Asm` (§1.4):** Port single-pass NEON+SHA2 leaf hashing to `whir/sha256_arm64.s` *(Metal `M` already overlaps with CPU PIOP via `par.Suspend()` in the `preMaskCh`/`maskCh` goroutine)*.
+  - [ ] **CUDA GPU backend (`whir/internal/cuda`):** Scaffold in place (`cuda.go`); live kernel implementation and benchmarking deferred to an NVIDIA GPU host.
+- **Protocol, Circuit & Verifier (Priority 9 — cross-architecture, zero security impact):**
+  - [x] **Width-2 Poseidon2 `CompressCircuit` round-key merge (`circuit/gadgets/poseidon2.go`):** Exact mathematical equivalence to `stdperm.NewPoseidon2FromParameters`, saving ~65 SCS per call. *(Input `ToBinary(MaxBits)` range checks in `ActionCircuit` intentionally retained to preserve standalone `Validator.ValidateTransfer` soundness.)*
+  - [x] **Bypassed `frontend.NewWitness` reflection (`prover/action.go`):** Direct BN254 `fr.Vector` witness construction (`buildBN254ActionWitness`) with `defer clear(dw.vec)`.
+  - [x] **`polyC` column permutation under `NativeLookups` (§2.2):** Placed `(QLuSel, QLuTID, QC)` in columns `(0, 1, 2)` to cut WHIR forms **14 → 13** (-160 B).
+  - [x] **Zero-reencode verifier leaf hashing (`bn254/marshal.go`, `whir/merkle.go`):** `Query.RawLeaves` captures zero-copy canonical big-endian wire slices after `setBytesCanonicalStd` `< r` validation, eliminating big-endian re-encoding in `hashLeafBuf` and `fillLeafPadded`.
+- **Proof Size & Evaluation Tooling (Priority 10):**
+  - [x] **Round-0-only PQ-budgeted PoW grinding (`whir/params.go`, `whir/whir.go`, §3.4):** Opt-in `NewParamsWithOptions(..., round0PoWBits)` with Grover-safe `w/2` PQ soundness budget, parallel `grindPoW`, and `ErrPoW` verification.
+  - [ ] **Adopt upstream benchmark suite metrics (`LFDT-Panurus/panurus#3100`, once upstream review fixes land in `panurus`):** Current `go.mod` pins `panurus v0.28.1-0.20261204154123-22ea89e5bc8c`; adopt `WorkerMaxOps/WorkerMinOps`, `Sched Wait P99`, `Mutex Wait`, and `GCPauseMax`/`GCCPUFraction` once merged upstream.
 
 ---
 

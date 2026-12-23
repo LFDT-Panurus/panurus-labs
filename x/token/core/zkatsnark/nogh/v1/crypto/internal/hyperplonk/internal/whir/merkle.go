@@ -71,7 +71,7 @@ func putStdElement(dst []byte, e *fr.Element) {
 	binary.BigEndian.PutUint64(dst[24:32], e[0])
 }
 
-func hashLeafBuf(buf []byte, vals []fr.Element, salt []byte, stdForm bool) Digest {
+func hashLeafBuf(buf []byte, vals []fr.Element, rawLeaf, salt []byte, stdForm bool) Digest {
 	need := 1 + len(salt) + len(vals)*fr.Bytes
 	if need <= cap(buf) {
 		b := buf[:need]
@@ -82,7 +82,9 @@ func hashLeafBuf(buf []byte, vals []fr.Element, salt []byte, stdForm bool) Diges
 			b[0] = prefixSaltedLeaf
 			off += copy(b[1:], salt)
 		}
-		if stdForm {
+		if len(rawLeaf) == len(vals)*fr.Bytes {
+			copy(b[off:], rawLeaf)
+		} else if stdForm {
 			for i := range vals {
 				putStdElement(b[off:off+fr.Bytes], &vals[i])
 				off += fr.Bytes
@@ -95,6 +97,21 @@ func hashLeafBuf(buf []byte, vals []fr.Element, salt []byte, stdForm bool) Diges
 		}
 
 		return sha256.Sum256(b)
+	}
+
+	if len(rawLeaf) == len(vals)*fr.Bytes {
+		h := sha256.New()
+		if salt == nil {
+			h.Write([]byte{prefixLeaf})
+		} else {
+			h.Write([]byte{prefixSaltedLeaf})
+			h.Write(salt)
+		}
+		h.Write(rawLeaf)
+		var d Digest
+		h.Sum(d[:0])
+
+		return d
 	}
 
 	if stdForm {
@@ -145,7 +162,7 @@ func BatchVerifySHA256() bool {
 	return batchVerifySHA256.Load()
 }
 
-func fillLeafPadded(buf []byte, vals []fr.Element, salt []byte, stdForm bool) (int, bool) {
+func fillLeafPadded(buf []byte, vals []fr.Element, rawLeaf, salt []byte, stdForm bool) (int, bool) {
 	totalLen := 1 + len(salt) + len(vals)*fr.Bytes
 	nBlocks := (totalLen + 72) / 64
 	paddedLen := nBlocks * 64
@@ -159,7 +176,9 @@ func fillLeafPadded(buf []byte, vals []fr.Element, salt []byte, stdForm bool) (i
 		buf[0] = prefixSaltedLeaf
 		off += copy(buf[1:], salt)
 	}
-	if stdForm {
+	if len(rawLeaf) == len(vals)*fr.Bytes {
+		copy(buf[off:], rawLeaf)
+	} else if stdForm {
 		for i := range vals {
 			putStdElement(buf[off:off+fr.Bytes], &vals[i])
 			off += fr.Bytes
@@ -179,13 +198,13 @@ func fillLeafPadded(buf []byte, vals []fr.Element, salt []byte, stdForm bool) (i
 
 func hashLeafPairBuf(
 	bufA, bufB []byte,
-	valsA []fr.Element, saltA []byte, stdA bool,
-	valsB []fr.Element, saltB []byte, stdB bool,
+	valsA []fr.Element, rawA, saltA []byte, stdA bool,
+	valsB []fr.Element, rawB, saltB []byte, stdB bool,
 ) (Digest, Digest) {
 	if hasHWSHA256 {
-		nBlocksA, okA := fillLeafPadded(bufA, valsA, saltA, stdA)
+		nBlocksA, okA := fillLeafPadded(bufA, valsA, rawA, saltA, stdA)
 		if okA {
-			nBlocksB, okB := fillLeafPadded(bufB, valsB, saltB, stdB)
+			nBlocksB, okB := fillLeafPadded(bufB, valsB, rawB, saltB, stdB)
 			if okB && nBlocksA == nBlocksB {
 				var dA, dB Digest
 				sha256TwoPadded(&dA, &dB, bufA, bufB, nBlocksA)
@@ -195,7 +214,7 @@ func hashLeafPairBuf(
 		}
 	}
 
-	return hashLeafBuf(bufA, valsA, saltA, stdA), hashLeafBuf(bufB, valsB, saltB, stdB)
+	return hashLeafBuf(bufA, valsA, rawA, saltA, stdA), hashLeafBuf(bufB, valsB, rawB, saltB, stdB)
 }
 
 func hashLeaf(vals []fr.Element, salt []byte) Digest {
@@ -279,10 +298,20 @@ func packStdLeaf16(dst []byte, c []fr.Element) {
 // leafRev ∈ [startLeafRev, endLeafRev) into level[bitRevIdx(leafRev, logNb)].
 // saltBuf, if non-nil, holds SaltSize bytes per leaf in natural leaf order.
 func hashBitRevBlock(level []Digest, cw []fr.Element, k, logNb, startLeafRev, endLeafRev int, saltBuf []byte, stdForm bool) {
+	hashBitRevBlockWithSaltOrder(level, cw, k, logNb, startLeafRev, endLeafRev, saltBuf, stdForm, false)
+}
+
+// hashBitRevBlockWithSaltOrder is hashBitRevBlock where saltBitRev=true means
+// saltBuf is indexed sequentially by leafRev (bit-reversed leaf order) instead
+// of natural leaf order, eliminating L2/L3 cache misses on salt reads.
+func hashBitRevBlockWithSaltOrder(level []Digest, cw []fr.Element, k, logNb, startLeafRev, endLeafRev int, saltBuf []byte, stdForm, saltBitRev bool) {
 	stride := 1 << k
 	// Fast path for the common case: k == 4 (16 elements per leaf) in standard form.
 	if stdForm && k == 4 {
 		hasSalt := saltBuf != nil
+		if (!hasSalt || saltBitRev) && hashBitRevLeaves16Fast(level, cw, saltBuf, logNb, startLeafRev, endLeafRev) {
+			return
+		}
 		dataOff := 1
 		prefix := byte(prefixLeaf)
 		if hasSalt {
@@ -305,8 +334,12 @@ func hashBitRevBlock(level []Digest, cw []fr.Element, k, logNb, startLeafRev, en
 				i0 := bitRevIdx(leafRev, logNb)
 				i1 := bitRevIdx(leafRev+1, logNb)
 				if hasSalt {
-					copy(bufA[1:1+SaltSize], saltBuf[i0*SaltSize:(i0+1)*SaltSize])
-					copy(bufB[1:1+SaltSize], saltBuf[i1*SaltSize:(i1+1)*SaltSize])
+					s0, s1 := i0, i1
+					if saltBitRev {
+						s0, s1 = leafRev, leafRev+1
+					}
+					copy(bufA[1:1+SaltSize], saltBuf[s0*SaltSize:(s0+1)*SaltSize])
+					copy(bufB[1:1+SaltSize], saltBuf[s1*SaltSize:(s1+1)*SaltSize])
 				}
 				packStdLeaf16Fast(dstA, cw[leafRev<<4:(leafRev<<4)+16])
 				packStdLeaf16Fast(dstB, cw[(leafRev+1)<<4:((leafRev+1)<<4)+16])
@@ -315,7 +348,11 @@ func hashBitRevBlock(level []Digest, cw []fr.Element, k, logNb, startLeafRev, en
 			if leafRev < endLeafRev {
 				i := bitRevIdx(leafRev, logNb)
 				if hasSalt {
-					copy(bufA[1:1+SaltSize], saltBuf[i*SaltSize:(i+1)*SaltSize])
+					s := i
+					if saltBitRev {
+						s = leafRev
+					}
+					copy(bufA[1:1+SaltSize], saltBuf[s*SaltSize:(s+1)*SaltSize])
 				}
 				packStdLeaf16Fast(dstA, cw[leafRev<<4:(leafRev<<4)+16])
 				level[i] = sha256.Sum256(bufA[:totalLen])
@@ -329,7 +366,11 @@ func hashBitRevBlock(level []Digest, cw []fr.Element, k, logNb, startLeafRev, en
 		for leafRev := startLeafRev; leafRev < endLeafRev; leafRev++ {
 			i := bitRevIdx(leafRev, logNb)
 			if hasSalt {
-				copy(buf[1:1+SaltSize], saltBuf[i*SaltSize:(i+1)*SaltSize])
+				s := i
+				if saltBitRev {
+					s = leafRev
+				}
+				copy(buf[1:1+SaltSize], saltBuf[s*SaltSize:(s+1)*SaltSize])
 			}
 			packStdLeaf16Fast(dst, cw[leafRev<<4:(leafRev<<4)+16])
 			level[i] = sha256.Sum256(buf[:totalLen])
@@ -346,7 +387,11 @@ func hashBitRevBlock(level []Digest, cw []fr.Element, k, logNb, startLeafRev, en
 		i := bitRevIdx(leafRev, logNb)
 		var salt []byte
 		if saltBuf != nil {
-			salt = saltBuf[i*SaltSize : (i+1)*SaltSize]
+			s := i
+			if saltBitRev {
+				s = leafRev
+			}
+			salt = saltBuf[s*SaltSize : (s+1)*SaltSize]
 		}
 		need := 1 + len(salt) + stride*fr.Bytes
 		base := leafRev << k
@@ -513,7 +558,7 @@ func newMerkleTree(leaves [][]fr.Element, salts [][]byte) *merkleTree {
 			if salts != nil {
 				salt = salts[i]
 			}
-			level[i] = hashLeafBuf(buf[:], leaves[i], salt, false)
+			level[i] = hashLeafBuf(buf[:], leaves[i], nil, salt, false)
 		}
 	})
 
@@ -530,6 +575,10 @@ func buildMerkleLevels(level []Digest) *merkleTree {
 }
 
 func hashNodeRange(next, cur []Digest, start, end int) {
+	start = hashNodeRange16Fast(next, cur, start, end)
+	if start >= end {
+		return
+	}
 	if hasHWSHA256 && end-start >= 2 {
 		var bufA, bufB [2 * 64]byte
 		bufA[0] = prefixNode
@@ -573,6 +622,10 @@ func wrapPrebuiltMerkleSlab(slab []Digest, nb int) *merkleTree {
 }
 
 func buildMerkleLevelsFromSlab(slab []Digest, nb int) *merkleTree {
+	return buildMerkleLevelsFromSlabMode(slab, nb, false)
+}
+
+func buildMerkleLevelsFromSlabMode(slab []Digest, nb int, serial bool) *merkleTree {
 	depth := bits.TrailingZeros(uint(nb)) + 1
 	levels := make([][]Digest, depth)
 	off := 0
@@ -581,7 +634,7 @@ func buildMerkleLevelsFromSlab(slab []Digest, nb int) *merkleTree {
 		levels[l] = slab[off : off+sz : off+sz]
 		off += sz
 	}
-	if nb >= 4096 && par.Workers() > 1 {
+	if !serial && nb >= 4096 && par.Workers() > 1 {
 		topLvl := 4
 		if nb >= 16384 {
 			topLvl = 6
@@ -703,14 +756,14 @@ func (c *merkleCache) set(heapIdx int, d Digest) {
 func verifyPath(root Digest, nbLeaves, idx int, leaf []fr.Element, salt []byte, path []Digest) bool {
 	var buf [maxStackLeafBuf]byte
 
-	return verifyPathWithCache(nil, buf[:], root, nbLeaves, idx, leaf, salt, path, false)
+	return verifyPathWithCache(nil, buf[:], root, nbLeaves, idx, leaf, nil, salt, path, false)
 }
 
 // verifyPathWithCache is verifyPath reusing scratch buffer buf and caching
 // verified upper-tree nodes in cache (when non-nil). Every sibling in path is
 // still checked: hashed below the first cached node, and compared byte-for-byte
 // against the verified sibling digest above it.
-func verifyPathWithCache(cache *merkleCache, buf []byte, root Digest, nbLeaves, idx int, leaf []fr.Element, salt []byte, path []Digest, stdForm bool) bool {
+func verifyPathWithCache(cache *merkleCache, buf []byte, root Digest, nbLeaves, idx int, leaf []fr.Element, rawLeaf, salt []byte, path []Digest, stdForm bool) bool {
 	if nbLeaves <= 0 || nbLeaves&(nbLeaves-1) != 0 {
 		return false
 	}
@@ -718,7 +771,7 @@ func verifyPathWithCache(cache *merkleCache, buf []byte, root Digest, nbLeaves, 
 	if len(path) != depth || idx < 0 || idx >= nbLeaves {
 		return false
 	}
-	cur := hashLeafBuf(buf, leaf, salt, stdForm)
+	cur := hashLeafBuf(buf, leaf, rawLeaf, salt, stdForm)
 	if cache == nil {
 		for i := range path {
 			if idx&1 == 0 {
@@ -836,9 +889,9 @@ func (rc *RootCache) set(heapIdx int, d Digest) {
 	}
 }
 
-func verifyPathWithRootCache(rc *RootCache, fallback *merkleCache, buf []byte, root Digest, nbLeaves, idx int, leaf []fr.Element, salt []byte, path []Digest, stdForm bool) bool {
+func verifyPathWithRootCache(rc *RootCache, fallback *merkleCache, buf []byte, root Digest, nbLeaves, idx int, leaf []fr.Element, rawLeaf, salt []byte, path []Digest, stdForm bool) bool {
 	if rc == nil || rc.root != root || rc.nbLeaves != nbLeaves {
-		return verifyPathWithCache(fallback, buf, root, nbLeaves, idx, leaf, salt, path, stdForm)
+		return verifyPathWithCache(fallback, buf, root, nbLeaves, idx, leaf, rawLeaf, salt, path, stdForm)
 	}
 	if nbLeaves <= 0 || nbLeaves&(nbLeaves-1) != 0 {
 		return false
@@ -847,7 +900,7 @@ func verifyPathWithRootCache(rc *RootCache, fallback *merkleCache, buf []byte, r
 	if len(path) != depth || idx < 0 || idx >= nbLeaves {
 		return false
 	}
-	cur := hashLeafBuf(buf, leaf, salt, stdForm)
+	cur := hashLeafBuf(buf, leaf, rawLeaf, salt, stdForm)
 
 	type pendingEntry struct {
 		heapIdx int
@@ -917,6 +970,7 @@ func verifyPathPairWithCache(
 	rootA, rootB Digest,
 	nbLeaves, idxA, idxB int,
 	leafA, leafB []fr.Element,
+	rawA, rawB []byte,
 	saltA, saltB []byte,
 	pathA, pathB []Digest,
 	stdA, stdB bool,
@@ -929,7 +983,7 @@ func verifyPathPairWithCache(
 		idxA < 0 || idxA >= nbLeaves || idxB < 0 || idxB >= nbLeaves {
 		return false
 	}
-	curA, curB := hashLeafPairBuf(bufA, bufB, leafA, saltA, stdA, leafB, saltB, stdB)
+	curA, curB := hashLeafPairBuf(bufA, bufB, leafA, rawA, saltA, stdA, leafB, rawB, saltB, stdB)
 
 	type pendingEntry struct {
 		heapIdx int
@@ -1073,12 +1127,13 @@ func verifyPathPairWithRootCache(
 	root Digest,
 	nbLeaves, idxA, idxB int,
 	leafA, leafB []fr.Element,
+	rawA, rawB []byte,
 	saltA, saltB []byte,
 	pathA, pathB []Digest,
 	stdA, stdB bool,
 ) bool {
 	if rc == nil || rc.root != root || rc.nbLeaves != nbLeaves {
-		return verifyPathPairWithCache(fallback, fallback, bufA, bufB, root, root, nbLeaves, idxA, idxB, leafA, leafB, saltA, saltB, pathA, pathB, stdA, stdB)
+		return verifyPathPairWithCache(fallback, fallback, bufA, bufB, root, root, nbLeaves, idxA, idxB, leafA, leafB, rawA, rawB, saltA, saltB, pathA, pathB, stdA, stdB)
 	}
 	if nbLeaves <= 0 || nbLeaves&(nbLeaves-1) != 0 {
 		return false
@@ -1088,7 +1143,7 @@ func verifyPathPairWithRootCache(
 		idxA < 0 || idxA >= nbLeaves || idxB < 0 || idxB >= nbLeaves {
 		return false
 	}
-	curA, curB := hashLeafPairBuf(bufA, bufB, leafA, saltA, stdA, leafB, saltB, stdB)
+	curA, curB := hashLeafPairBuf(bufA, bufB, leafA, rawA, saltA, stdA, leafB, rawB, saltB, stdB)
 
 	type pendingEntry struct {
 		heapIdx int
@@ -1291,40 +1346,34 @@ func verifyOctopusTree(
 	}
 	hashes := hashScratch[:m]
 
-	// Step 1: Hash each unique queried leaf (2-way batched when hardware SHA-256 is enabled).
-	if useBatchSHA && hasHWSHA256 {
-		u := 0
-		for ; u+1 < m; u += 2 {
-			qA := queries[firstQ[u]]
-			qB := queries[firstQ[u+1]]
-			var saltA, saltB []byte
-			if salted {
-				saltA = qA.Salts[tree]
-				saltB = qB.Salts[tree]
+	// Step 1: Hash each unique queried leaf (16-way AVX-512F, then 2-way HW SHA-256).
+	u := 0
+	if useBatchSHA {
+		u = hashLeaves16Fast(hashes, queries, firstQ, tree, salted)
+		if hasHWSHA256 {
+			for ; u+1 < m; u += 2 {
+				qA := queries[firstQ[u]]
+				qB := queries[firstQ[u+1]]
+				var saltA, saltB []byte
+				if salted {
+					saltA = qA.Salts[tree]
+					saltB = qB.Salts[tree]
+				}
+				hashes[u], hashes[u+1] = hashLeafPairBuf(
+					bufA, bufB,
+					qA.Leaves[tree], queryRawLeaf(&qA, tree), saltA, qA.StdLeaves,
+					qB.Leaves[tree], queryRawLeaf(&qB, tree), saltB, qB.StdLeaves,
+				)
 			}
-			hashes[u], hashes[u+1] = hashLeafPairBuf(
-				bufA, bufB,
-				qA.Leaves[tree], saltA, qA.StdLeaves,
-				qB.Leaves[tree], saltB, qB.StdLeaves,
-			)
 		}
-		if u < m {
-			qA := queries[firstQ[u]]
-			var saltA []byte
-			if salted {
-				saltA = qA.Salts[tree]
-			}
-			hashes[u] = hashLeafBuf(bufA, qA.Leaves[tree], saltA, qA.StdLeaves)
+	}
+	for ; u < m; u++ {
+		q := queries[firstQ[u]]
+		var salt []byte
+		if salted {
+			salt = q.Salts[tree]
 		}
-	} else {
-		for u := range m {
-			q := queries[firstQ[u]]
-			var salt []byte
-			if salted {
-				salt = q.Salts[tree]
-			}
-			hashes[u] = hashLeafBuf(bufA, q.Leaves[tree], salt, q.StdLeaves)
-		}
+		hashes[u] = hashLeafBuf(bufA, q.Leaves[tree], queryRawLeaf(&q, tree), salt, q.StdLeaves)
 	}
 
 	// Step 2: Walk upward level-by-level, combining active sibling pairs and

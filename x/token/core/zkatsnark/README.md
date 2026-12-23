@@ -44,11 +44,12 @@ Status: **experimental**. Do not use it in production.
 - `nogh/v1`: service, issue, transfer, auditor, validator, drivers (`nogh/v1/driver`).
 - `nogh/v1/crypto`, `nogh/v1/prover`, `nogh/v1/prepared`: circuits and proving.
   - HyperPlonk + WHIR hardware acceleration: ARM64 and AMD64 assembly are enabled by default
-    on `arm64` (30 kernels) and `amd64` (35 kernels across `internal/frvec` and `internal/whir`:
-    2-way SHA-NI with entry `VZEROUPPER` + SSSE3 leaf packing, ADX/BMI2 lazy radix-4 FFT,
-    ADX/BMI2 `frvec` with 512-bit deferred reduction, and runtime-dispatched 8-way AVX-512 IFMA52
-    radix-$2^{52}$ FFT/fold kernels; disable with `-tags purego`), Apple Silicon Metal GPU
-    offloading is opt-in via `-tags metal` (`darwin/arm64` with cgo), and a CUDA scaffold
+    on `arm64` (30 kernels) and `amd64` (64 kernels across `internal/frvec` and `internal/whir`:
+    2-way SHA-NI with entry `VZEROUPPER` + fused `hashBitRevLeaves16Asm` + SSSE3 leaf packing,
+    29 ADX/BMI2 lazy radix-4 FFT and `frvec` kernels with 512-bit deferred reduction, and 31
+    runtime-dispatched 8-way AVX-512 IFMA52 radix-$2^{52}$ SOA FFT/fold/inner-product/Gruen/wiring/LogUp
+    kernels; disable with `-tags purego`), Apple Silicon
+    Metal GPU offloading is opt-in via `-tags metal` (`darwin/arm64` with cgo), and a CUDA scaffold
     (`-tags cuda`, `internal/whir/internal/cuda`) currently falls back to CPU.
 - `nogh/v1/setup`, `nogh/v1/pp`: public parameters.
 - `nogh/protos`, `nogh/protos-go`: wire format. The `go_package` options point to this module.

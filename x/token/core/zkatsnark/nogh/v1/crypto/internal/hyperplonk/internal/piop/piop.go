@@ -22,6 +22,7 @@ import (
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/cbip"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/frvec"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/rnd"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/sumcheck"
@@ -328,33 +329,85 @@ func ProveWiresInPlace(idx *Index, public []fr.Element, w polynomial.MultiLin, c
 	return ProveWiresInPlaceWithCommitments(idx, public, w, nil, commit)
 }
 
+// recordingChallenger wraps a Challenger to record every Challenge output
+// during proving so the prover can derive verifier claims/linear constraints
+// without re-hashing the entire Fiat-Shamir transcript.
+type recordingChallenger struct {
+	tr    *transcript.Transcript
+	chals []fr.Element
+}
+
+func (r *recordingChallenger) Append(label string, b []byte) { r.tr.Append(label, b) }
+func (r *recordingChallenger) AppendElements(label string, xs ...fr.Element) {
+	r.tr.AppendElements(label, xs...)
+}
+func (r *recordingChallenger) Challenge(label string) fr.Element {
+	c := r.tr.Challenge(label)
+	r.chals = append(r.chals, c)
+
+	return c
+}
+
+// replayChallenger replays previously recorded Challenge outputs without
+// performing any SHA-256 transcript hashing.
+type replayChallenger struct {
+	chals []fr.Element
+	pos   int
+}
+
+func (*replayChallenger) Append(string, []byte)                {}
+func (*replayChallenger) AppendElements(string, ...fr.Element) {}
+func (r *replayChallenger) Challenge(string) fr.Element {
+	c := r.chals[r.pos]
+	r.pos++
+
+	return c
+}
+
 // ProveWiresInPlaceWithCommitments is ProveWiresInPlace with BSB22 commitments
 // produced during witness solving. When len(bComms) == 0, the transcript and
 // proof are identical to ProveWiresInPlace.
 func ProveWiresInPlaceWithCommitments(idx *Index, public []fr.Element, w polynomial.MultiLin, bComms []BCommitment, commit Commit) (*Proof, *transcript.Transcript, error) {
+	proof, tr, _, _, err := proveWiresInPlaceWithCommitments(nil, idx, public, w, bComms, commit, false)
+
+	return proof, tr, err
+}
+
+// ProveWiresInPlaceWithCommitmentsAndClaims is ProveWiresInPlaceWithCommitments
+// that also derives the verifier's evaluation claims and linear constraints
+// directly from the recorded challenges, avoiding a duplicate SHA-256 transcript
+// pass in VerifyWithScratch. The returned slices share memory with sc.
+func ProveWiresInPlaceWithCommitmentsAndClaims(sc *VerifierScratch, idx *Index, public []fr.Element, w polynomial.MultiLin, bComms []BCommitment, commit Commit) (*Proof, []Claim, []cbip.Affine, *transcript.Transcript, error) {
+	proof, tr, claims, linear, err := proveWiresInPlaceWithCommitments(sc, idx, public, w, bComms, commit, true)
+
+	return proof, claims, linear, tr, err
+}
+
+func proveWiresInPlaceWithCommitments(sc *VerifierScratch, idx *Index, public []fr.Element, w polynomial.MultiLin, bComms []BCommitment, commit Commit, wantClaims bool) (*Proof, *transcript.Transcript, []Claim, []cbip.Affine, error) {
 	n := 1 << idx.NumVars
 	if len(w) != 4*n {
-		return nil, nil, errors.Errorf("hyperplonk: wire slab must have %d entries", 4*n)
+		return nil, nil, nil, nil, errors.Errorf("hyperplonk: wire slab must have %d entries", 4*n)
 	}
 	if len(public) != idx.NbPublic {
-		return nil, nil, ErrPublicInputs
+		return nil, nil, nil, nil, ErrPublicInputs
 	}
 	numComms := len(idx.CommitmentIndexes)
 	if idx.LookupTableVars > 0 && numComms > 0 {
-		return nil, nil, ErrLookupsAndCommitmentsUnsupported
+		return nil, nil, nil, nil, ErrLookupsAndCommitmentsUnsupported
 	}
 	if len(idx.Qcp) != numComms || len(bComms) != numComms {
-		return nil, nil, errors.Errorf("hyperplonk: expected %d BSB22 commitments, got %d", numComms, len(bComms))
+		return nil, nil, nil, nil, errors.Errorf("hyperplonk: expected %d BSB22 commitments, got %d", numComms, len(bComms))
 	}
 	for d, bc := range bComms {
 		if len(bc.Table) != n {
-			return nil, nil, errors.Errorf("hyperplonk: BSB22 commitment %d table must have %d entries", d, n)
+			return nil, nil, nil, nil, errors.Errorf("hyperplonk: BSB22 commitment %d table must have %d entries", d, n)
 		}
 	}
 	tr := start(idx, public)
 
 	proof := &Proof{}
 	var bChals []fr.Element
+	var zb [MaxCommitments]fr.Element
 	if numComms > 0 {
 		proof.BCommits = make([][]byte, numComms)
 		proof.BOOD = make([]fr.Element, numComms)
@@ -363,7 +416,11 @@ func ProveWiresInPlaceWithCommitments(idx *Index, public []fr.Element, w polynom
 		bChals = make([]fr.Element, numComms)
 		for d := range numComms {
 			proof.BCommits[d] = bComms[d].Bytes
-			proof.BOOD[d], bChals[d] = BSB22Step(tr, proof.BCommits[d], bComms[d].OOD)
+			tr.Append("b", proof.BCommits[d])
+			zb[d] = tr.Challenge("b/ood")
+			proof.BOOD[d] = bComms[d].OOD(zb[d])
+			tr.AppendElements("b/ood/answer", proof.BOOD[d])
+			bChals[d] = tr.Challenge("b/challenge")
 		}
 	}
 
@@ -372,7 +429,8 @@ func ProveWiresInPlaceWithCommitments(idx *Index, public []fr.Element, w polynom
 	wc := commit(w)
 	proof.WCommit = wc.Bytes
 	tr.Append("w", proof.WCommit)
-	proof.WOOD = wc.OOD(tr.Challenge("w/ood"))
+	zw := tr.Challenge("w/ood")
+	proof.WOOD = wc.OOD(zw)
 	tr.AppendElements("w/ood/answer", proof.WOOD)
 
 	need := (26 + 2*numComms) * n
@@ -390,10 +448,10 @@ func ProveWiresInPlaceWithCommitments(idx *Index, public []fr.Element, w polynom
 		buf := ps.buf[:need]
 		if need >= 1<<18 && par.Workers() > 1 {
 			par.Range(need, 1<<16, func(start, end int) {
-				clear(buf[start:end])
+				frvec.Clear(buf[start:end])
 			})
 		} else {
-			clear(buf)
+			frvec.Clear(buf)
 		}
 		putProverScratch(ps)
 	}()
@@ -402,7 +460,13 @@ func ProveWiresInPlaceWithCommitments(idx *Index, public []fr.Element, w polynom
 		pad[j] = col3[PadRow(idx.NumVars, j)]
 	}
 	tape := cbip.NewProverTape(pad)
-	if err := run(tr, tape, idx.NumVars, proof, &proverSide{
+	var chalBuf [512]fr.Element
+	rec := recordingChallenger{tr: tr, chals: chalBuf[:0]}
+	var ch sumcheck.Challenger = tr
+	if wantClaims {
+		ch = &rec
+	}
+	if err := run(ch, tape, idx.NumVars, proof, &proverSide{
 		idx:    idx,
 		w:      w,
 		public: public,
@@ -411,10 +475,23 @@ func ProveWiresInPlaceWithCommitments(idx *Index, public []fr.Element, w polynom
 		buf:    ps.buf[:need],
 		cheat:  testCheat,
 	}); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
+	if !wantClaims {
+		return proof, tr, nil, nil, nil
+	}
+	sc.v.reset(public, idx.NbPublic, idx.CommitmentIndexes, bChals, idx.LookupTableVars)
+	sc.tape.Reset(padLen)
+	rep := replayChallenger{chals: rec.chals}
+	if err := run(&rep, &sc.tape, idx.NumVars, proof, &sc.v); err != nil {
+		return nil, nil, nil, nil, err
+	}
+	for d := range numComms {
+		sc.v.claims = append(sc.v.claims, Claim{Oracle: OracleB, OracleIdx: d, Value: proof.BOOD[d], OOD: true, Z: zb[d]})
+	}
+	sc.v.claims = append(sc.v.claims, Claim{Oracle: OracleW, Value: proof.WOOD, OOD: true, Z: zw})
 
-	return proof, tr, nil
+	return proof, tr, sc.v.claims, sc.v.cs.Linear, nil
 }
 
 // VerifierScratch holds reusable backing memory for VerifyWithScratch.

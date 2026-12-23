@@ -722,10 +722,31 @@ func TestAllKernelsMatchGeneric(t *testing.T) {
 	require.Equal(t, gw2, gg2)
 	require.Equal(t, gwInf, ggInf)
 
-	// InnerProd / InnerProdStrided4 / AddScaledStrided4
+	// InnerProd / InnerProdStrided4 / InnerProd4Cols / AddScaledStrided4
 	require.Equal(t, innerProdGeneric(lo, hi), InnerProd(lo, hi))
 	tab := randElems(t, 4*n)
 	require.Equal(t, innerProdStrided4Generic(tab, lo, 2), InnerProdStrided4(tab, lo, 2))
+	got4 := InnerProd4Cols(tab, lo)
+	for col := range 4 {
+		require.Equal(t, innerProdStrided4Generic(tab, lo, col), got4[col], "InnerProd4Cols col=%d", col)
+	}
+	for mask := range uint8(16) {
+		gotM := InnerProdMaskedCols(tab, lo, mask)
+		for col := range 4 {
+			var want fr.Element
+			if mask&(1<<col) != 0 {
+				want = innerProdStrided4Generic(tab, lo, col)
+			}
+			require.Equal(t, want, gotM[col], "InnerProdMaskedCols mask=0x%x col=%d", mask, col)
+		}
+	}
+	// EqLevelSplitRange
+	gotEqLo, gotEqHi := make([]fr.Element, n), make([]fr.Element, n)
+	wantEqSplit := make([]fr.Element, 2*n)
+	EqLevelSplitRange(gotEqLo, gotEqHi, lo, &r)
+	eqLevelSplitGeneric(wantEqSplit, lo, &r)
+	require.Equal(t, wantEqSplit[:n], gotEqLo)
+	require.Equal(t, wantEqSplit[n:], gotEqHi)
 	gotTab := append([]fr.Element(nil), tab...)
 	wantTab := append([]fr.Element(nil), tab...)
 	AddScaledStrided4(gotTab, lo, &r, 1)
@@ -837,5 +858,44 @@ func BenchmarkFoldRange(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		FoldRange(lo, hi, r)
+	}
+}
+
+func BenchmarkInnerProdMaskedCols(b *testing.B) {
+	const n = 1024
+	tab := make([]fr.Element, 4*n)
+	eq := make([]fr.Element, n)
+	for i := range n {
+		eq[i].SetUint64(uint64(i + 7))
+		for c := range 4 {
+			tab[4*i+c].SetUint64(uint64(4*i + c + 1))
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		mask uint8
+	}{
+		{"mask0x3_2cols", 0x3},
+		{"mask0x7_3cols", 0x7},
+		{"mask0xF_4cols", 0xF},
+	} {
+		b.Run(tc.name+"/Masked", func(b *testing.B) {
+			var sink [4]fr.Element
+			for range b.N {
+				sink = InnerProdMaskedCols(tab, eq, tc.mask)
+			}
+			_ = sink
+		})
+		b.Run(tc.name+"/Strided4Loop", func(b *testing.B) {
+			var sink [4]fr.Element
+			for range b.N {
+				for c := range 4 {
+					if tc.mask&(1<<c) != 0 {
+						sink[c] = InnerProdStrided4(tab, eq, c)
+					}
+				}
+			}
+			_ = sink
+		})
 	}
 }

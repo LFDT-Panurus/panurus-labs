@@ -21,12 +21,42 @@ const hasRadix4Range = false
 
 func difStageRadix4LazyRange(_, _, _ []fr.Element, _, _ int) {}
 
+func difStageRadix4LazyRangeStage(_ []fr.Element, _ [][]fr.Element, _, _, _ int) {}
+
 func difFFTLazy(a []fr.Element, twiddles [][]fr.Element, stage int) {
 	difFFTLazyGeneric(a, twiddles, stage)
 }
 
 func subVecInPlace(dst, src []fr.Element) {
 	subVecInPlaceGeneric(dst, src)
+}
+
+func subVec4InPlace(q0, q1, q2, q3 []fr.Element) {
+	const chunk = 1024
+	h := len(q0)
+	for off := 0; off < h; off += chunk {
+		ce := min(off+chunk, h)
+		subVecInPlaceGeneric(q2[off:ce], q0[off:ce])
+		subVecInPlaceGeneric(q3[off:ce], q1[off:ce])
+		subVecInPlaceGeneric(q1[off:ce], q0[off:ce])
+		subVecInPlaceGeneric(q3[off:ce], q2[off:ce])
+	}
+}
+
+func copySub4(c0, c1, c2, c3, t0, t1, t2, t3 []fr.Element) {
+	const chunk = 1024
+	h := len(c0)
+	for off := 0; off < h; off += chunk {
+		ce := min(off+chunk, h)
+		copy(c0[off:ce], t0[off:ce])
+		copy(c1[off:ce], t1[off:ce])
+		copy(c2[off:ce], t2[off:ce])
+		copy(c3[off:ce], t3[off:ce])
+		subVecInPlaceGeneric(c2[off:ce], c0[off:ce])
+		subVecInPlaceGeneric(c3[off:ce], c1[off:ce])
+		subVecInPlaceGeneric(c1[off:ce], c0[off:ce])
+		subVecInPlaceGeneric(c3[off:ce], c2[off:ce])
+	}
 }
 
 func subBottom3Stages(a []fr.Element) {

@@ -52,6 +52,8 @@ package whir
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"math/bits"
 	"runtime"
 	"slices"
@@ -203,7 +205,7 @@ func addForms(w polynomial.MultiLin, forms []Form, scale []fr.Element) {
 	}
 	for _, g := range groups {
 		n := len(w) / 4
-		eq := polynomial.MultiLin(getFrSlice(n, true))
+		eq := polynomial.MultiLin(getPublicFrSlice(n, false))
 		eq[0].SetOne()
 		if len(g.prefix) > 0 {
 			frvec.Eq(eq, g.prefix)
@@ -225,7 +227,7 @@ func addForms(w polynomial.MultiLin, forms []Form, scale []fr.Element) {
 				}
 			})
 		}
-		putFrSlice(eq)
+		putPublicFrSlice(eq)
 	}
 	if len(pts) > 0 {
 		addEqs(w, pts, coefs)
@@ -300,9 +302,23 @@ type Committed struct {
 	codewords  [][]fr.Element
 	cwReleases []func() // optional per-codeword release (e.g. GPU zero-copy buffer)
 	tree       *merkleTree
-	saltBuf    []byte // SaltSize bytes per leaf in natural order, or nil
+	saltBuf    []byte // SaltSize bytes per leaf (natural order, or bit-reversed when saltBitRev is true), or nil
+	saltBitRev bool   // true when saltBuf is indexed by bit-reversed leaf index leafRev
 	bitRev     bool   // true when codewords are stored in bit-reversed DIF order
 	stdForm    bool   // true when codewords are stored in canonical standard (non-Montgomery) form
+}
+
+// leafSalt returns the 32-byte salt for natural leaf index i, or nil if unsalted.
+func (c *Committed) leafSalt(i int) []byte {
+	if c.saltBuf == nil {
+		return nil
+	}
+	saltIdx := i
+	if c.saltBitRev {
+		saltIdx = bitRevIdx(i, len(c.tree.levels)-1)
+	}
+
+	return c.saltBuf[saltIdx*SaltSize : (saltIdx+1)*SaltSize]
 }
 
 // Release returns temporary prover buffers (codewords, Merkle tree slab, salt
@@ -356,9 +372,18 @@ func (c *Committed) NbPolys() int { return len(c.tables) }
 // The position is derived from the transcript by the verifier.
 type Query struct {
 	Leaves    [][]fr.Element
+	RawLeaves [][]byte // optional zero-copy canonical BE wire bytes per tree (populated by ProofDecoder after < r validation)
 	Paths     [][]Digest
 	Salts     [][]byte // per commitment: the leaf's salt, or empty
 	StdLeaves bool     // true when Leaves holds canonical standard-form (non-Montgomery) elements
+}
+
+func queryRawLeaf(q *Query, tree int) []byte {
+	if tree < len(q.RawLeaves) {
+		return q.RawLeaves[tree]
+	}
+
+	return nil
 }
 
 // RoundProof holds the messages of iteration i ≥ 1.
@@ -397,6 +422,7 @@ type Proof struct {
 	MaskValues        []fr.Element        // M on every form, then M at its own out-of-domain point
 	MaskOOD           []fr.Element        // every committed polynomial at M's out-of-domain point
 	Initial           [][]fr.Element      // k₀ sumcheck rounds
+	Round0PoWNonce    uint64              // optional Round-0 PoW nonce (used when p.Rounds[0].PoWBits > 0)
 	Rounds            []RoundProof        // iterations 1..M−1
 	Final             polynomial.MultiLin // f̂_M on the hypercube
 	FinalQueries      []Query             // openings of f_{M−1}
@@ -431,6 +457,7 @@ func (p *Proof) Release() {
 var (
 	ErrProofShape = errors.New("whir: proof has the wrong shape")
 	ErrMerkle     = errors.New("whir: Merkle path does not match the commitment")
+	ErrPoW        = errors.New("whir: proof-of-work nonce does not meet difficulty")
 	ErrFold       = errors.New("whir: final polynomial disagrees with the folded oracle")
 	ErrConstraint = errors.New("whir: final polynomial does not satisfy the constraints")
 )
@@ -482,6 +509,10 @@ func CommitSalted(p Params, tables ...polynomial.MultiLin) (*Committed, error) {
 // commit builds the commitment. saltBytes, if not nil, are the salts to use
 // (SaltSize bytes per leaf); otherwise salts are drawn when salted is set.
 func commit(p Params, salted bool, saltBytes []byte, tables []polynomial.MultiLin) (*Committed, error) {
+	return commitMode(p, salted, saltBytes, tables, false)
+}
+
+func commitMode(p Params, salted bool, saltBytes []byte, tables []polynomial.MultiLin, serial bool) (*Committed, error) {
 	if len(p.Rounds) == 0 {
 		return nil, errors.New("whir: params has no rounds")
 	}
@@ -526,10 +557,13 @@ func commit(p Params, salted bool, saltBytes []byte, tables []polynomial.MultiLi
 		var rel func()
 		treeBuilt := false
 		if salted {
-			if gcw, grel, ok := gpuEncodeBitRevAndBuildTreeZeroCopy(tables[0], r0.LogDomain, r0.Fold, slab, c.saltBuf, true); ok {
-				cw, rel, treeBuilt = gcw, grel, true
-			} else {
-				cw, rel = encodeBitRevAndHashWithRelease(tables[0], r0.LogDomain, r0.Fold, level, c.saltBuf, true)
+			if !serial {
+				if gcw, grel, ok := gpuEncodeBitRevAndBuildTreeZeroCopy(tables[0], r0.LogDomain, r0.Fold, slab, c.saltBuf, true); ok {
+					cw, rel, treeBuilt = gcw, grel, true
+				}
+			}
+			if !treeBuilt {
+				cw, rel, c.saltBitRev = encodeBitRevAndHashWithReleaseMode(tables[0], r0.LogDomain, r0.Fold, level, c.saltBuf, true, true, serial)
 			}
 		} else {
 			// Unsalted commitments may be long-lived (e.g., proving key preprocessed
@@ -545,7 +579,7 @@ func commit(p Params, salted bool, saltBytes []byte, tables []polynomial.MultiLi
 		if treeBuilt {
 			c.tree = wrapPrebuiltMerkleSlab(slab, nbLeaves)
 		} else {
-			c.tree = buildMerkleLevelsFromSlab(slab, nbLeaves)
+			c.tree = buildMerkleLevelsFromSlabMode(slab, nbLeaves, serial)
 		}
 		c.Root = c.tree.root()
 
@@ -571,7 +605,7 @@ func commitOne(table polynomial.MultiLin, r Round) *Committed {
 	if gcw, grel, ok := gpuEncodeBitRevAndBuildTreeZeroCopy(table, r.LogDomain, r.Fold, slab, nil, true); ok {
 		cw, rel, treeBuilt = gcw, grel, true
 	} else {
-		cw, rel = encodeBitRevAndHashWithRelease(table, r.LogDomain, r.Fold, level, nil, true)
+		cw, rel, _ = encodeBitRevAndHashWithRelease(table, r.LogDomain, r.Fold, level, nil, true, false)
 	}
 	c := &Committed{tables: []polynomial.MultiLin{table}, codewords: [][]fr.Element{cw}, bitRev: true, stdForm: true}
 	if rel != nil {
@@ -669,14 +703,14 @@ func (fw *FormWeights) Release() {
 	}
 	for i := range fw.groups {
 		if fw.groups[i].eq != nil {
-			putFrSlice(fw.groups[i].eq)
+			putPublicFrSlice(fw.groups[i].eq)
 			fw.groups[i].eq = nil
 		}
 	}
 	fw.groups = nil
 	for i := range fw.dense {
 		if fw.dense[i].w != nil {
-			putFrSlice(fw.dense[i].w)
+			putPublicFrSlice(fw.dense[i].w)
 			fw.dense[i].w = nil
 		}
 	}
@@ -915,18 +949,22 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 			groups: make([]cachedPrefGroup, 0, len(groups)),
 		}
 	}
-	subTables := make([]polynomial.MultiLin, 0, len(tables))
-	subMetas := make([]polyMeta, 0, len(tables))
-	subIdx := make([]int, 0, len(tables))
+	// Group all column items of g by table so each 256-row (32 KB) slice of
+	// tables[j] is streamed from DRAM into L1D ONCE across all needed columns
+	// (0..3) instead of 4 separate strided passes (4x DRAM bandwidth reduction).
+	needMask := make([]uint8, len(tables))
 	for _, g := range groups {
 		n := size / 4
 		leadB, leadVal := boolLeadPrefix(g.prefix)
 		rowLen := n >> leadB
 		rowOff := leadVal * rowLen
-		eq := polynomial.MultiLin(getFrSlice(rowLen, true))
+		eq := polynomial.MultiLin(getPublicFrSlice(rowLen, false))
 		var one fr.Element
 		one.SetOne()
 		eqTable(eq, g.prefix[leadB:], one)
+
+		clear(needMask)
+		anyNeeded := false
 		for _, item := range g.items {
 			col := item.col
 			colBit := uint8(1) << uint(col)
@@ -934,10 +972,7 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 			if col != 0 {
 				km |= sparseCol0Mask
 			}
-			subTables = subTables[:0]
-			subMetas = subMetas[:0]
-			subIdx = subIdx[:0]
-			for j, t := range tables {
+			for j := range tables {
 				if j < 64 && km&(uint64(1)<<uint(j)) != 0 {
 					continue
 				}
@@ -945,18 +980,37 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 				if m.colMask&colBit == 0 || m.nzStart >= m.nzEnd {
 					continue
 				}
-				subTables = append(subTables, t)
-				subMetas = append(subMetas, m)
-				subIdx = append(subIdx, j)
+				needMask[j] |= colBit
+				anyNeeded = true
 			}
-			if len(subTables) > 0 {
-				isOne := item.coef.IsOne()
-				dots := innerProductStridedMultiMetaOffset(subTables, subMetas, eq, rowOff, col)
-				for m := range subTables {
-					if !isOne {
-						dots[m].Mul(&dots[m], &item.coef)
+		}
+
+		var colDots [][4]fr.Element
+		if anyNeeded {
+			colDots = innerProductStridedGroupOffset(tables, metas, needMask, eq, rowOff)
+		}
+
+		for _, item := range g.items {
+			col := item.col
+			colBit := uint8(1) << uint(col)
+			km := knownMasks[item.formIdx]
+			if col != 0 {
+				km |= sparseCol0Mask
+			}
+			isOne := item.coef.IsOne()
+			if anyNeeded {
+				for j := range tables {
+					if j < 64 && km&(uint64(1)<<uint(j)) != 0 {
+						continue
 					}
-					out[subIdx[m]][item.formIdx] = dots[m]
+					if needMask[j]&colBit == 0 {
+						continue
+					}
+					d := colDots[j][col]
+					if !isOne {
+						d.Mul(&d, &item.coef)
+					}
+					out[j][item.formIdx] = d
 				}
 			}
 			if len(item.extraIdx) > 0 {
@@ -980,13 +1034,16 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 			}
 			fw.groups = append(fw.groups, cachedPrefGroup{eq: eq, rowOff: rowOff, items: cItems})
 		} else {
-			putFrSlice(eq)
+			putPublicFrSlice(eq)
 		}
 	}
 
 	// Remaining forms: evaluate sequentially so each dense form's addForms and
 	// innerProductMultiMeta receive all available workers instead of starving
 	// behind already-handled forms in an outer par.Range.
+	subTables := make([]polynomial.MultiLin, 0, len(tables))
+	subMetas := make([]polyMeta, 0, len(tables))
+	subIdx := make([]int, 0, len(tables))
 	for k := range forms {
 		if handled[k] {
 			continue
@@ -999,10 +1056,10 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 		if !onlyIndex {
 			var w polynomial.MultiLin
 			if len(forms[k]) == 1 && !forms[k][0].AtIndex {
-				w = polynomial.MultiLin(getFrSlice(size, false))
+				w = polynomial.MultiLin(getPublicFrSlice(size, false))
 				eqTable(w, forms[k][0].Point, forms[k][0].Coef)
 			} else {
-				w = polynomial.MultiLin(getFrSlice(size, true))
+				w = polynomial.MultiLin(getPublicFrSlice(size, true))
 				var one [1]fr.Element
 				one[0].SetOne()
 				addForms(w, forms[k:k+1], one[:])
@@ -1041,7 +1098,7 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 			if keepWeights {
 				fw.dense = append(fw.dense, cachedDenseForm{formIdx: k, w: w})
 			} else {
-				putFrSlice(w)
+				putPublicFrSlice(w)
 			}
 
 			continue
@@ -1143,66 +1200,79 @@ func boolLeadPrefix(pt []fr.Element) (leadB, leadVal int) {
 	return leadB, leadVal
 }
 
-// innerProductStridedMultiMetaOffset returns [Σ_i tables[j][4*(rowOff+i) + col]·eq[i]],
-// skipping known-zero prefix/suffix ranges of public polynomials and tiling eq
-// in L1D-resident chunks.
-func innerProductStridedMultiMetaOffset(tables []polynomial.MultiLin, metas []polyMeta, eq []fr.Element, rowOff, col int) []fr.Element {
-	res := make([]fr.Element, len(tables))
-	const tile = 2048
+// innerProductStridedGroupOffset computes res[j][col] = Σ_i tables[j][4*(rowOff+i)+col]·eq[i]
+// for every table j and every column col with needMask[j]&(1<<col) != 0, tiling
+// each table in 256-row (32 KB) L1D-resident chunks so all needed columns of a
+// table reuse the same L1D cache lines of tables[j] and eq (up to 4x DRAM BW savings).
+func innerProductStridedGroupOffset(tables []polynomial.MultiLin, metas []polyMeta, needMask []uint8, eq []fr.Element, rowOff int) [][4]fr.Element {
+	res := make([][4]fr.Element, len(tables))
+	// 256 rows = 32 KB t + 8 KB eq = 40 KB < 48 KB Sapphire Rapids L1D,
+	// so all requested columns of tables[j] reuse the same L1D cache lines
+	// while innerProdStrided4IFMAAsm uses only a 576 B stack frame and defers
+	// Montgomery reduction across the full tile.
+	const tile = 256
 	eqLen := len(eq)
-	if eqLen < 2*(1<<12) || par.Workers() <= 1 {
-		if eqLen <= tile || len(tables) <= 1 {
-			for j, t := range tables {
-				lo := max(rowOff, metas[j].nzStart>>2)
-				hi := min(rowOff+eqLen, metas[j].nzEnd>>2)
-				if lo < hi {
-					res[j] = frvec.InnerProdStrided4(t[4*lo:4*hi], eq[lo-rowOff:hi-rowOff], col)
-				}
-			}
-
-			return res
-		}
-		for off := 0; off < eqLen; off += tile {
-			end := min(off+tile, eqLen)
-			rStart := rowOff + off
-			rEnd := rowOff + end
-			for j, t := range tables {
-				lo := max(rStart, metas[j].nzStart>>2)
-				hi := min(rEnd, metas[j].nzEnd>>2)
-				if lo < hi {
-					d := frvec.InnerProdStrided4(t[4*lo:4*hi], eq[lo-rowOff:hi-rowOff], col)
-					res[j].Add(&res[j], &d)
-				}
-			}
-		}
-
-		return res
-	}
-	var mu sync.Mutex
-	par.Range(eqLen, 1<<12, func(start, end int) {
-		var accBuf [16]fr.Element
-		var acc []fr.Element
-		if len(tables) <= len(accBuf) {
-			acc = accBuf[:len(tables)]
-		} else {
-			acc = make([]fr.Element, len(tables))
-		}
+	evalRange := func(start, end int, acc [][4]fr.Element) {
 		for off := start; off < end; off += tile {
 			tEnd := min(off+tile, end)
 			rStart := rowOff + off
 			rEnd := rowOff + tEnd
 			for j, t := range tables {
+				mask := needMask[j]
+				if mask == 0 {
+					continue
+				}
 				lo := max(rStart, metas[j].nzStart>>2)
 				hi := min(rEnd, metas[j].nzEnd>>2)
-				if lo < hi {
-					d := frvec.InnerProdStrided4(t[4*lo:4*hi], eq[lo-rowOff:hi-rowOff], col)
-					acc[j].Add(&acc[j], &d)
+				if lo >= hi {
+					continue
+				}
+				tSub := t[4*lo : 4*hi]
+				eqSub := eq[lo-rowOff : hi-rowOff]
+				if mask&1 != 0 {
+					d := frvec.InnerProdStrided4(tSub, eqSub, 0)
+					acc[j][0].Add(&acc[j][0], &d)
+				}
+				if mask&2 != 0 {
+					d := frvec.InnerProdStrided4(tSub, eqSub, 1)
+					acc[j][1].Add(&acc[j][1], &d)
+				}
+				if mask&4 != 0 {
+					d := frvec.InnerProdStrided4(tSub, eqSub, 2)
+					acc[j][2].Add(&acc[j][2], &d)
+				}
+				if mask&8 != 0 {
+					d := frvec.InnerProdStrided4(tSub, eqSub, 3)
+					acc[j][3].Add(&acc[j][3], &d)
 				}
 			}
 		}
+	}
+
+	if eqLen < 2*(1<<12) || par.Workers() <= 1 {
+		evalRange(0, eqLen, res)
+
+		return res
+	}
+	var mu sync.Mutex
+	par.Range(eqLen, 1<<12, func(start, end int) {
+		var accBuf [16][4]fr.Element
+		var acc [][4]fr.Element
+		if len(tables) <= len(accBuf) {
+			acc = accBuf[:len(tables)]
+		} else {
+			acc = make([][4]fr.Element, len(tables))
+		}
+		evalRange(start, end, acc)
 		mu.Lock()
 		for j := range res {
-			res[j].Add(&res[j], &acc[j])
+			if needMask[j] == 0 {
+				continue
+			}
+			res[j][0].Add(&res[j][0], &acc[j][0])
+			res[j][1].Add(&res[j][1], &acc[j][1])
+			res[j][2].Add(&res[j][2], &acc[j][2])
+			res[j][3].Add(&res[j][3], &acc[j][3])
 		}
 		mu.Unlock()
 	})
@@ -1236,6 +1306,84 @@ func bindStatementWithBuf(tr Transcript, roots []Digest, forms []Form, values []
 	for _, row := range values {
 		tr.AppendElements("whir/values", row...)
 	}
+}
+
+// powDigest computes SHA-256("whir/pow/v1" || challenge(32B) || BE64(nonce)).
+func powDigest(challenge *[fr.Bytes]byte, nonce uint64) Digest {
+	const dom = "whir/pow/v1"
+	var buf [len(dom) + fr.Bytes + 8]byte
+	copy(buf[:], dom)
+	copy(buf[len(dom):len(dom)+fr.Bytes], challenge[:])
+	binary.BigEndian.PutUint64(buf[len(dom)+fr.Bytes:], nonce)
+
+	return sha256.Sum256(buf[:])
+}
+
+func leadingZeroBits(d *Digest) int {
+	n := 0
+	for _, b := range d {
+		if b == 0 {
+			n += 8
+
+			continue
+		}
+
+		return n + bits.LeadingZeros8(b)
+	}
+
+	return n
+}
+
+func grindPoW(tr Transcript, powBits int) uint64 {
+	c := tr.Challenge("whir/pow/challenge")
+	ch := c.Bytes()
+	var nonce uint64
+	workers := par.Workers()
+	if powBits < 14 || workers <= 1 {
+		for ; ; nonce++ {
+			d := powDigest(&ch, nonce)
+			if leadingZeroBits(&d) >= powBits {
+				break
+			}
+		}
+	} else {
+		var found atomic.Bool
+		var winner atomic.Uint64
+		par.Range(workers, 1, func(start, end int) {
+			for tid := start; tid < end; tid++ {
+				for cand := uint64(tid); !found.Load(); cand += uint64(workers) { //nolint:gosec // tid >= 0
+					d := powDigest(&ch, cand)
+					if leadingZeroBits(&d) >= powBits {
+						if found.CompareAndSwap(false, true) {
+							winner.Store(cand)
+						}
+
+						return
+					}
+				}
+			}
+		})
+		nonce = winner.Load()
+	}
+	var nb [8]byte
+	binary.BigEndian.PutUint64(nb[:], nonce)
+	tr.Append("whir/pow/nonce", nb[:])
+
+	return nonce
+}
+
+func verifyPoW(tr Transcript, powBits int, nonce uint64) error {
+	c := tr.Challenge("whir/pow/challenge")
+	ch := c.Bytes()
+	d := powDigest(&ch, nonce)
+	if leadingZeroBits(&d) < powBits {
+		return ErrPoW
+	}
+	var nb [8]byte
+	binary.BigEndian.PutUint64(nb[:], nonce)
+	tr.Append("whir/pow/nonce", nb[:])
+
+	return nil
 }
 
 // queryIndicesInto fills dst[:t] (growing if needed) with t query indices.
@@ -1443,9 +1591,9 @@ func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int, useOcto
 				q[j].Paths[t] = dstPath
 			}
 
-			if c.saltBuf != nil {
+			if salt := c.leafSalt(i); salt != nil {
 				dstSalt := saltsFlat[saltOff : saltOff+SaltSize : saltOff+SaltSize]
-				copy(dstSalt, c.saltBuf[i*SaltSize:(i+1)*SaltSize])
+				copy(dstSalt, salt)
 				saltOff += SaltSize
 				q[j].Salts[t] = dstSalt
 			}
@@ -1586,7 +1734,19 @@ func (s *MaskSeed) Release(p Params) {
 // depend on anything else, so a prover may run this while it does other work
 // and pass the result to OpenBatchWithMask.
 func (s *MaskSeed) Commit(p Params) (*Committed, error) {
-	cm, err := commit(p, true, s.salts, []polynomial.MultiLin{s.table})
+	cm, err := commitMode(p, true, s.salts, []polynomial.MultiLin{s.table}, false)
+	if err == nil {
+		s.committed.Store(true)
+	}
+
+	return cm, err
+}
+
+// CommitSerial commits the sampled mask single-threaded on the caller's core,
+// avoiding recursive par.Claim calls when running as a background helper
+// under moderate-to-high concurrency.
+func (s *MaskSeed) CommitSerial(p Params) (*Committed, error) {
+	cm, err := commitMode(p, true, s.salts, []polynomial.MultiLin{s.table}, true)
 	if err == nil {
 		s.committed.Store(true)
 	}
@@ -1687,7 +1847,7 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 	}
 	allForOOD := append(append([]polynomial.MultiLin(nil), tablesIn...), mask)
 	allMetas := append(append([]polyMeta(nil), metasIn...), densePolyMeta(len(mask)))
-	oodW := polynomial.MultiLin(getFrSlice(len(mask), false))
+	oodW := polynomial.MultiLin(getPublicFrSlice(len(mask), false))
 	var one fr.Element
 	one.SetOne()
 	eqTable(oodW, forms[last][0].Point, one)
@@ -1802,7 +1962,7 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 	// (Construction 5.5). Reuse oodW directly for forms[last] instead of recomputing eq(mask/ood).
 	combine := powers(tr.Challenge("whir/combine"), len(forms))
 	w := oodW
-	defer putFrSlice(w)
+	defer putPublicFrSlice(w)
 	cLast := &combine[last]
 	if last > 0 && fw != nil {
 		combineCachedForms(w, cLast, forms[:last], combine[:last], fw)
@@ -1885,6 +2045,9 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 		tr.AppendElements("whir/ood/answer", rp.OOD)
 
 		// shift queries on f_{i−1} and combination challenge
+		if i == 1 && rPrev.PoWBits > 0 {
+			proof.Round0PoWNonce = grindPoW(tr, rPrev.PoWBits)
+		}
 		idx := queryIndices(tr, rPrev.Queries, rPrev.Leaves())
 		gamma := tr.Challenge("whir/gamma")
 		rp.Queries, rp.OctopusPaths = openQueriesInto(&arena.slabs[i-1], prev, rPrev.Fold, idx, useOctopus)
@@ -1920,9 +2083,9 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 		}
 		logLq := rPrev.LogDomain - rPrev.Fold
 		if logLq > r.NumVars && len(tables[1]) >= 64 && (1<<(logLq-r.NumVars))*(r.NumVars+2) < 2*len(uniqIdx) {
-			eqBuf := getFrSlice(max(1, len(tables[1])/2), false)
+			eqBuf := getPublicFrSlice(max(1, len(tables[1])/2), false)
 			addEqInto(tables[1], eqBuf, z0pow, oodCoef)
-			putFrSlice(eqBuf)
+			putPublicFrSlice(eqBuf)
 			addPowEqsFFT(tables[1], r.NumVars, logLq, uniqIdx, uniqCoefs)
 		} else {
 			needPts := len(uniqIdx) + 1
@@ -1985,6 +2148,9 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 	lastRound := p.Rounds[len(p.Rounds)-1]
 	proof.Final = tables[0].Clone()
 	tr.AppendElements("whir/final", proof.Final...)
+	if len(p.Rounds) == 1 && lastRound.PoWBits > 0 {
+		proof.Round0PoWNonce = grindPoW(tr, lastRound.PoWBits)
+	}
 	proof.FinalQueries, proof.FinalOctopusPaths = openQueriesInto(&arena.slabs[len(p.Rounds)-1], prev, lastRound.Fold, queryIndices(tr, lastRound.Queries, lastRound.Leaves()), useOctopus)
 
 	return proof, nil
@@ -2428,6 +2594,7 @@ func checkQueriesRange(sc *verifyScratch, vals, ys []fr.Element, root0Cache *Roo
 						&caches[0], &caches[0], sc.hashBuf[:], sc.hashBuf2[:],
 						o.roots[0], o.roots[0], nbLeaves, ix, ix1,
 						q.Leaves[0], q1.Leaves[0],
+						queryRawLeaf(&q, 0), queryRawLeaf(&q1, 0),
 						querySalt(q, o, 0), querySalt(q1, o, 0),
 						q.Paths[0], q1.Paths[0], q.StdLeaves, q1.StdLeaves,
 					) {
@@ -2448,7 +2615,7 @@ func checkQueriesRange(sc *verifyScratch, vals, ys []fr.Element, root0Cache *Roo
 					continue
 				}
 			}
-			if !verifyPathWithCache(&caches[0], sc.hashBuf[:], o.roots[0], nbLeaves, ix, q.Leaves[0], querySalt(q, o, 0), q.Paths[0], q.StdLeaves) {
+			if !verifyPathWithCache(&caches[0], sc.hashBuf[:], o.roots[0], nbLeaves, ix, q.Leaves[0], queryRawLeaf(&q, 0), querySalt(q, o, 0), q.Paths[0], q.StdLeaves) {
 				return ErrMerkle
 			}
 			copy(combined, q.Leaves[0])
@@ -2489,6 +2656,7 @@ func checkQueriesRange(sc *verifyScratch, vals, ys []fr.Element, root0Cache *Roo
 						root0Cache, &caches[0], sc.hashBuf[:], sc.hashBuf2[:],
 						o.roots[0], nbLeaves, ix, ix1,
 						q.Leaves[0], q1.Leaves[0],
+						queryRawLeaf(&q, 0), queryRawLeaf(&q1, 0),
 						querySalt(q, o, 0), querySalt(q1, o, 0),
 						q.Paths[0], q1.Paths[0], q.StdLeaves, q1.StdLeaves,
 					) {
@@ -2498,6 +2666,7 @@ func checkQueriesRange(sc *verifyScratch, vals, ys []fr.Element, root0Cache *Roo
 					&caches[0], &caches[0], sc.hashBuf[:], sc.hashBuf2[:],
 					o.roots[0], o.roots[0], nbLeaves, ix, ix1,
 					q.Leaves[0], q1.Leaves[0],
+					queryRawLeaf(&q, 0), queryRawLeaf(&q1, 0),
 					querySalt(q, o, 0), querySalt(q1, o, 0),
 					q.Paths[0], q1.Paths[0], q.StdLeaves, q1.StdLeaves,
 				) {
@@ -2510,6 +2679,7 @@ func checkQueriesRange(sc *verifyScratch, vals, ys []fr.Element, root0Cache *Roo
 						&caches[1], &caches[2], sc.hashBuf[:], sc.hashBuf2[:],
 						o.roots[1], o.roots[2], nbLeaves, ix, ix,
 						q.Leaves[1], q.Leaves[2],
+						queryRawLeaf(&q, 1), queryRawLeaf(&q, 2),
 						querySalt(q, o, 1), querySalt(q, o, 2),
 						q.Paths[1], q.Paths[2], q.StdLeaves, q.StdLeaves,
 					) {
@@ -2519,6 +2689,7 @@ func checkQueriesRange(sc *verifyScratch, vals, ys []fr.Element, root0Cache *Roo
 						&caches[1], &caches[2], sc.hashBuf[:], sc.hashBuf2[:],
 						o.roots[1], o.roots[2], nbLeaves, ix1, ix1,
 						q1.Leaves[1], q1.Leaves[2],
+						queryRawLeaf(&q1, 1), queryRawLeaf(&q1, 2),
 						querySalt(q1, o, 1), querySalt(q1, o, 2),
 						q1.Paths[1], q1.Paths[2], q1.StdLeaves, q1.StdLeaves,
 					) {
@@ -2530,6 +2701,7 @@ func checkQueriesRange(sc *verifyScratch, vals, ys []fr.Element, root0Cache *Roo
 							&caches[tree], &caches[tree], sc.hashBuf[:], sc.hashBuf2[:],
 							o.roots[tree], o.roots[tree], nbLeaves, ix, ix1,
 							q.Leaves[tree], q1.Leaves[tree],
+							queryRawLeaf(&q, tree), queryRawLeaf(&q1, tree),
 							querySalt(q, o, tree), querySalt(q1, o, tree),
 							q.Paths[tree], q1.Paths[tree], q.StdLeaves, q1.StdLeaves,
 						) {
@@ -2552,10 +2724,10 @@ func checkQueriesRange(sc *verifyScratch, vals, ys []fr.Element, root0Cache *Roo
 		}
 
 		if root0Cache != nil {
-			if !verifyPathWithRootCache(root0Cache, &caches[0], sc.hashBuf[:], o.roots[0], nbLeaves, ix, q.Leaves[0], querySalt(q, o, 0), q.Paths[0], q.StdLeaves) {
+			if !verifyPathWithRootCache(root0Cache, &caches[0], sc.hashBuf[:], o.roots[0], nbLeaves, ix, q.Leaves[0], queryRawLeaf(&q, 0), querySalt(q, o, 0), q.Paths[0], q.StdLeaves) {
 				return ErrMerkle
 			}
-		} else if !verifyPathWithCache(&caches[0], sc.hashBuf[:], o.roots[0], nbLeaves, ix, q.Leaves[0], querySalt(q, o, 0), q.Paths[0], q.StdLeaves) {
+		} else if !verifyPathWithCache(&caches[0], sc.hashBuf[:], o.roots[0], nbLeaves, ix, q.Leaves[0], queryRawLeaf(&q, 0), querySalt(q, o, 0), q.Paths[0], q.StdLeaves) {
 			return ErrMerkle
 		}
 		if useBatchSHA && len(o.roots) == 3 {
@@ -2563,6 +2735,7 @@ func checkQueriesRange(sc *verifyScratch, vals, ys []fr.Element, root0Cache *Roo
 				&caches[1], &caches[2], sc.hashBuf[:], sc.hashBuf2[:],
 				o.roots[1], o.roots[2], nbLeaves, ix, ix,
 				q.Leaves[1], q.Leaves[2],
+				queryRawLeaf(&q, 1), queryRawLeaf(&q, 2),
 				querySalt(q, o, 1), querySalt(q, o, 2),
 				q.Paths[1], q.Paths[2], q.StdLeaves, q.StdLeaves,
 			) {
@@ -2570,7 +2743,7 @@ func checkQueriesRange(sc *verifyScratch, vals, ys []fr.Element, root0Cache *Roo
 			}
 		} else {
 			for tree := 1; tree < len(o.roots); tree++ {
-				if !verifyPathWithCache(&caches[tree], sc.hashBuf[:], o.roots[tree], nbLeaves, ix, q.Leaves[tree], querySalt(q, o, tree), q.Paths[tree], q.StdLeaves) {
+				if !verifyPathWithCache(&caches[tree], sc.hashBuf[:], o.roots[tree], nbLeaves, ix, q.Leaves[tree], queryRawLeaf(&q, tree), querySalt(q, o, tree), q.Paths[tree], q.StdLeaves) {
 					return ErrMerkle
 				}
 			}
@@ -2808,6 +2981,11 @@ func verifyBatch(tr Transcript, p Params, roots []Digest, nbPolys []int, salted 
 		z0 := tr.Challenge("whir/ood")
 		oodBuf[0] = rp.OOD
 		tr.AppendElements("whir/ood/answer", oodBuf[:]...)
+		if i == 1 && rPrev.PoWBits > 0 {
+			if err := verifyPoW(tr, rPrev.PoWBits, proof.Round0PoWNonce); err != nil {
+				return err
+			}
+		}
 		sc.idxBuf = queryIndicesInto(sc.idxBuf, tr, rPrev.Queries, rPrev.Leaves())
 		idx := sc.idxBuf
 		gamma := tr.Challenge("whir/gamma")
@@ -2861,6 +3039,11 @@ func verifyBatch(tr Transcript, p Params, roots []Digest, nbPolys []int, salted 
 	// final polynomial against the last oracle
 	last := p.Rounds[len(p.Rounds)-1]
 	tr.AppendElements("whir/final", proof.Final...)
+	if len(p.Rounds) == 1 && last.PoWBits > 0 {
+		if err := verifyPoW(tr, last.PoWBits, proof.Round0PoWNonce); err != nil {
+			return err
+		}
+	}
 	sc.idxBuf = queryIndicesInto(sc.idxBuf, tr, last.Queries, last.Leaves())
 	idx := sc.idxBuf
 	if rec != nil && len(p.Rounds) == 1 {

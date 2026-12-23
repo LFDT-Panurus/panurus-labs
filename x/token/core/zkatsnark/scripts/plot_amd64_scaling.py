@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+# Copyright IBM Corp. All Rights Reserved.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Generate W-scaling plots under docs/drivers/images/ from raw Sapphire Rapids benchmark logs.
+
+Usage:
+    uv run --with matplotlib python3 x/token/core/zkatsnark/scripts/plot_amd64_scaling.py \
+        --data-dir /path/to/baseline-results \
+        --out-dir docs/drivers/images
+
+Each milestone directory inside --data-dir is expected to contain:
+    - prover_sha256-compact_johnson_rate1.txt
+    - prover_sha256-compact_johnson_rate2.txt
+    - verifier_sha256-compact_johnson_rate2.txt
+
+produced by TestParallelBenchmarkTransferServiceTransfer and
+TestParallelBenchmarkValidatorTransfer (see docs/drivers/zkatsnark-performance-evaluation.md).
+"""
+
+import argparse
+import os
+import re
+import sys
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import matplotlib.ticker as ticker
+
+WORKERS = [1, 2, 4, 8, 16, 24, 32]
+
+# Ordered milestone definitions:
+#   (folder, label, color, marker, linestyle, linewidth, show_lat_curves)
+PROVER_MILESTONES = [
+    ("0a1c9fa-sapphire-rapids", "Baseline (0a1c9fa)", "#7f7f7f", "o", "--", 1.6, False),
+    ("amd64-asm-sapphire-rapids", "r1: SHA-NI + ADX", "#1f77b4", "s", "-.", 1.6, False),
+    ("amd64-ifma52-r3-sapphire-rapids", "r3: 4x IFMA52", "#ff7f0e", "^", "-.", 1.6, False),
+    ("amd64-ifma52-r4-sapphire-rapids", "r4: 16x IFMA52 + fair par", "#9467bd", "D", "-", 1.6, False),
+    ("amd64-ifma52-r5-sapphire-rapids", "r5: 31x IFMA52 + SOA + COBRA", "#2ca02c", "v", "-", 1.6, False),
+    ("amd64-ifma52-r6-sapphire-rapids", "r6: VBMI2 + L2 SOA + CV fix", "#17becf", "P", "-", 1.8, True),
+    ("amd64-ifma52-r11-sapphire-rapids", "r11: AVX512 SHA256 + 2x IFMA", "#e67e22", "s", "-", 2.0, True),
+    ("amd64-ifma52-r12-sapphire-rapids", "r12: O(m log m) cbip + AVX512 SHA256 batch + 2x frvec", "#d62728", "o", "-", 2.6, True),
+]
+
+VERIFIER_MILESTONES = [
+    ("0a1c9fa-sapphire-rapids", "Baseline (0a1c9fa)", "#7f7f7f", "o", "--", 1.7),
+    ("amd64-asm-sapphire-rapids", "r1: SHA-NI + ADX", "#1f77b4", "s", "-.", 1.7),
+    ("amd64-ifma52-r6-sapphire-rapids", "r6: VBMI2 + polyC", "#17becf", "P", "-", 1.8),
+    ("amd64-ifma52-r11-sapphire-rapids", "r11: AVX512 SHA256 + RawLeaves", "#e67e22", "s", "-", 2.0),
+    ("amd64-ifma52-r12-sapphire-rapids", "r12: Control (unchanged verifier)", "#d62728", "o", "-", 2.5),
+]
+
+
+def parse_duration_ms(s: str) -> float:
+    s = s.strip()
+    if s.endswith("ms"):
+        return float(s[:-2])
+    if s.endswith("µs") or s.endswith("us"):
+        return float(s[:-2]) / 1000.0
+    if s.endswith("ns"):
+        return float(s[:-2]) / 1e6
+    if s.endswith("s"):
+        return float(s[:-1]) * 1000.0
+    raise ValueError(f"unknown duration: {s}")
+
+
+def parse_log(path: str) -> dict[int, dict[str, float]]:
+    """Parse TestParallelBenchmark* output into {W: {tput, p50, p95, cv}}."""
+    data: dict[int, dict[str, float]] = {}
+    cur_w = None
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            m = re.search(r"with_(\d+)_workers", line)
+            if m and line.startswith("=== RUN"):
+                cur_w = int(m.group(1))
+                data[cur_w] = {}
+                continue
+            if cur_w is None:
+                continue
+            m = re.search(r"Real Throughput\s+([0-9.]+)/s", line)
+            if m:
+                data[cur_w]["tput"] = float(m.group(1))
+                continue
+            m = re.search(r"P50 \(Median\)\s+([0-9.]+[a-zµ]+)", line)
+            if m:
+                data[cur_w]["p50"] = parse_duration_ms(m.group(1))
+                continue
+            m = re.search(r"\bP95\s+([0-9.]+[a-zµ]+)", line)
+            if m:
+                data[cur_w]["p95"] = parse_duration_ms(m.group(1))
+                continue
+            m = re.search(r"\bCV\s+([0-9.]+)%", line)
+            if m:
+                data[cur_w]["cv"] = float(m.group(1))
+                continue
+    return data
+
+
+def plot_prover(data_dir: str, out_dir: str, rate: int, filename: str) -> None:
+    present = []
+    parsed: dict[str, dict[int, dict[str, float]]] = {}
+    for entry in PROVER_MILESTONES:
+        folder = entry[0]
+        p = os.path.join(data_dir, folder, f"prover_sha256-compact_johnson_rate{rate}.txt")
+        if os.path.isfile(p):
+            present.append(entry)
+            parsed[folder] = parse_log(p)
+
+    if not present:
+        raise FileNotFoundError(f"no prover rate={rate} logs found under {data_dir}")
+
+    latest_folder = present[-1][0]
+
+    fig, axes = plt.subplots(2, 2, figsize=(14.5, 9.8), dpi=180)
+    fig.suptitle(
+        f"ZKAT-SNARK HyperPlonk+WHIR Prover Scaling vs. Workers W (rate={rate})\n"
+        "Intel Xeon Sapphire Rapids (32 vCPUs / 16 cores, sha256-compact, hyperplonk-johnson, native_lookups)",
+        fontsize=13,
+        fontweight="bold",
+        y=0.975,
+    )
+
+    ax_tput, ax_lat = axes[0]
+    ax_eff, ax_cv = axes[1]
+
+    for folder, label, color, marker, ls, lw, show_lat in present:
+        d = parsed[folder]
+        ws = [w for w in WORKERS if w in d and "tput" in d[w]]
+        tputs = [d[w]["tput"] for w in ws]
+        p50s = [d[w]["p50"] for w in ws]
+        p95s = [d[w]["p95"] for w in ws]
+        cvs = [d[w]["cv"] for w in ws]
+        effs = [1000.0 / t for t in tputs]
+
+        is_latest = folder == latest_folder
+        ms = 6.2 if is_latest else 5.0
+        z = 5 if is_latest else 3
+
+        ax_tput.plot(ws, tputs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=ms, zorder=z)
+        ax_eff.plot(ws, effs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=ms, zorder=z)
+        ax_cv.plot(ws, cvs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=ms, zorder=z)
+
+        if folder == "0a1c9fa-sapphire-rapids":
+            ax_lat.plot(ws, p50s, label="Baseline (0a1c9fa) P50", color=color, marker=marker, linestyle=":", linewidth=1.6, markersize=4.5)
+        elif show_lat:
+            short = label.split(":")[0]
+            ax_lat.plot(ws, p50s, label=f"{short} P50", color=color, marker=marker, linestyle="-", linewidth=lw, markersize=ms, zorder=z)
+            ax_lat.plot(
+                ws,
+                p95s,
+                label=f"{short} P95",
+                color=color,
+                marker=marker,
+                linestyle="--",
+                linewidth=max(1.2, lw - 0.6),
+                markersize=4.0,
+                alpha=0.85,
+                zorder=z,
+            )
+
+    # Annotate latest W=1 P50 and peak W=32 throughput across milestones
+    d_latest = parsed[latest_folder]
+    if 1 in d_latest and "p50" in d_latest[1]:
+        p50_1 = d_latest[1]["p50"]
+        short_latest = present[-1][1].split(":")[0]
+        ax_lat.annotate(
+            f"{short_latest} W=1: {p50_1:.1f} ms",
+            xy=(1, p50_1),
+            xytext=(2.8, p50_1 * 0.78),
+            color="#b01c1c",
+            fontweight="bold",
+            fontsize=9.5,
+        )
+
+    peak_t32 = max(parsed[e[0]][32]["tput"] for e in present if 32 in parsed[e[0]] and "tput" in parsed[e[0]][32])
+    peak_e32 = 1000.0 / peak_t32
+    ax_tput.annotate(
+        f"{peak_t32:.1f} ops/s",
+        xy=(32, peak_t32),
+        xytext=(24.5, peak_t32 * 0.91),
+        color="#b01c1c",
+        fontweight="bold",
+        fontsize=10.5,
+    )
+    ax_eff.annotate(
+        f"{peak_e32:.1f} ms/op",
+        xy=(32, peak_e32),
+        xytext=(22.5, peak_e32 * 1.38),
+        color="#b01c1c",
+        fontweight="bold",
+        fontsize=10.5,
+    )
+
+    ax_tput.set_title("Real Throughput (ops/s) vs. W (higher is better)", fontweight="bold", fontsize=11)
+    ax_tput.set_xlabel("Concurrent Workers (W)")
+    ax_tput.set_ylabel("Throughput (ops/s)")
+    ax_tput.set_xticks(WORKERS)
+    ax_tput.grid(True, linestyle="--", alpha=0.35)
+    ax_tput.legend(loc="upper left", fontsize=8.3, framealpha=0.92)
+
+    ax_lat.set_title("P50 & P95 Latency (ms) vs. W (lower is better)", fontweight="bold", fontsize=11)
+    ax_lat.set_xlabel("Concurrent Workers (W)")
+    ax_lat.set_ylabel("Latency (ms, log scale)")
+    ax_lat.set_yscale("log")
+    ax_lat.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{int(y)}" if y >= 1 else f"{y:g}"))
+    ax_lat.set_xticks(WORKERS)
+    ax_lat.grid(True, which="major", linestyle="--", alpha=0.35)
+    ax_lat.legend(loc="upper left", ncol=2, fontsize=8.2, framealpha=0.92)
+
+    ax_eff.set_title("Effective Amortized Time / Transfer (ms) vs. W (lower is better)", fontweight="bold", fontsize=11)
+    ax_eff.set_xlabel("Concurrent Workers (W)")
+    ax_eff.set_ylabel("Effective Time (ms/op, log scale)")
+    ax_eff.set_yscale("log")
+    ax_eff.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{int(y)}" if y >= 1 else f"{y:g}"))
+    ax_eff.axhline(50.0, color="#333333", linestyle=":", linewidth=1.2, label="50 ms target")
+    ax_eff.set_xticks(WORKERS)
+    ax_eff.grid(True, which="major", linestyle="--", alpha=0.35)
+    ax_eff.legend(loc="upper right", fontsize=8.2, framealpha=0.92)
+
+    ax_cv.set_title("Latency Coefficient of Variation CV (%) vs. W (lower is better)", fontweight="bold", fontsize=11)
+    ax_cv.set_xlabel("Concurrent Workers (W)")
+    ax_cv.set_ylabel("CV (%)")
+    ax_cv.axhline(10.0, color="#a02020", linestyle="--", linewidth=1.3, label="10% target ceiling")
+    ax_cv.axhspan(0, 10.0, color="#2ca02c", alpha=0.07)
+    ax_cv.set_ylim(bottom=0)
+    ax_cv.set_xticks(WORKERS)
+    ax_cv.grid(True, linestyle="--", alpha=0.35)
+    ax_cv.legend(loc="upper right", fontsize=8.2, framealpha=0.92)
+
+    fig.tight_layout(rect=[0, 0, 1, 0.92])
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, filename)
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
+def plot_verifier(data_dir: str, out_dir: str, filename: str) -> None:
+    present = []
+    parsed: dict[str, dict[int, dict[str, float]]] = {}
+    for entry in VERIFIER_MILESTONES:
+        folder = entry[0]
+        p = os.path.join(data_dir, folder, "verifier_sha256-compact_johnson_rate2.txt")
+        if os.path.isfile(p):
+            present.append(entry)
+            parsed[folder] = parse_log(p)
+
+    if not present:
+        raise FileNotFoundError(f"no verifier rate=2 logs found under {data_dir}")
+
+    latest_folder = present[-1][0]
+
+    fig, axes = plt.subplots(1, 3, figsize=(15.5, 5.1), dpi=180)
+    fig.suptitle(
+        "ZKAT-SNARK HyperPlonk+WHIR Verifier Scaling vs. Workers W (rate=2)\n"
+        "Intel Xeon Sapphire Rapids (32 vCPUs / 16 cores, sha256-compact, hyperplonk-johnson, native_lookups)",
+        fontsize=12.5,
+        fontweight="bold",
+        y=0.98,
+    )
+
+    ax_tput, ax_lat, ax_cv = axes
+    for folder, label, color, marker, ls, lw in present:
+        d = parsed[folder]
+        ws = [w for w in WORKERS if w in d and "tput" in d[w]]
+        tputs = [d[w]["tput"] for w in ws]
+        p50s = [d[w]["p50"] for w in ws]
+        p95s = [d[w]["p95"] for w in ws]
+        cvs = [d[w]["cv"] for w in ws]
+
+        is_latest = folder == latest_folder
+        ms = 6.0 if is_latest else 5.0
+        z = 5 if is_latest else 3
+        ax_tput.plot(ws, tputs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=ms, zorder=z)
+        ax_cv.plot(ws, cvs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=ms, zorder=z)
+
+        short = label.split(":")[0]
+        ax_lat.plot(ws, p50s, label=f"{short} P50", color=color, marker=marker, linestyle="-", linewidth=lw, markersize=ms, zorder=z)
+        ax_lat.plot(
+            ws,
+            p95s,
+            label=f"{short} P95",
+            color=color,
+            marker=marker,
+            linestyle="--",
+            linewidth=max(1.2, lw - 0.6),
+            markersize=4.0,
+            alpha=0.85,
+            zorder=z,
+        )
+
+    ax_tput.set_title("Verifier Throughput (ops/s) vs. W", fontweight="bold", fontsize=11)
+    ax_tput.set_xlabel("Concurrent Workers (W)")
+    ax_tput.set_ylabel("Throughput (ops/s)")
+    ax_tput.set_xticks(WORKERS)
+    ax_tput.grid(True, linestyle="--", alpha=0.35)
+    ax_tput.legend(loc="upper left", fontsize=8.2, framealpha=0.92)
+
+    ax_lat.set_title("Verifier P50 & P95 Latency (ms) vs. W", fontweight="bold", fontsize=11)
+    ax_lat.set_xlabel("Concurrent Workers (W)")
+    ax_lat.set_ylabel("Latency (ms)")
+    ax_lat.set_xticks(WORKERS)
+    ax_lat.grid(True, linestyle="--", alpha=0.35)
+    ax_lat.legend(loc="upper left", fontsize=7.8, framealpha=0.92)
+
+    ax_cv.set_title("Verifier Latency CV (%) vs. W", fontweight="bold", fontsize=11)
+    ax_cv.set_xlabel("Concurrent Workers (W)")
+    ax_cv.set_ylabel("CV (%)")
+    ax_cv.axhline(10.0, color="#a02020", linestyle="--", linewidth=1.3, label="10% target")
+    ax_cv.set_ylim(bottom=0)
+    ax_cv.set_xticks(WORKERS)
+    ax_cv.grid(True, linestyle="--", alpha=0.35)
+    ax_cv.legend(loc="upper left", fontsize=8.2, framealpha=0.92)
+
+    fig.tight_layout(rect=[0, 0, 1, 0.87])
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, filename)
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
+def main() -> int:
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", ".."))
+    parser = argparse.ArgumentParser(description="Regenerate ZKAT-SNARK amd64 W-scaling plots.")
+    parser.add_argument(
+        "--data-dir",
+        required=True,
+        help="Directory containing milestone subdirs (e.g., synced from remote ~/baseline-results).",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default=os.path.join(repo_root, "docs", "drivers", "images"),
+        help="Output directory for PNG plots (default: <repo>/docs/drivers/images).",
+    )
+    args = parser.parse_args()
+
+    plot_prover(args.data_dir, args.out_dir, 1, "zkatsnark-amd64-prover-rate1-w-scaling.png")
+    plot_prover(args.data_dir, args.out_dir, 2, "zkatsnark-amd64-prover-rate2-w-scaling.png")
+    plot_verifier(args.data_dir, args.out_dir, "zkatsnark-amd64-verifier-rate2-w-scaling.png")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

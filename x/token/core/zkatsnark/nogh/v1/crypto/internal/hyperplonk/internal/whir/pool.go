@@ -12,6 +12,7 @@ import (
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/frvec"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 )
 
@@ -38,7 +39,10 @@ func retainLimit(b int) int {
 	if b <= 19 {
 		return max(12, 4*p)
 	}
-	if b <= 21 {
+	if b == 20 {
+		return max(8, 2*p)
+	}
+	if b == 21 {
 		return max(4, p)
 	}
 
@@ -48,6 +52,7 @@ func retainLimit(b int) int {
 type frFreeList struct {
 	mu    sync.Mutex
 	items [][]fr.Element
+	_     [40]byte // pad to avoid false sharing across NUMA shards
 }
 
 func (l *frFreeList) get() []fr.Element {
@@ -82,6 +87,7 @@ func (l *frFreeList) put(s []fr.Element, limit int) bool {
 type digestFreeList struct {
 	mu    sync.Mutex
 	items [][]Digest
+	_     [40]byte // pad to avoid false sharing across NUMA shards
 }
 
 func (l *digestFreeList) get() []Digest {
@@ -116,6 +122,7 @@ func (l *digestFreeList) put(s []Digest, limit int) bool {
 type saltFreeList struct {
 	mu    sync.Mutex
 	items [][]byte
+	_     [40]byte // pad to avoid false sharing across NUMA shards
 }
 
 func (l *saltFreeList) get() []byte {
@@ -148,13 +155,19 @@ func (l *saltFreeList) put(s []byte, limit int) bool {
 }
 
 var (
-	frPools        [maxPoolLog + 1]sync.Pool
-	frRetained     [maxPoolLog + 1]frFreeList
-	digestPools    [maxPoolLog + 1]sync.Pool
-	digestRetained [maxPoolLog + 1]digestFreeList
-	saltPools      [maxPoolLog + 1]sync.Pool
-	saltRetained   [maxPoolLog + 1]saltFreeList
+	frPools          [maxPoolLog + 1]sync.Pool
+	frRetained       [maxPoolShards][maxPoolLog + 1]frFreeList
+	publicFrPools    [maxPoolLog + 1]sync.Pool
+	publicFrRetained [maxPoolShards][maxPoolLog + 1]frFreeList
+	digestPools      [maxPoolLog + 1]sync.Pool
+	digestRetained   [maxPoolShards][maxPoolLog + 1]digestFreeList
+	saltPools        [maxPoolLog + 1]sync.Pool
+	saltRetained     [maxPoolShards][maxPoolLog + 1]saltFreeList
 )
+
+func shardRetainLimit(b int) int {
+	return max(1, (retainLimit(b)+numPoolShards-1)/numPoolShards)
+}
 
 // GetFrSlice returns a slice of length n from the size-bucketed pool when n is
 // a supported power of two, or allocates a new slice otherwise.
@@ -168,21 +181,29 @@ func PutFrSlice(s []fr.Element) { putFrSlice(s) }
 func clearFrParallel(s []fr.Element) {
 	if len(s) >= 1<<18 && par.Workers() > 1 {
 		par.Range(len(s), 1<<16, func(start, end int) {
-			clear(s[start:end])
+			frvec.Clear(s[start:end])
 		})
 
 		return
 	}
-	clear(s)
+	frvec.Clear(s)
 }
 
 func getFrSlice(n int, zero bool) []fr.Element {
 	if n >= 1<<minPoolLog && n <= 1<<maxPoolLog && n&(n-1) == 0 {
 		b := bits.TrailingZeros(uint(n))
 		if b >= minRetainPoolLog {
-			if s := frRetained[b].get(); s != nil {
+			shard := currentPoolShard()
+			if s := frRetained[shard][b].get(); s != nil {
 				// Retained slices are already cleared on putFrSlice.
 				return s
+			}
+			for alt := range numPoolShards {
+				if alt != shard {
+					if s := frRetained[alt][b].get(); s != nil {
+						return s
+					}
+				}
 			}
 		}
 		if v := frPools[b].Get(); v != nil {
@@ -199,10 +220,64 @@ func putFrSlice(s []fr.Element) {
 	n := cap(s)
 	if len(s) == n && n >= 1<<minPoolLog && n <= 1<<maxPoolLog && n&(n-1) == 0 {
 		b := bits.TrailingZeros(uint(n))
-		if b >= minRetainPoolLog && frRetained[b].put(s, retainLimit(b)) {
+		if b >= minRetainPoolLog && frRetained[currentPoolShard()][b].put(s, shardRetainLimit(b)) {
 			return
 		}
 		frPools[b].Put(&s)
+	}
+}
+
+// getPublicFrSlice returns a pooled slice for provably public (verifier/challenge-
+// derived) values such as eq tables, form weights, and FFT buckets. Because it
+// is isolated from the secret pool, putPublicFrSlice skips wiping on return;
+// callers requiring zeroed elements MUST pass zero=true.
+func getPublicFrSlice(n int, zero bool) []fr.Element {
+	if n >= 1<<minPoolLog && n <= 1<<maxPoolLog && n&(n-1) == 0 {
+		b := bits.TrailingZeros(uint(n))
+		if b >= minRetainPoolLog {
+			shard := currentPoolShard()
+			if s := publicFrRetained[shard][b].get(); s != nil {
+				if zero {
+					clearFrParallel(s)
+				}
+
+				return s
+			}
+			for alt := range numPoolShards {
+				if alt != shard {
+					if s := publicFrRetained[alt][b].get(); s != nil {
+						if zero {
+							clearFrParallel(s)
+						}
+
+						return s
+					}
+				}
+			}
+		}
+		if v := publicFrPools[b].Get(); v != nil {
+			s := *v.(*[]fr.Element)
+			if zero {
+				clearFrParallel(s)
+			}
+
+			return s
+		}
+	}
+
+	return make([]fr.Element, n)
+}
+
+// putPublicFrSlice returns a public-only slice previously obtained from
+// getPublicFrSlice without wiping it. NEVER pass secret witness/mask data here.
+func putPublicFrSlice(s []fr.Element) {
+	n := cap(s)
+	if len(s) == n && n >= 1<<minPoolLog && n <= 1<<maxPoolLog && n&(n-1) == 0 {
+		b := bits.TrailingZeros(uint(n))
+		if b >= minRetainPoolLog && publicFrRetained[currentPoolShard()][b].put(s, shardRetainLimit(b)) {
+			return
+		}
+		publicFrPools[b].Put(&s)
 	}
 }
 
@@ -214,7 +289,7 @@ func getDigestSlab(nbLeaves int) []Digest {
 	if nbLeaves >= 1<<minPoolLog && nbLeaves <= 1<<maxPoolLog && nbLeaves&(nbLeaves-1) == 0 {
 		b := bits.TrailingZeros(uint(nbLeaves))
 		if b >= minRetainPoolLog {
-			if s := digestRetained[b].get(); s != nil {
+			if s := digestRetained[currentPoolShard()][b].get(); s != nil {
 				return s
 			}
 		}
@@ -230,7 +305,7 @@ func putDigestSlab(slab []Digest, nbLeaves int) {
 	if nbLeaves >= 1<<minPoolLog && nbLeaves <= 1<<maxPoolLog && nbLeaves&(nbLeaves-1) == 0 && cap(slab) == 2*nbLeaves-1 {
 		slab = slab[:cap(slab)]
 		b := bits.TrailingZeros(uint(nbLeaves))
-		if b >= minRetainPoolLog && digestRetained[b].put(slab, retainLimit(b)) {
+		if b >= minRetainPoolLog && digestRetained[currentPoolShard()][b].put(slab, shardRetainLimit(b)) {
 			return
 		}
 		digestPools[b].Put(&slab)
@@ -242,7 +317,7 @@ func getSaltBuf(nbLeaves int) []byte {
 	if nbLeaves >= 1<<minPoolLog && nbLeaves <= 1<<maxPoolLog && nbLeaves&(nbLeaves-1) == 0 {
 		b := bits.TrailingZeros(uint(nbLeaves))
 		if b >= minRetainPoolLog {
-			if s := saltRetained[b].get(); s != nil {
+			if s := saltRetained[currentPoolShard()][b].get(); s != nil {
 				return s
 			}
 		}
@@ -259,7 +334,7 @@ func putSaltBuf(buf []byte, nbLeaves int) {
 	if nbLeaves >= 1<<minPoolLog && nbLeaves <= 1<<maxPoolLog && nbLeaves&(nbLeaves-1) == 0 && cap(buf) == SaltSize*nbLeaves {
 		buf = buf[:cap(buf)]
 		b := bits.TrailingZeros(uint(nbLeaves))
-		if b >= minRetainPoolLog && saltRetained[b].put(buf, retainLimit(b)) {
+		if b >= minRetainPoolLog && saltRetained[currentPoolShard()][b].put(buf, shardRetainLimit(b)) {
 			return
 		}
 		saltPools[b].Put(&buf)

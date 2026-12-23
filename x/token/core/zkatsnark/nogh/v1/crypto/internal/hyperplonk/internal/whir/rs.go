@@ -358,33 +358,142 @@ func encodeBitRevAndHash(table polynomial.MultiLin, logDomain, foldK int, level 
 	return encodeBitRevAndHashCPU(table, logDomain, foldK, level, saltBuf, stdForm)
 }
 
-func encodeBitRevAndHashWithRelease(table polynomial.MultiLin, logDomain, foldK int, level []Digest, saltBuf []byte, stdForm bool) ([]fr.Element, func()) {
-	if coeffs, rel, ok := gpuEncodeBitRevAndHashZeroCopy(table, logDomain, foldK, level, saltBuf, stdForm); ok {
-		return coeffs, rel
+func encodeBitRevAndHashWithRelease(table polynomial.MultiLin, logDomain, foldK int, level []Digest, saltBuf []byte, stdForm, saltBitRev bool) ([]fr.Element, func(), bool) {
+	return encodeBitRevAndHashWithReleaseMode(table, logDomain, foldK, level, saltBuf, stdForm, saltBitRev, false)
+}
+
+func encodeBitRevAndHashWithReleaseMode(table polynomial.MultiLin, logDomain, foldK int, level []Digest, saltBuf []byte, stdForm, saltBitRev, serial bool) ([]fr.Element, func(), bool) {
+	if !serial {
+		if coeffs, rel, ok := gpuEncodeBitRevAndHashZeroCopy(table, logDomain, foldK, level, saltBuf, stdForm); ok {
+			return coeffs, rel, false
+		}
 	}
 
-	return encodeBitRevAndHashCPU(table, logDomain, foldK, level, saltBuf, stdForm), nil
+	return encodeBitRevAndHashCPUSaltOrderMode(table, logDomain, foldK, level, saltBuf, stdForm, saltBitRev, serial), nil, saltBitRev
 }
 
 func encodeBitRevAndHashCPU(table polynomial.MultiLin, logDomain, foldK int, level []Digest, saltBuf []byte, stdForm bool) []fr.Element {
+	return encodeBitRevAndHashCPUSaltOrderMode(table, logDomain, foldK, level, saltBuf, stdForm, false, false)
+}
+
+// subVec4Chunked applies two consecutive hypercube-to-monomial subtraction
+// passes (strides 2*h and h) across the four quarters (q0, q1, q2, q3) of
+// length h in a single streaming pass.
+func subVec4Chunked(q0, q1, q2, q3 []fr.Element) {
+	subVec4InPlace(q0, q1, q2, q3)
+}
+
+func encodeBitRevAndHashCPUSaltOrderMode(table polynomial.MultiLin, logDomain, foldK int, level []Digest, saltBuf []byte, stdForm, saltBitRev, serial bool) []fr.Element {
 	n := len(table)
 	size := 1 << logDomain
 	coeffs := getFrSlice(size, false)
-	copy(coeffs[:n], table)
 	c := coeffs[:n]
 	// hypercube values → monomial coefficients: for each variable,
 	// (value at 0, value at 1) → (constant term, slope).
-	// Top passes (half > 1024) run level-by-level; once block size <= 2048
-	// (64 KB, L1D-resident), fuse all remaining bottom passes into a single
-	// pass over independent 2048-element blocks (1 barrier instead of 11).
-	workers := par.Workers()
+	// Fuse the initial table copy with the top two (radix-4) subtraction
+	// passes in L1D-sized chunks so each chunk is copied and subtracted
+	// while hot in cache, then fuse pairs of intermediate passes (radix-4)
+	// until block size <= 8192 (256 KiB, L2-resident), where all remaining
+	// bottom passes run per independent block (1 barrier instead of 13).
+	workers := 1
+	if !serial {
+		workers = par.Workers()
+	}
 	half := n / 2
-	for ; half > 1024; half /= 2 {
+	if half > 8192 {
+		q := n / 4
+		runCopySub4 := func(start, end int) {
+			copySub4(
+				c[start:end], c[q+start:q+end], c[2*q+start:2*q+end], c[3*q+start:3*q+end],
+				table[start:end], table[q+start:q+end], table[2*q+start:2*q+end], table[3*q+start:3*q+end],
+			)
+		}
+		if workers > 1 && q >= 2*2048 {
+			minChunk := max(1024, min(4096, q/(2*workers)))
+			par.Range(q, minChunk, runCopySub4)
+		} else {
+			runCopySub4(0, q)
+		}
+		half /= 4
+	} else if half > 4096 {
+		h := half
+		runCopySub := func(start, end int) {
+			const chunk = 1024
+			for off := start; off < end; off += chunk {
+				ce := min(off+chunk, end)
+				copy(c[off:ce], table[off:ce])
+				copy(c[h+off:h+ce], table[h+off:h+ce])
+				subVecInPlace(c[h+off:h+ce], c[off:ce])
+			}
+		}
+		if workers > 1 && h >= 2*4096 {
+			minChunk := max(2048, min(4096, h/(2*workers)))
+			par.Range(h, minChunk, runCopySub)
+		} else {
+			runCopySub(0, h)
+		}
+		half /= 2
+	} else {
+		copy(c, table)
+	}
+	for ; half > 8192; half /= 4 {
+		q := half / 2
+		nbBlocks := n / (4 * q)
+		if workers > 1 && nbBlocks*q >= 2*4096 {
+			if nbBlocks < 2*workers {
+				minChunk := max(1024, min(4096, (nbBlocks*q)/(2*workers)))
+				par.Range(nbBlocks*q, minChunk, func(start, end int) {
+					for cur := start; cur < end; {
+						blk := cur / q
+						off := cur % q
+						take := min(end-cur, q-off)
+						base := blk * 4 * q
+						subVec4Chunked(
+							c[base+off:base+off+take],
+							c[base+q+off:base+q+off+take],
+							c[base+2*q+off:base+2*q+off+take],
+							c[base+3*q+off:base+3*q+off+take],
+						)
+						cur += take
+					}
+				})
+
+				continue
+			}
+			minChunk := max(1, 4096/q)
+			if nbBlocks >= 2*minChunk {
+				par.Range(nbBlocks, minChunk, func(first, last int) {
+					for blk := first; blk < last; blk++ {
+						base := blk * 4 * q
+						subVec4Chunked(
+							c[base:base+q],
+							c[base+q:base+2*q],
+							c[base+2*q:base+3*q],
+							c[base+3*q:base+4*q],
+						)
+					}
+				})
+
+				continue
+			}
+		}
+		for blk := range nbBlocks {
+			base := blk * 4 * q
+			subVec4Chunked(
+				c[base:base+q],
+				c[base+q:base+2*q],
+				c[base+2*q:base+3*q],
+				c[base+3*q:base+4*q],
+			)
+		}
+	}
+	for ; half > 4096; half /= 2 {
 		h := half
 		nbBlocks := n / (2 * h)
 		if workers > 1 && nbBlocks*h >= 2*8192 {
 			if nbBlocks < 2*workers {
-				par.Range(nbBlocks*h, 4096, func(start, end int) {
+				minChunk := max(2048, min(4096, (nbBlocks*h)/(2*workers)))
+				par.Range(nbBlocks*h, minChunk, func(start, end int) {
 					for cur := start; cur < end; {
 						blk := cur / h
 						off := cur % h
@@ -429,9 +538,21 @@ func encodeBitRevAndHashCPU(table polynomial.MultiLin, logDomain, foldK int, lev
 		runBottom := func(first, last int) {
 			for b := first; b < last; b++ {
 				sub := c[b*blkSize : (b+1)*blkSize]
-				for h := half; h >= 8; h /= 2 {
-					for off := 0; off < blkSize; off += 2 * h {
-						subVecInPlace(sub[off+h:off+2*h], sub[off:off+h])
+				h := half
+				for ; h >= 16; h /= 4 {
+					q := h / 2
+					for off := 0; off < blkSize; off += 4 * q {
+						subVec4Chunked(
+							sub[off:off+q],
+							sub[off+q:off+2*q],
+							sub[off+2*q:off+3*q],
+							sub[off+3*q:off+4*q],
+						)
+					}
+				}
+				if h == 8 {
+					for off := 0; off < blkSize; off += 16 {
+						subVecInPlace(sub[off+8:off+16], sub[off:off+8])
 					}
 				}
 				if half >= 4 {
@@ -457,7 +578,7 @@ func encodeBitRevAndHashCPU(table polynomial.MultiLin, logDomain, foldK int, lev
 		}
 	}
 	if n > 1 {
-		bitReversePar(c) // X₁ from top bit to bit 0: index = exponent of x
+		bitReverseMode(c, serial) // X₁ from top bit to bit 0: index = exponent of x
 	}
 	// Pruned DIF FFT: coeffs[n:size] is all zeros, so the top k = log2(size/n)
 	// DIF stages only touch the non-zero prefix [0, n) of each block (skipping
@@ -469,27 +590,25 @@ func encodeBitRevAndHashCPU(table polynomial.MultiLin, logDomain, foldK int, lev
 		for 1<<k < numBlocks {
 			k++
 		}
-		expandPrunedCosets(coeffs, n, logDomain, k, stdForm && !fuseFromMontInBottom)
+		expandPrunedCosetsMode(coeffs, n, logDomain, k, stdForm && !fuseFromMontInBottom, serial)
 		// When numBlocks < 2*workers (e.g. logInvRate=1 has only 2 blocks),
 		// peel 1-2 parallel radix-4 stages so all cores participate in both
 		// the top butterflies and the L2-resident sub-FFTs + fused hashing.
 		subBlocks := numBlocks
 		subSize := n
 		subStage := 0
-		if hasRadix4Range {
+		if hasRadix4Range && !serial {
 			if w := par.Workers(); w > 1 {
 				minSubSize := max(4096, 1<<foldK)
 				for subBlocks < 4*w && subSize >= 4*minSubSize && subStage+1 < len(subTwiddles) {
 					q := subSize >> 2
-					tw0 := subTwiddles[subStage]
-					tw1 := subTwiddles[subStage+1]
 					totalButterflies := subBlocks * q
 					par.Range(totalButterflies, 2048, func(start, end int) {
 						for cur := start; cur < end; {
 							b := cur / q
 							off := cur % q
 							take := min(end-cur, q-off)
-							difStageRadix4LazyRange(coeffs[b*subSize:(b+1)*subSize], tw0, tw1, off, take)
+							difStageRadix4LazyRangeStage(coeffs[b*subSize:(b+1)*subSize], subTwiddles, subStage, off, take)
 							cur += take
 						}
 					})
@@ -502,11 +621,11 @@ func encodeBitRevAndHashCPU(table polynomial.MultiLin, logDomain, foldK int, lev
 		fuseHash := level != nil && subSize >= (1<<foldK)
 		leavesPerBlock := subSize >> foldK
 		logNb := logDomain - foldK
-		if subBlocks < 2 || par.Workers() <= 1 {
+		if serial || subBlocks < 2 || par.Workers() <= 1 {
 			for b := range subBlocks {
 				difFFTLazy(coeffs[b*subSize:(b+1)*subSize], subTwiddles, subStage)
 				if fuseHash {
-					hashBitRevBlock(level, coeffs, foldK, logNb, b*leavesPerBlock, (b+1)*leavesPerBlock, saltBuf, stdForm)
+					hashBitRevBlockWithSaltOrder(level, coeffs, foldK, logNb, b*leavesPerBlock, (b+1)*leavesPerBlock, saltBuf, stdForm, saltBitRev)
 				}
 			}
 		} else {
@@ -514,13 +633,13 @@ func encodeBitRevAndHashCPU(table polynomial.MultiLin, logDomain, foldK int, lev
 				for b := start; b < end; b++ {
 					difFFTLazy(coeffs[b*subSize:(b+1)*subSize], subTwiddles, subStage)
 					if fuseHash {
-						hashBitRevBlock(level, coeffs, foldK, logNb, b*leavesPerBlock, (b+1)*leavesPerBlock, saltBuf, stdForm)
+						hashBitRevBlockWithSaltOrder(level, coeffs, foldK, logNb, b*leavesPerBlock, (b+1)*leavesPerBlock, saltBuf, stdForm, saltBitRev)
 					}
 				}
 			})
 		}
 		if level != nil && !fuseHash {
-			hashBitRevBlock(level, coeffs, foldK, logNb, 0, size>>foldK, saltBuf, stdForm)
+			hashBitRevBlockWithSaltOrder(level, coeffs, foldK, logNb, 0, size>>foldK, saltBuf, stdForm, saltBitRev)
 		}
 
 		return coeffs
@@ -539,7 +658,7 @@ func encodeBitRevAndHashCPU(table polynomial.MultiLin, logDomain, foldK int, lev
 	if level != nil {
 		nb := size >> foldK
 		logNb := logDomain - foldK
-		hashBitRevBlock(level, coeffs, foldK, logNb, 0, nb, saltBuf, stdForm)
+		hashBitRevBlockWithSaltOrder(level, coeffs, foldK, logNb, 0, nb, saltBuf, stdForm, saltBitRev)
 	}
 
 	return coeffs
@@ -554,7 +673,7 @@ func encodeBitRevAndHashCPU(table polynomial.MultiLin, logDomain, foldK int, lev
 // (1<<k)-1 coset blocks while coeffs[off:end] stays hot in L1D, eliminating
 // k-1 parallel barriers and k-1 full DRAM sweeps while still invoking the
 // assembly-backed mulVecLazy and fromMontLazy kernels.
-func expandPrunedCosets(coeffs []fr.Element, n, logDomain, k int, stdForm bool) {
+func expandPrunedCosetsMode(coeffs []fr.Element, n, logDomain, k int, stdForm, serial bool) {
 	const tile = 1024 // 32 KB per tile (L1D-resident on arm64, L1D/L2-friendly on amd64)
 	numBlocks := 1 << k
 
@@ -633,7 +752,7 @@ func expandPrunedCosets(coeffs []fr.Element, n, logDomain, k int, stdForm bool) 
 	}
 
 	numTiles := (n + tile - 1) / tile
-	if par.Workers() <= 1 || numTiles < 2 || n*(numBlocks-1) < 2*4096 {
+	if serial || par.Workers() <= 1 || numTiles < 2 || n*(numBlocks-1) < 2*4096 {
 		for t := range numTiles {
 			off := t * tile
 			expandTile(off, min(off+tile, n))
@@ -899,25 +1018,90 @@ func evalMultiLin(table polynomial.MultiLin, point []fr.Element) fr.Element {
 	return res
 }
 
-// bitReversePar performs an in-place bit-reversal permutation on a (power-of-two length).
-// When len(a) >= 4096 and workers are available, it runs in parallel: each pair {i, rev(i)}
-// with i < rev(i) is owned exclusively by the worker whose range contains i.
+// bitReversePar performs an in-place cache-tiled COBRA bit-reversal permutation
+// on a (power-of-two length). Splitting the k-bit index into (hi:4, mid:k-8, lo:4)
+// turns random element swaps across DRAM into 512-byte (8 cache-line) sequential
+// reads/writes through two 8 KiB L1D-resident transpose buffers.
 func bitReversePar(a []fr.Element) {
+	bitReverseMode(a, false)
+}
+
+func bitReverseMode(a []fr.Element, serial bool) {
 	n := len(a)
-	if n < 4096 || par.Workers() <= 1 {
+	k := bits.TrailingZeros(uint(n))
+	if k < 10 {
 		utils.BitReverse(a)
 
 		return
 	}
-	shift := uint(64 - bits.TrailingZeros(uint(n)))
-	par.Range(n, 2048, func(start, end int) {
-		for i := start; i < end; i++ {
-			j := int(bits.Reverse64(uint64(i)) >> shift) //nolint:gosec // i >= 0, j < n
-			if i < j {
-				a[i], a[j] = a[j], a[i]
+	const (
+		q = 4
+		B = 1 << q
+	)
+	rev4 := [B]int{0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15}
+	m := k - 2*q
+	numMid := 1 << m
+	topShift := uint(m + q)
+	midShift := uint(64 - m)
+
+	runMid := func(start, end int) {
+		var buf1, buf2 [B * B]fr.Element
+		for b := start; b < end; b++ {
+			bRev := int(bits.Reverse64(uint64(b)) >> midShift) //nolint:gosec // b >= 0, bRev < numMid
+			if b > bRev {
+				continue
+			}
+			bOff := b << q
+			if b == bRev {
+				for hi := range B {
+					base := (hi << topShift) | bOff
+					src := a[base : base+B]
+					rHi := rev4[hi]
+					for lo := range B {
+						buf1[rev4[lo]*B+rHi] = src[lo]
+					}
+				}
+				for hi := range B {
+					base := (hi << topShift) | bOff
+					copy(a[base:base+B], buf1[hi*B:(hi+1)*B])
+				}
+
+				continue
+			}
+			bRevOff := bRev << q
+			for hi := range B {
+				base1 := (hi << topShift) | bOff
+				base2 := (hi << topShift) | bRevOff
+				src1 := a[base1 : base1+B]
+				src2 := a[base2 : base2+B]
+				rHi := rev4[hi]
+				for lo := range B {
+					idx := rev4[lo]*B + rHi
+					buf1[idx] = src1[lo]
+					buf2[idx] = src2[lo]
+				}
+			}
+			for hi := range B {
+				base1 := (hi << topShift) | bOff
+				base2 := (hi << topShift) | bRevOff
+				copy(a[base2:base2+B], buf1[hi*B:(hi+1)*B])
+				copy(a[base1:base1+B], buf2[hi*B:(hi+1)*B])
 			}
 		}
-	})
+	}
+
+	if serial {
+		runMid(0, numMid)
+
+		return
+	}
+	if w := par.Workers(); w <= 1 || numMid < 16 {
+		runMid(0, numMid)
+
+		return
+	} else {
+		par.Range(numMid, max(4, numMid/(4*w)), runMid)
+	}
 }
 
 // eqTable fills dst (length 1<<len(pt)) with scale * eq(pt, ·), tiling into
@@ -938,8 +1122,8 @@ func eqTable(dst []fr.Element, pt []fr.Element, scale fr.Element) {
 		if nbSub <= len(rootsBuf) {
 			roots = rootsBuf[:nbSub]
 		} else {
-			roots = getFrSlice(nbSub, false)
-			defer putFrSlice(roots)
+			roots = getPublicFrSlice(nbSub, false)
+			defer putPublicFrSlice(roots)
 		}
 		roots[0] = scale
 		frvec.Eq(roots, pt[:topVars])
@@ -994,8 +1178,8 @@ func addEqInto(dst, eqBuf []fr.Element, pt []fr.Element, coef fr.Element) {
 func addEqs(w polynomial.MultiLin, points [][]fr.Element, coefs []fr.Element) {
 	workers := min(par.Workers(), len(points))
 	if len(w) < 1<<10 || workers <= 1 {
-		eqBuf := getFrSlice(max(1, len(w)/2), false)
-		defer putFrSlice(eqBuf)
+		eqBuf := getPublicFrSlice(max(1, len(w)/2), false)
+		defer putPublicFrSlice(eqBuf)
 		for i, pt := range points {
 			addEqInto(w, eqBuf, pt, coefs[i])
 		}
@@ -1004,10 +1188,10 @@ func addEqs(w polynomial.MultiLin, points [][]fr.Element, coefs []fr.Element) {
 	}
 	partial := make([]polynomial.MultiLin, workers)
 	par.Range(workers, 1, func(start, end int) {
-		eqBuf := getFrSlice(max(1, len(w)/2), false)
-		defer putFrSlice(eqBuf)
+		eqBuf := getPublicFrSlice(max(1, len(w)/2), false)
+		defer putPublicFrSlice(eqBuf)
 		for k := start; k < end; k++ {
-			acc := polynomial.MultiLin(getFrSlice(len(w), true))
+			acc := polynomial.MultiLin(getPublicFrSlice(len(w), true))
 			for i := k; i < len(points); i += workers {
 				addEqInto(acc, eqBuf, points[i], coefs[i])
 			}
@@ -1022,7 +1206,7 @@ func addEqs(w polynomial.MultiLin, points [][]fr.Element, coefs []fr.Element) {
 		}
 	})
 	for _, acc := range partial {
-		putFrSlice(acc)
+		putPublicFrSlice(acc)
 	}
 }
 
@@ -1037,8 +1221,8 @@ func addPowEqsFFT(dst polynomial.MultiLin, numVars, logLq int, idx []int, coefs 
 	n := 1 << numVars
 	logR := logLq - numVars
 	r := 1 << logR
-	buckets := getFrSlice(r*n, true)
-	defer putFrSlice(buckets)
+	buckets := getPublicFrSlice(r*n, true)
+	defer putPublicFrSlice(buckets)
 
 	var nonEmptyBuf [64]bool
 	var nonEmpty []bool

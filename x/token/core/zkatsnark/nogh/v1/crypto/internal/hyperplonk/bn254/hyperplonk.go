@@ -96,6 +96,7 @@ import (
 	"math/big"
 	"runtime"
 	"sync"
+	"sync/atomic"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
@@ -584,15 +585,18 @@ func (pk *ProvingKey) commit() error {
 	qc := make(polynomial.MultiLin, 4*n)
 	for i := range n {
 		q[4*i], q[4*i+1], q[4*i+2], q[4*i+3] = idx.QL[i], idx.QR[i], idx.QM[i], idx.QO[i]
-		qc[4*i] = idx.QC[i]
 	}
 	if idx.LookupTableVars > 0 {
 		if idx.LookupTableVars > idx.NumVars-2 {
 			return ErrInvalidKey
 		}
+		// Place (QLuSel, QLuTID, QC) in columns (0, 1, 2) so they reuse the
+		// existing (q_Q, 0, 0), (q_Q, 0, 1), and (r, 1, 0) WHIR evaluation
+		// points, reducing WHIR forms from 14 to 13.
 		for i := range n {
-			qc[4*i+1] = idx.QLuSel[i]
-			qc[4*i+2] = idx.QLuTID[i]
+			qc[4*i] = idx.QLuSel[i]
+			qc[4*i+1] = idx.QLuTID[i]
+			qc[4*i+2] = idx.QC[i]
 		}
 		nT := 1 << idx.LookupTableVars
 		for j := range nT {
@@ -603,6 +607,9 @@ func (pk *ProvingKey) commit() error {
 		pk.committed, err = whir.Commit(params, q, qc, rotate(idx.Sigma))
 
 		return err
+	}
+	for i := range n {
+		qc[4*i] = idx.QC[i]
 	}
 	if len(idx.Qcp) == 0 {
 		pk.committed, err = whir.Commit(params, q, qc, rotate(idx.Sigma))
@@ -766,8 +773,13 @@ func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.
 			pt = ptArena[start : start+m : start+m]
 			copy(pt, c.Point)
 			if c.Oracle == piop.OracleQC {
-				pt[numVars] = zero
-				pt[numVars+1] = zero
+				if tableVars > 0 {
+					pt[numVars] = one
+					pt[numVars+1] = zero
+				} else {
+					pt[numVars] = zero
+					pt[numVars+1] = zero
+				}
 			} else {
 				j := int(c.Oracle)
 				pt[numVars] = bit(j >> 1)
@@ -790,7 +802,7 @@ func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.
 			ptArena = ptArena[:start+m]
 			pt = ptArena[start : start+m : start+m]
 			copy(pt, c.Point)
-			col := c.OracleIdx + 1
+			col := c.OracleIdx
 			pt[numVars] = bit(col >> 1)
 			pt[numVars+1] = bit(col & 1)
 		case c.Oracle == piop.OracleLuT:
@@ -989,8 +1001,9 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 			largeProveSem <- struct{}{}
 			defer func() { <-largeProveSem }()
 		}
-		proveSem <- struct{}{}
-		defer func() { <-proveSem }()
+		sem := activeProveSem()
+		sem <- struct{}{}
+		defer func() { <-sem }()
 		par.Enter()
 		defer par.Leave()
 
@@ -999,17 +1012,24 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 			if seed, mc, ok := pk.popMask(); ok {
 				preMaskCh = make(chan preMaskResult, 1)
 				preMaskCh <- preMaskResult{seed: seed, c: mc}
-			} else if params, perr := pk.Vk.params(); perr == nil && par.Claim(1) > 0 {
+			} else if params, perr := pk.Vk.params(); perr == nil && par.TryClaimMask() {
+				serial := par.ActiveProvers()*4 >= runtime.GOMAXPROCS(0)
 				preMaskCh = make(chan preMaskResult, 1)
 				go func() {
-					defer par.Release(1)
+					defer par.ReleaseMask()
 					s, serr := whir.SampleMask(params)
 					if serr != nil {
 						preMaskCh <- preMaskResult{err: serr}
 
 						return
 					}
-					mc, cerr := s.Commit(params)
+					var mc *whir.Committed
+					var cerr error
+					if serial {
+						mc, cerr = s.CommitSerial(params)
+					} else {
+						mc, cerr = s.Commit(params)
+					}
 					if cerr != nil {
 						s.Release(params)
 						preMaskCh <- preMaskResult{err: cerr}
@@ -1030,20 +1050,38 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 			}
 		}()
 
-		sol, err := spr.Solve(fullWitness, solverOpts...)
-		if err != nil {
-			return nil, err
+		scsUsed := pk.index.Used - pk.index.NbLookupQueries
+		var lVec, rVec, oVec []fr.Element
+		var releaseSolver func()
+		if FastSolverEnabled() && len(opt.SolverOpts) == 0 && canFastSolve(spr) {
+			lVec, rVec, oVec, releaseSolver, err = fastSolveSparseR1CS(spr, pk.index, full, scsUsed)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			sol, serr := spr.Solve(fullWitness, solverOpts...)
+			if serr != nil {
+				return nil, serr
+			}
+			solution := sol.(*cs.SparseR1CSSolution)
+			lVec, rVec, oVec = solution.L, solution.R, solution.O
 		}
-		solution := sol.(*cs.SparseR1CSSolution)
 		wSlab := whir.GetFrSlice(4*n, false)
 		defer whir.PutFrSlice(wSlab) // PutFrSlice wipes wSlab in parallel before pooling
-		if _, err := pk.index.WiresInto(wSlab, solution.L, solution.R, solution.O); err != nil {
-			return nil, err
+		wRot := whir.GetFrSlice(4*n, false)
+		_, werr := pk.index.WiresIntoRotated(wSlab, wRot, lVec, rVec, oVec)
+		if releaseSolver != nil {
+			releaseSolver()
+		}
+		if werr != nil {
+			whir.PutFrSlice(wRot)
+
+			return nil, werr
 		}
 
 		preMaskConsumed = true
 
-		return proveWiresSlabLockedWithPreMask(pk, public, polynomial.MultiLin(wSlab), nil, nil, preMaskCh)
+		return proveWiresSlabLockedWithPreMask(pk, public, polynomial.MultiLin(wSlab), polynomial.MultiLin(wRot), nil, nil, preMaskCh)
 	}
 
 	comms, ok := spr.GetCommitments().(constraint.PlonkCommitments)
@@ -1061,8 +1099,9 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 		largeProveSem <- struct{}{}
 		defer func() { <-largeProveSem }()
 	}
-	proveSem <- struct{}{}
-	defer func() { <-proveSem }()
+	sem := activeProveSem()
+	sem <- struct{}{}
+	defer func() { <-sem }()
 	par.Enter()
 	defer par.Leave()
 
@@ -1163,11 +1202,14 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 	solution := sol.(*cs.SparseR1CSSolution)
 	wSlab := whir.GetFrSlice(4*n, false)
 	defer whir.PutFrSlice(wSlab)
-	if _, err := pk.index.WiresInto(wSlab, solution.L, solution.R, solution.O); err != nil {
+	wRot := whir.GetFrSlice(4*n, false)
+	if _, err := pk.index.WiresIntoRotated(wSlab, wRot, solution.L, solution.R, solution.O); err != nil {
+		whir.PutFrSlice(wRot)
+
 		return nil, err
 	}
 
-	return proveWiresSlabLocked(pk, public, polynomial.MultiLin(wSlab), bCommitted, bComms)
+	return proveWiresSlabLocked(pk, public, polynomial.MultiLin(wSlab), polynomial.MultiLin(wRot), bCommitted, bComms)
 }
 
 // proveSem bounds the number of concurrent proveWires executions to
@@ -1180,9 +1222,28 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 // gets all GOMAXPROCS cores without par.Claim starvation, minimizing both
 // per-op latency and peak heap memory under high worker counts.
 var (
-	proveSem      = make(chan struct{}, max(1, runtime.GOMAXPROCS(0)))
+	proveSemPtr   atomic.Pointer[chan struct{}]
 	largeProveSem = make(chan struct{}, 1)
 )
+
+func init() {
+	ch := make(chan struct{}, max(1, runtime.GOMAXPROCS(0)))
+	proveSemPtr.Store(&ch)
+}
+
+func activeProveSem() chan struct{} {
+	return *proveSemPtr.Load()
+}
+
+// SetMaxConcurrentProvers configures the proveSem admission cap. Passing n <= 0
+// restores the default (runtime.GOMAXPROCS(0)).
+func SetMaxConcurrentProvers(n int) {
+	if n <= 0 {
+		n = max(1, runtime.GOMAXPROCS(0))
+	}
+	ch := make(chan struct{}, n)
+	proveSemPtr.Store(&ch)
+}
 
 const largeCircuitNumVars = 18
 
@@ -1210,12 +1271,13 @@ func proveWiresSlab(pk *ProvingKey, public []fr.Element, wSlab polynomial.MultiL
 		largeProveSem <- struct{}{}
 		defer func() { <-largeProveSem }()
 	}
-	proveSem <- struct{}{}
-	defer func() { <-proveSem }()
+	sem := activeProveSem()
+	sem <- struct{}{}
+	defer func() { <-sem }()
 	par.Enter()
 	defer par.Leave()
 
-	return proveWiresSlabLocked(pk, public, wSlab, nil, nil)
+	return proveWiresSlabLocked(pk, public, wSlab, nil, nil, nil)
 }
 
 type preMaskResult struct {
@@ -1224,7 +1286,7 @@ type preMaskResult struct {
 	err  error
 }
 
-func proveWiresSlabLocked(pk *ProvingKey, public []fr.Element, wSlab polynomial.MultiLin, bCommitted []*whir.Committed, bComms []piop.BCommitment) (*Proof, error) {
+func proveWiresSlabLocked(pk *ProvingKey, public []fr.Element, wSlab, wRot polynomial.MultiLin, bCommitted []*whir.Committed, bComms []piop.BCommitment) (*Proof, error) {
 	var preMaskCh chan preMaskResult
 	if rnd.Reader == rand.Reader {
 		if seed, mc, ok := pk.popMask(); ok {
@@ -1233,12 +1295,15 @@ func proveWiresSlabLocked(pk *ProvingKey, public []fr.Element, wSlab polynomial.
 		}
 	}
 
-	return proveWiresSlabLockedWithPreMask(pk, public, wSlab, bCommitted, bComms, preMaskCh)
+	return proveWiresSlabLockedWithPreMask(pk, public, wSlab, wRot, bCommitted, bComms, preMaskCh)
 }
 
-func proveWiresSlabLockedWithPreMask(pk *ProvingKey, public []fr.Element, wSlab polynomial.MultiLin, bCommitted []*whir.Committed, bComms []piop.BCommitment, preMaskCh chan preMaskResult) (*Proof, error) {
+func proveWiresSlabLockedWithPreMask(pk *ProvingKey, public []fr.Element, wSlab, wRot polynomial.MultiLin, bCommitted []*whir.Committed, bComms []piop.BCommitment, preMaskCh chan preMaskResult) (*Proof, error) {
 	params, err := pk.Vk.params()
 	if err != nil {
+		if wRot != nil {
+			whir.PutFrSlice(wRot)
+		}
 		if preMaskCh != nil {
 			if pm := <-preMaskCh; pm.c != nil {
 				pm.c.ReleaseWithTables()
@@ -1292,15 +1357,23 @@ func proveWiresSlabLockedWithPreMask(pk *ProvingKey, public []fr.Element, wSlab 
 		}
 	}()
 	var wCommitted *whir.Committed
+	wRotOwned := wRot != nil
 	defer func() {
 		if wCommitted != nil {
 			wCommitted.ReleaseWithTables()
+		} else if wRotOwned && wRot != nil {
+			whir.PutFrSlice(wRot)
 		}
 	}()
 	// the PIOP commits to w (μ+2 variables, column first); it is committed
 	// with the column last, at its natural size, with salted leaves
 	commit := func(t polynomial.MultiLin) piop.Commitment {
-		t = rotatePooled(t)
+		if wRot != nil {
+			t = wRot
+			wRotOwned = false
+		} else {
+			t = rotatePooled(t)
+		}
 		c, err := whir.CommitSalted(params, t)
 		if err != nil {
 			whir.PutFrSlice(t)
@@ -1310,11 +1383,18 @@ func proveWiresSlabLockedWithPreMask(pk *ProvingKey, public []fr.Element, wSlab 
 		}
 		wCommitted = c
 		committed = append(committed, c)
-		if preMaskCh == nil && maskCh == nil && par.Claim(1) > 0 {
+		if preMaskCh == nil && maskCh == nil && par.TryClaimMask() {
+			serial := par.ActiveProvers()*4 >= runtime.GOMAXPROCS(0)
 			maskCh = make(chan maskResult, 1)
 			go func() {
-				defer par.Release(1)
-				mc, merr := seed.Commit(params)
+				defer par.ReleaseMask()
+				var mc *whir.Committed
+				var merr error
+				if serial {
+					mc, merr = seed.CommitSerial(params)
+				} else {
+					mc, merr = seed.Commit(params)
+				}
 				maskCh <- maskResult{mc, merr}
 			}()
 		}
@@ -1324,25 +1404,12 @@ func proveWiresSlabLockedWithPreMask(pk *ProvingKey, public []fr.Element, wSlab 
 			OOD:   func(z fr.Element) fr.Element { return whir.EvalMultiLin(t, whir.Pow(z, m)) },
 		}
 	}
-	p, tr, err := piop.ProveWiresInPlaceWithCommitments(pk.index, public, wSlab, bComms, commit)
+	sc := verifyScratchPool.Get().(*verifyScratch)
+	defer verifyScratchPool.Put(sc)
+	p, claims, linear, tr, err := piop.ProveWiresInPlaceWithCommitmentsAndClaims(&sc.piopSc, pk.index, public, wSlab, bComms, commit)
 	if commitErr != nil {
 		return nil, commitErr
 	}
-	if err != nil {
-		return nil, err
-	}
-	// The prover derives the claims and constraints as the verifier will: by
-	// running the PIOP verifier on its own messages.
-	sc := verifyScratchPool.Get().(*verifyScratch)
-	defer verifyScratchPool.Put(sc)
-	sc.idx = piop.Index{
-		NumVars:           pk.Vk.NumVars,
-		NbPublic:          pk.Vk.NbPublic,
-		CommitmentIndexes: pk.Vk.CommitmentConstraintIndexes,
-		LookupTableVars:   pk.Vk.LookupTableVars,
-		Digest:            pk.Vk.Digest,
-	}
-	claims, linear, _, err := piop.VerifyWithScratch(&sc.piopSc, &sc.idx, public, p)
 	if err != nil {
 		return nil, err
 	}

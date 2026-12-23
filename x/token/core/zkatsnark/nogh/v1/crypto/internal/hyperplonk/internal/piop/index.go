@@ -56,6 +56,7 @@ import (
 	"github.com/consensys/gnark/constraint/solver"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/permcheck"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/rnd"
 )
@@ -595,6 +596,35 @@ func (idx *Index) InitLookupTables() error {
 	return nil
 }
 
+// LookupValue resolves a native lookup query (tid, key) directly in uint64
+// without big.Int conversion.
+func (idx *Index) LookupValue(tid, key uint64) (uint64, error) {
+	if tid == 0 || tid >= uint64(len(idx.tableOffsets)) {
+		return 0, errors.Errorf("nativelookup: invalid table ID %d", tid)
+	}
+	t := int(tid)                        //nolint:gosec // bounded by len(tableOffsets)
+	if key >= uint64(idx.tableLens[t]) { //nolint:gosec // non-negative length
+		return 0, errors.Errorf("nativelookup: key %d out of range for table %d (len=%d)", key, t, idx.tableLens[t])
+	}
+
+	return idx.tableVals[idx.tableOffsets[t]+int(key)], nil //nolint:gosec // bounded by tableLens[t]
+}
+
+// LookupValueFr returns the preprocessed Montgomery-form field element for
+// (tid, key), avoiding a runtime fr.Element.SetUint64 conversion in hot witness
+// solving paths.
+func (idx *Index) LookupValueFr(tid, key uint64) (fr.Element, error) {
+	if tid == 0 || tid >= uint64(len(idx.tableOffsets)) {
+		return fr.Element{}, errors.Errorf("nativelookup: invalid table ID %d", tid)
+	}
+	t := int(tid)                        //nolint:gosec // bounded by len(tableOffsets)
+	if key >= uint64(idx.tableLens[t]) { //nolint:gosec // non-negative length
+		return fr.Element{}, errors.Errorf("nativelookup: key %d out of range for table %d (len=%d)", key, t, idx.tableLens[t])
+	}
+
+	return idx.TableVal[idx.tableOffsets[t]+int(key)], nil //nolint:gosec // bounded by tableLens[t]
+}
+
 // LookupSolverHint returns a gnark solver.Hint backed by the preprocessed
 // lookup tables in idx, suitable for overriding
 // nativelookup.NativeLookupHintPlaceholder during witness solving.
@@ -634,6 +664,14 @@ func (idx *Index) Wires(l, r, o []fr.Element) ([4][]fr.Element, error) {
 // WiresInto fills slab (which must have length 4*(1<<idx.NumVars)) with the
 // four wire columns and returns the four column views into slab.
 func (idx *Index) WiresInto(slab, l, r, o []fr.Element) ([4][]fr.Element, error) {
+	return idx.WiresIntoRotated(slab, nil, l, r, o)
+}
+
+// WiresIntoRotated fills slab (column-first, for the PIOP) and, when rotSlab
+// is non-nil, simultaneously populates rotSlab (row-interleaved:
+// rotSlab[4*i+j] = col_j[i], for WHIR) while the wire elements are hot in
+// cache, eliminating a separate rotate pass.
+func (idx *Index) WiresIntoRotated(slab, rotSlab, l, r, o []fr.Element) ([4][]fr.Element, error) {
 	n := 1 << idx.NumVars
 	scsUsed := idx.Used - idx.NbLookupQueries
 	var w [4][]fr.Element
@@ -642,6 +680,9 @@ func (idx *Index) WiresInto(slab, l, r, o []fr.Element) ([4][]fr.Element, error)
 	}
 	if len(slab) != 4*n {
 		return w, errors.Errorf("hyperplonk: wire slab must have %d entries", 4*n)
+	}
+	if rotSlab != nil && len(rotSlab) != 4*n {
+		return w, errors.Errorf("hyperplonk: rotated wire slab must have %d entries", 4*n)
 	}
 	// Fill all 3*(n-scsUsed) + n random slots in a single rnd.Fill call at
 	// slab[3*scsUsed : 4*n], preserving exact stream order
@@ -655,12 +696,35 @@ func (idx *Index) WiresInto(slab, l, r, o []fr.Element) ([4][]fr.Element, error)
 		copy(slab[scsUsed:n], slab[3*scsUsed:3*scsUsed+rem])
 		copy(slab[n+scsUsed:2*n], slab[n+2*scsUsed:2*n+scsUsed])
 	}
-	for c, src := range [3][]fr.Element{l, r, o} {
-		col := slab[c*n : (c+1)*n : (c+1)*n]
-		copy(col[:scsUsed], src[:scsUsed])
-		w[c] = col
-	}
+	w[0] = slab[0:n:n]
+	w[1] = slab[n : 2*n : 2*n]
+	w[2] = slab[2*n : 3*n : 3*n]
 	w[3] = slab[3*n : 4*n : 4*n]
+	if rotSlab == nil {
+		copy(w[0][:scsUsed], l[:scsUsed])
+		copy(w[1][:scsUsed], r[:scsUsed])
+		copy(w[2][:scsUsed], o[:scsUsed])
+	} else {
+		w0, w1, w2, w3 := w[0], w[1], w[2], w[3]
+		fillRange := func(start, end int) {
+			uEnd := min(end, scsUsed)
+			for i := start; i < uEnd; i++ {
+				a, b, c, d := l[i], r[i], o[i], w3[i]
+				w0[i], w1[i], w2[i] = a, b, c
+				base := 4 * i
+				rotSlab[base], rotSlab[base+1], rotSlab[base+2], rotSlab[base+3] = a, b, c, d
+			}
+			for i := max(start, scsUsed); i < end; i++ {
+				base := 4 * i
+				rotSlab[base], rotSlab[base+1], rotSlab[base+2], rotSlab[base+3] = w0[i], w1[i], w2[i], w3[i]
+			}
+		}
+		if n < 2*1024 || par.Workers() <= 1 {
+			fillRange(0, n)
+		} else {
+			par.Range(n, 1024, fillRange)
+		}
+	}
 
 	if idx.LookupTableVars > 0 {
 		nT := 1 << idx.LookupTableVars
@@ -675,6 +739,10 @@ func (idx *Index) WiresInto(slab, l, r, o []fr.Element) ([4][]fr.Element, error)
 			valFr := w[valCol][valRow]
 			w[0][row] = keyFr
 			w[1][row] = valFr
+			if rotSlab != nil {
+				rotSlab[4*row] = keyFr
+				rotSlab[4*row+1] = valFr
+			}
 			tid := int(idx.queryTIDs[i])
 			if !keyFr.IsUint64() {
 				return [4][]fr.Element{}, errors.Errorf("hyperplonk: lookup query %d key %s is not a uint64", i, keyFr.String())
@@ -690,11 +758,30 @@ func (idx *Index) WiresInto(slab, l, r, o []fr.Element) ([4][]fr.Element, error)
 			mult[entryIdx]++
 		}
 		for j := range mult {
-			w[3][MultRow(idx.NumVars, idx.LookupTableVars, j)].SetUint64(mult[j])
+			mr := MultRow(idx.NumVars, idx.LookupTableVars, j)
+			m := mult[j]
+			var v fr.Element
+			if m < uint64(len(smallMontFr)) {
+				v = smallMontFr[m]
+			} else {
+				v.SetUint64(m)
+			}
+			w[3][mr] = v
+			if rotSlab != nil {
+				rotSlab[4*mr+3] = v
+			}
 		}
 	}
 
 	return w, nil
+}
+
+var smallMontFr [256]fr.Element
+
+func init() {
+	for i := range smallMontFr {
+		smallMontFr[i].SetUint64(uint64(i))
+	}
 }
 
 // ComputeDigest hashes the sizes and all preprocessed tables.

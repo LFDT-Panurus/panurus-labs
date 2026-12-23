@@ -204,7 +204,7 @@ func multInstance(m, size int) ([]fr.Element, *Constraints, [3][]fr.Element) {
 }
 
 func TestLinearization(t *testing.T) {
-	for _, m := range []int{1, 2, 7} {
+	for _, m := range []int{1, 2, 7, 32, 33, 64, 127, 256} {
 		size := 3*m + PadForLinearization(m)
 		pad, cs, vals := multInstance(m, size)
 		ptape := NewProverTape(pad)
