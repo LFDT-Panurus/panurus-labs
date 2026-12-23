@@ -1052,7 +1052,7 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 
 		scsUsed := pk.index.Used - pk.index.NbLookupQueries
 		var lVec, rVec, oVec []fr.Element
-		var releaseSolver func()
+		var releaseSolver func(lroCleared bool)
 		if FastSolverEnabled() && len(opt.SolverOpts) == 0 && canFastSolve(spr) {
 			lVec, rVec, oVec, releaseSolver, err = fastSolveSparseR1CS(spr, pk.index, full, scsUsed)
 			if err != nil {
@@ -1069,9 +1069,12 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 		wSlab := whir.GetFrSlice(4*n, false)
 		defer whir.PutFrSlice(wSlab) // PutFrSlice wipes wSlab in parallel before pooling
 		wRot := whir.GetFrSlice(4*n, false)
-		_, werr := pk.index.WiresIntoRotated(wSlab, wRot, lVec, rVec, oVec)
+		var werr error
 		if releaseSolver != nil {
-			releaseSolver()
+			_, werr = pk.index.WiresIntoRotatedConsume(wSlab, wRot, lVec, rVec, oVec)
+			releaseSolver(werr == nil)
+		} else {
+			_, werr = pk.index.WiresIntoRotated(wSlab, wRot, lVec, rVec, oVec)
 		}
 		if werr != nil {
 			whir.PutFrSlice(wRot)

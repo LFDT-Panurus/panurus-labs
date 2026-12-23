@@ -856,7 +856,20 @@ func foldGateOutOfPlacePar(dsts, srcs []polynomial.MultiLin, rj fr.Element) {
 		return idx < 5 || (idx >= 8 && (idx-8)%2 == 0)
 	}
 	half := len(dsts[0])
-	par.Range(half, 512, func(start, end int) {
+	if half < 2048 || par.Workers() <= 1 {
+		for idx, s := range srcs {
+			d := dsts[idx]
+			copy(d, s[:half])
+			if isPublic(idx) {
+				frvec.FoldPublicRange(d, s[half:], rj)
+			} else {
+				frvec.FoldRange(d, s[half:], rj)
+			}
+		}
+
+		return
+	}
+	par.Range(half, 1024, func(start, end int) {
 		for idx, s := range srcs {
 			d := dsts[idx][start:end]
 			copy(d, s[start:end])
@@ -877,8 +890,8 @@ func foldGateSlicePar(ts []polynomial.MultiLin, rj fr.Element) {
 		return idx < 5 || (idx >= 8 && (idx-8)%2 == 0)
 	}
 	half := len(ts[0]) / 2
-	if half >= 1024 {
-		par.Range(half, 512, func(start, end int) {
+	if half >= 2048 && par.Workers() > 1 {
+		par.Range(half, 1024, func(start, end int) {
 			for idx, t := range ts {
 				if isPublic(idx) {
 					frvec.FoldPublicRange(t[start:end], t[half+start:half+end], rj)
@@ -893,20 +906,21 @@ func foldGateSlicePar(ts []polynomial.MultiLin, rj fr.Element) {
 
 		return
 	}
-	par.Range(len(ts), 1, func(start, end int) {
-		for idx := start; idx < end; idx++ {
-			if isPublic(idx) {
-				ts[idx] = frvec.FoldPublic(ts[idx], rj)
-			} else {
-				ts[idx] = frvec.Fold(ts[idx], rj)
-			}
+	for idx := range ts {
+		if isPublic(idx) {
+			ts[idx] = frvec.FoldPublic(ts[idx], rj)
+		} else {
+			ts[idx] = frvec.Fold(ts[idx], rj)
 		}
-	})
+	}
 }
 
 func gateGruenEvalPar(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem []fr.Element, half int) (sum1, sum2, sumInf fr.Element) {
+	if half < 2048 || par.Workers() <= 1 {
+		return frvec.GateGruenEvalRange(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem, 0, half, half)
+	}
 	var mu sync.Mutex
-	par.Range(half, 512, func(start, end int) {
+	par.Range(half, 1024, func(start, end int) {
 		l1, l2, lInf := frvec.GateGruenEvalRange(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem, start, end, half)
 		mu.Lock()
 		sum1.Add(&sum1, &l1)
@@ -919,8 +933,11 @@ func gateGruenEvalPar(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem []fr.Element,
 }
 
 func layerGruenEvalPar(tL1, tR1, tL2, tR2, eqRem []fr.Element, half int) (sum1, sumInf fr.Element) {
+	if half < 2048 || par.Workers() <= 1 {
+		return frvec.LayerGruenEvalRange(tL1, tR1, tL2, tR2, eqRem, 0, half, half)
+	}
 	var mu sync.Mutex
-	par.Range(half, 512, func(start, end int) {
+	par.Range(half, 1024, func(start, end int) {
 		l1, lInf := frvec.LayerGruenEvalRange(tL1, tR1, tL2, tR2, eqRem, start, end, half)
 		mu.Lock()
 		sum1.Add(&sum1, &l1)

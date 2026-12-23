@@ -45,6 +45,8 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
+	"sync"
+	"sync/atomic"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
@@ -56,6 +58,7 @@ import (
 	"github.com/consensys/gnark/constraint/solver"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/frvec"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/permcheck"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/rnd"
@@ -672,6 +675,50 @@ func (idx *Index) WiresInto(slab, l, r, o []fr.Element) ([4][]fr.Element, error)
 // rotSlab[4*i+j] = col_j[i], for WHIR) while the wire elements are hot in
 // cache, eliminating a separate rotate pass.
 func (idx *Index) WiresIntoRotated(slab, rotSlab, l, r, o []fr.Element) ([4][]fr.Element, error) {
+	return idx.wiresIntoRotated(slab, rotSlab, l, r, o, false)
+}
+
+// WiresIntoRotatedConsume behaves like WiresIntoRotated and additionally zeros
+// l[:scsUsed], r[:scsUsed], and o[:scsUsed] while they are hot in L1D cache so
+// the caller can skip a separate wipe pass over the solver scratch slices.
+func (idx *Index) WiresIntoRotatedConsume(slab, rotSlab, l, r, o []fr.Element) ([4][]fr.Element, error) {
+	return idx.wiresIntoRotated(slab, rotSlab, l, r, o, true)
+}
+
+var (
+	multHistMu   sync.Mutex
+	multHistFree [][]uint32
+)
+
+func getMultHist(n int) []uint32 {
+	multHistMu.Lock()
+	for i := len(multHistFree) - 1; i >= 0; i-- {
+		if cap(multHistFree[i]) >= n {
+			s := multHistFree[i]
+			last := len(multHistFree) - 1
+			multHistFree[i] = multHistFree[last]
+			multHistFree[last] = nil
+			multHistFree = multHistFree[:last]
+			multHistMu.Unlock()
+
+			return s[:n]
+		}
+	}
+	multHistMu.Unlock()
+
+	return make([]uint32, n)
+}
+
+func putMultHist(s []uint32) {
+	clear(s)
+	multHistMu.Lock()
+	if len(multHistFree) < 32 {
+		multHistFree = append(multHistFree, s)
+	}
+	multHistMu.Unlock()
+}
+
+func (idx *Index) wiresIntoRotated(slab, rotSlab, l, r, o []fr.Element, consumeLRO bool) ([4][]fr.Element, error) {
 	n := 1 << idx.NumVars
 	scsUsed := idx.Used - idx.NbLookupQueries
 	var w [4][]fr.Element
@@ -704,15 +751,31 @@ func (idx *Index) WiresIntoRotated(slab, rotSlab, l, r, o []fr.Element) ([4][]fr
 		copy(w[0][:scsUsed], l[:scsUsed])
 		copy(w[1][:scsUsed], r[:scsUsed])
 		copy(w[2][:scsUsed], o[:scsUsed])
+		if consumeLRO {
+			frvec.Clear(l[:scsUsed])
+			frvec.Clear(r[:scsUsed])
+			frvec.Clear(o[:scsUsed])
+		}
 	} else {
 		w0, w1, w2, w3 := w[0], w[1], w[2], w[3]
 		fillRange := func(start, end int) {
 			uEnd := min(end, scsUsed)
-			for i := start; i < uEnd; i++ {
-				a, b, c, d := l[i], r[i], o[i], w3[i]
-				w0[i], w1[i], w2[i] = a, b, c
-				base := 4 * i
-				rotSlab[base], rotSlab[base+1], rotSlab[base+2], rotSlab[base+3] = a, b, c, d
+			if consumeLRO {
+				var zero fr.Element
+				for i := start; i < uEnd; i++ {
+					a, b, c, d := l[i], r[i], o[i], w3[i]
+					l[i], r[i], o[i] = zero, zero, zero
+					w0[i], w1[i], w2[i] = a, b, c
+					base := 4 * i
+					rotSlab[base], rotSlab[base+1], rotSlab[base+2], rotSlab[base+3] = a, b, c, d
+				}
+			} else {
+				for i := start; i < uEnd; i++ {
+					a, b, c, d := l[i], r[i], o[i], w3[i]
+					w0[i], w1[i], w2[i] = a, b, c
+					base := 4 * i
+					rotSlab[base], rotSlab[base+1], rotSlab[base+2], rotSlab[base+3] = a, b, c, d
+				}
 			}
 			for i := max(start, scsUsed); i < end; i++ {
 				base := 4 * i
@@ -728,47 +791,141 @@ func (idx *Index) WiresIntoRotated(slab, rotSlab, l, r, o []fr.Element) ([4][]fr
 
 	if idx.LookupTableVars > 0 {
 		nT := 1 << idx.LookupTableVars
-		mult := make([]uint64, nT)
-		defer clear(mult)
-		for i := range idx.NbLookupQueries {
-			row := scsUsed + i
-			keySrc, valSrc := idx.LookupSrc[i][0], idx.LookupSrc[i][1]
-			keyCol, keyRow := int(keySrc>>30), int(keySrc&0x3fffffff)
-			valCol, valRow := int(valSrc>>30), int(valSrc&0x3fffffff)
-			keyFr := w[keyCol][keyRow]
-			valFr := w[valCol][valRow]
-			w[0][row] = keyFr
-			w[1][row] = valFr
-			if rotSlab != nil {
-				rotSlab[4*row] = keyFr
-				rotSlab[4*row+1] = valFr
+		nbQ := idx.NbLookupQueries
+		workers := par.Workers()
+		if nbQ >= 2048 && workers > 1 {
+			numShards := min(workers, nbQ/1024)
+			hists := getMultHist(numShards * nT)
+			defer putMultHist(hists)
+			var errMu sync.Mutex
+			var firstErr error
+			var hasErr atomic.Bool
+			shardSize := (nbQ + numShards - 1) / numShards
+			par.Range(numShards, 1, func(s0, s1 int) {
+				for s := s0; s < s1; s++ {
+					qStart := s * shardSize
+					qEnd := min(nbQ, qStart+shardSize)
+					hist := hists[s*nT : (s+1)*nT]
+					for i := qStart; i < qEnd; i++ {
+						if hasErr.Load() {
+							return
+						}
+						row := scsUsed + i
+						keySrc, valSrc := idx.LookupSrc[i][0], idx.LookupSrc[i][1]
+						keyCol, keyRow := int(keySrc>>30), int(keySrc&0x3fffffff)
+						valCol, valRow := int(valSrc>>30), int(valSrc&0x3fffffff)
+						keyFr := w[keyCol][keyRow]
+						valFr := w[valCol][valRow]
+						w[0][row] = keyFr
+						w[1][row] = valFr
+						if rotSlab != nil {
+							rotSlab[4*row] = keyFr
+							rotSlab[4*row+1] = valFr
+						}
+						tid := int(idx.queryTIDs[i])
+						kb := keyFr.Bits()
+						if (kb[1] | kb[2] | kb[3]) != 0 {
+							errMu.Lock()
+							if firstErr == nil {
+								firstErr = errors.Errorf("hyperplonk: lookup query %d key %s is not a uint64", i, keyFr.String())
+								hasErr.Store(true)
+							}
+							errMu.Unlock()
+
+							return
+						}
+						key := kb[0]
+						if key >= uint64(idx.tableLens[tid]) { //nolint:gosec // non-negative length
+							errMu.Lock()
+							if firstErr == nil {
+								firstErr = errors.Errorf("hyperplonk: lookup query %d key %d out of range for table %d (len=%d)", i, key, tid, idx.tableLens[tid])
+								hasErr.Store(true)
+							}
+							errMu.Unlock()
+
+							return
+						}
+						entryIdx := idx.tableOffsets[tid] + int(key) //nolint:gosec // bounded by tableLens[tid]
+						if !valFr.Equal(&idx.TableVal[entryIdx]) {
+							errMu.Lock()
+							if firstErr == nil {
+								firstErr = errors.Errorf("hyperplonk: lookup query %d value mismatch for table %d key %d", i, tid, key)
+								hasErr.Store(true)
+							}
+							errMu.Unlock()
+
+							return
+						}
+						hist[entryIdx]++
+					}
+				}
+			})
+			if firstErr != nil {
+				return [4][]fr.Element{}, firstErr
 			}
-			tid := int(idx.queryTIDs[i])
-			if !keyFr.IsUint64() {
-				return [4][]fr.Element{}, errors.Errorf("hyperplonk: lookup query %d key %s is not a uint64", i, keyFr.String())
+			par.Range(nT, 1024, func(start, end int) {
+				for j := start; j < end; j++ {
+					var m uint64
+					for s := range numShards {
+						m += uint64(hists[s*nT+j])
+					}
+					mr := MultRow(idx.NumVars, idx.LookupTableVars, j)
+					var v fr.Element
+					if m < uint64(len(smallMontFr)) {
+						v = smallMontFr[m]
+					} else {
+						v.SetUint64(m)
+					}
+					w[3][mr] = v
+					if rotSlab != nil {
+						rotSlab[4*mr+3] = v
+					}
+				}
+			})
+		} else {
+			mult := getMultHist(nT)
+			defer putMultHist(mult)
+			for i := range nbQ {
+				row := scsUsed + i
+				keySrc, valSrc := idx.LookupSrc[i][0], idx.LookupSrc[i][1]
+				keyCol, keyRow := int(keySrc>>30), int(keySrc&0x3fffffff)
+				valCol, valRow := int(valSrc>>30), int(valSrc&0x3fffffff)
+				keyFr := w[keyCol][keyRow]
+				valFr := w[valCol][valRow]
+				w[0][row] = keyFr
+				w[1][row] = valFr
+				if rotSlab != nil {
+					rotSlab[4*row] = keyFr
+					rotSlab[4*row+1] = valFr
+				}
+				tid := int(idx.queryTIDs[i])
+				kb := keyFr.Bits()
+				if (kb[1] | kb[2] | kb[3]) != 0 {
+					return [4][]fr.Element{}, errors.Errorf("hyperplonk: lookup query %d key %s is not a uint64", i, keyFr.String())
+				}
+				key := kb[0]
+				if key >= uint64(idx.tableLens[tid]) { //nolint:gosec // non-negative length
+					return [4][]fr.Element{}, errors.Errorf("hyperplonk: lookup query %d key %d out of range for table %d (len=%d)", i, key, tid, idx.tableLens[tid])
+				}
+				entryIdx := idx.tableOffsets[tid] + int(key) //nolint:gosec // bounded by tableLens[tid]
+				if !valFr.Equal(&idx.TableVal[entryIdx]) {
+					return [4][]fr.Element{}, errors.Errorf("hyperplonk: lookup query %d value mismatch for table %d key %d", i, tid, key)
+				}
+				mult[entryIdx]++
 			}
-			key := keyFr.Uint64()
-			if key >= uint64(idx.tableLens[tid]) { //nolint:gosec // non-negative length
-				return [4][]fr.Element{}, errors.Errorf("hyperplonk: lookup query %d key %d out of range for table %d (len=%d)", i, key, tid, idx.tableLens[tid])
-			}
-			entryIdx := idx.tableOffsets[tid] + int(key) //nolint:gosec // bounded by tableLens[tid]
-			if !valFr.Equal(&idx.TableVal[entryIdx]) {
-				return [4][]fr.Element{}, errors.Errorf("hyperplonk: lookup query %d value mismatch for table %d key %d", i, tid, key)
-			}
-			mult[entryIdx]++
-		}
-		for j := range mult {
-			mr := MultRow(idx.NumVars, idx.LookupTableVars, j)
-			m := mult[j]
-			var v fr.Element
-			if m < uint64(len(smallMontFr)) {
-				v = smallMontFr[m]
-			} else {
-				v.SetUint64(m)
-			}
-			w[3][mr] = v
-			if rotSlab != nil {
-				rotSlab[4*mr+3] = v
+			for j := range mult {
+				mr := MultRow(idx.NumVars, idx.LookupTableVars, j)
+				m := uint64(mult[j])
+				var v fr.Element
+				if m < uint64(len(smallMontFr)) {
+					v = smallMontFr[m]
+				} else {
+					v.SetUint64(m)
+				}
+				w[3][mr] = v
+				if rotSlab != nil {
+					rotSlab[4*mr+3] = v
+				}
 			}
 		}
 	}

@@ -259,8 +259,15 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
 - **Worker Scaling (`W = 1..32`) & Evolution Plots (Intel Xeon Sapphire Rapids):**
   Regenerated from raw `30s`/step unprofiled logs using `x/token/core/zkatsnark/scripts/plot_amd64_scaling.py`
   (see [ZKAT-SNARK Performance Evaluation §6](zkatsnark-performance-evaluation.md#6-reproducing-intel-xeon-sapphire-rapids-amd64-benchmarks-regenerating-plots)
-  for remote data layout, sweep commands, and plot regeneration steps). In `r12`, `W=1` P50 dropped further to
+  for remote data layout, sweep commands, and plot regeneration steps). In `r12`, `W=1` P50 dropped to
   **67.1 ms** (`rate=1`, **15.0×** vs. `0a1c9fa`) and **71.9 ms** (`rate=2`, **14.9×** vs. `0a1c9fa`).
+  In **`r13`** (adaptive `PAUSE`-spin `par.go` without `runtime.Gosched()`, single-store `job.rem`, `activeMasks`
+  fair-share accounting, raised small-round inline thresholds, native `sha256SplitLimbsHint`, single-`FromMont` `Bits()`,
+  `bpKind` jump table, level-parallel `spr.Levels`, L1D-hot `WiresIntoRotatedConsume` wipe, and parallel `mult`
+  histograms), `rate=1` dropped further to **`65.88 ms`** (`15.12 ops/s`, **15.3×** vs. `0a1c9fa`) at `W=1`,
+  **`66.71 ms`** (`29.74 ops/s`) at `W=2`, **`79.08 ms`** (`50.37 ops/s`) at `W=4`, and **+5.2%–+5.7%** throughput
+  over `r12` at `W=16..32` (`100.86 ops/s`, up to `104.53 ops/s` on quiet windows); `rate=2` broke under 70 ms at `W=1`
+  (**`69.99 ms`**, `14.20 ops/s`, **15.3×** vs. `0a1c9fa`).
 
 ![Prover rate=1 scaling vs. W across optimization phases](images/zkatsnark-amd64-prover-rate1-w-scaling.png)
 
@@ -268,15 +275,17 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
 
 ![Verifier rate=2 scaling vs. W across optimization phases](images/zkatsnark-amd64-verifier-rate2-w-scaling.png)
 
-- **Remaining `amd64` opportunities (post-`r12` `T_serial` targets for `W = 1..8`):**
-  1. **Overlap `preMaskCh` with `fastSolveSparseR1CS`:** Witness solving currently runs serially (~10.6 ms at `W=1`)
-     before `Mask` commitment starts; launching `preMaskCh` first overlaps the ZK mask codeword + Merkle tree with
-     witness solving on idle cores.
-  2. **Low-`W` `par` worker park/unpark overhead (`runtime.mcall` 12.3%, `runtime.schedule` 9.1% of `W=1` CPU):**
-     Brief adaptive `PAUSE` spin (~20–50 µs, active only when `activeProvers <= 2`) and raising the inline threshold
-     for tiny final sumcheck/GKR/WHIR rounds (`n < 512`).
-  3. **Single-socket worker cap at `W = 1..2`:** A/B-test keeping a single prover within one NUMA socket (16 vCPUs)
-     versus cross-socket 32-vCPU fan-out.
+- **Remaining `amd64` opportunities (post-`r13` targets for `< 30 ms` at `W = 1` + higher `W = 8..32` throughput):**
+  1. **WHIR L1D/L2 cache fusion & SIMD (`r14`):** Hoist `soa` wipe out of worker loop (`-41 MiB/proof`), raise SOA to
+     `16,384` (L2-resident) with depth-first L1D recursion + fused 256-elem L1D leaf hashing (`-32 MiB/proof`),
+     pre-convert `w`/`eq` to 5×52 (`innerProdEq52IFMAAsm`), batch dense forms, add 2-way `addScaledVecIFMAAsm`, and
+     vectorize `subVec4` (`AVX-512`) while lifting `runBottom`'s 8-core cap.
+  2. **PIOP / Gruen / Sumcheck kernel & barrier fusion (`r15`):** Deferred `SCHOOLBOOK_5X5_ACC` + 2-way IFMA52 in
+     `layerGruenEval` & `gateGruenEval`, algebraic `lambda` elimination of `logUpLayerGruenEval`, L1D-tiled `Fold+Eval`
+     fusion, and single-barrier L2-tiled `buildEqSuffixes`.
+  3. **Zero-security-impact protocol dimensions (`r16`–`r17`):** Sub-domain LogUp-GKR (`k_Q = 14`, `k_T = 13`) +
+     `MaxFinalVars = 6`, followed by M2+M3 (`x ⊕ 1` + `d`) post-compilation row packing (`mu = 16 -> 15`, halving `W`
+     from `2^18 -> 2^17` with zero gnark fork).
 
 ---
 
