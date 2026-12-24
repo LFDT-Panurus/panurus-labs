@@ -228,6 +228,20 @@ func halvesScaledGeneric(l, r, v []fr.Element, scale *fr.Element) {
 	}
 }
 
+func deinterleaveGeneric(l, r, v []fr.Element) {
+	for i := range l {
+		l[i], r[i] = v[2*i], v[2*i+1]
+	}
+}
+
+func addScaledGeneric(dst, src []fr.Element, scale *fr.Element) {
+	var t fr.Element
+	for i := range dst {
+		t.Mul(&src[i], scale)
+		dst[i].Add(&dst[i], &t)
+	}
+}
+
 func eqLevelSplitGeneric(dst, prev []fr.Element, pt *fr.Element) {
 	m := len(prev)
 	var t fr.Element

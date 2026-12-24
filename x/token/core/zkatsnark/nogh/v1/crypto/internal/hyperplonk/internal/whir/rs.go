@@ -284,11 +284,12 @@ type twiddlePrefixKey struct {
 type twiddlePrefixEntry struct {
 	once sync.Once
 	tw   []fr.Element
+	tw52 []uint64
 }
 
 var twiddlePrefixCache sync.Map
 
-func twiddlePrefix(logSize, n int) []fr.Element {
+func twiddlePrefixEntryFor(logSize, n int) *twiddlePrefixEntry {
 	if n <= 0 || logSize < 0 || logSize > maxLogDomain {
 		return nil
 	}
@@ -309,9 +310,26 @@ func twiddlePrefix(logSize, n int) []fr.Element {
 			}
 		})
 		e.tw = tw
+		e.tw52 = buildTwiddlePrefix52(tw)
 	})
 
-	return e.tw
+	return e
+}
+
+func twiddlePrefix(logSize, n int) []fr.Element {
+	if e := twiddlePrefixEntryFor(logSize, n); e != nil {
+		return e.tw
+	}
+
+	return nil
+}
+
+func twiddlePrefixWith52(logSize, n int) ([]fr.Element, []uint64) {
+	if e := twiddlePrefixEntryFor(logSize, n); e != nil {
+		return e.tw, e.tw52
+	}
+
+	return nil, nil
 }
 
 // encode returns the codeword of the table in natural order: out[i] = f(ω^i).
@@ -597,21 +615,14 @@ func encodeBitRevAndHashCPUSaltOrderMode(table polynomial.MultiLin, logDomain, f
 			// Fuse k=1 coset expansion (coeffs[n:2n] = coeffs[0:n] * twTop)
 			// with the top radix-4 DIF stage of both blocks in 128-butterfly
 			// (32 KiB < 48 KiB L1D) tiles, eliminating 1 barrier and 32 MiB/commit
-			// of DRAM round-trip traffic for both parallel (W=1..16) and serial (W=32).
+			// of DRAM round-trip traffic.
 			q := n >> 2
 			twTop := twiddlePrefix(logDomain, n)
 			runFusedCosetStage0 := func(start, end int) {
 				const tile = 128
 				for off := start; off < end; off += tile {
 					tEnd := min(off+tile, end)
-					if off == 0 {
-						coeffs[n] = coeffs[0]
-						if tEnd > 1 {
-							mulVecLazy(coeffs[n+1:n+tEnd], coeffs[1:tEnd], twTop[1:tEnd])
-						}
-					} else {
-						mulVecLazy(coeffs[n+off:n+tEnd], coeffs[off:tEnd], twTop[off:tEnd])
-					}
+					mulVecLazy(coeffs[n+off:n+tEnd], coeffs[off:tEnd], twTop[off:tEnd])
 					mulVecLazy(coeffs[n+q+off:n+q+tEnd], coeffs[q+off:q+tEnd], twTop[q+off:q+tEnd])
 					mulVecLazy(coeffs[n+2*q+off:n+2*q+tEnd], coeffs[2*q+off:2*q+tEnd], twTop[2*q+off:2*q+tEnd])
 					mulVecLazy(coeffs[n+3*q+off:n+3*q+tEnd], coeffs[3*q+off:3*q+tEnd], twTop[3*q+off:3*q+tEnd])
@@ -625,6 +636,48 @@ func encodeBitRevAndHashCPUSaltOrderMode(table polynomial.MultiLin, logDomain, f
 				par.Range(q, 1024, runFusedCosetStage0)
 			}
 			subBlocks = 8
+			subSize = q
+			subStage = 2
+		} else if hasRadix4Range && k == 2 && n >= 1024 && (!stdForm || fuseFromMontInBottom) && len(subTwiddles) >= 2 {
+			// Fuse k=2 coset expansion (blocks 0..3) with the top radix-4 DIF
+			// stage of all 4 blocks in 128-butterfly L1D tiles using pre-converted
+			// tw52, eliminating 1 barrier and 96 MiB/commit of DRAM traffic at rate=2.
+			q := n >> 2
+			tw0, tw0_52 := twiddlePrefixWith52(logDomain, n)
+			tw1, tw1_52 := twiddlePrefixWith52(logDomain-1, n)
+			runFusedCosetStage0K2 := func(start, end int) {
+				const tile = 128
+				for off := start; off < end; off += tile {
+					tEnd := min(off+tile, end)
+					for qr := range 4 {
+						s := qr*q + off
+						e := qr*q + tEnd
+						b0 := coeffs[s:e]
+						b1 := coeffs[n+s : n+e]
+						b2 := coeffs[2*n+s : 2*n+e]
+						b3 := coeffs[3*n+s : 3*n+e]
+						if len(tw0_52) > 0 {
+							mulVecLazyTw52(b2, b0, tw0[s:e], tw0_52[5*s:5*e])
+							mulVecLazyTw52(b1, b0, tw1[s:e], tw1_52[5*s:5*e])
+							mulVecLazyTw52(b3, b2, tw1[s:e], tw1_52[5*s:5*e])
+						} else {
+							mulVecLazy(b2, b0, tw0[s:e])
+							mulVecLazy(b1, b0, tw1[s:e])
+							mulVecLazy(b3, b2, tw1[s:e])
+						}
+					}
+					difStageRadix4LazyRangeStage(coeffs[0:n], subTwiddles, 0, off, tEnd-off)
+					difStageRadix4LazyRangeStage(coeffs[n:2*n], subTwiddles, 0, off, tEnd-off)
+					difStageRadix4LazyRangeStage(coeffs[2*n:3*n], subTwiddles, 0, off, tEnd-off)
+					difStageRadix4LazyRangeStage(coeffs[3*n:4*n], subTwiddles, 0, off, tEnd-off)
+				}
+			}
+			if serial || par.Workers() <= 1 || q < 2*1024 {
+				runFusedCosetStage0K2(0, q)
+			} else {
+				par.Range(q, 1024, runFusedCosetStage0K2)
+			}
+			subBlocks = 16
 			subSize = q
 			subStage = 2
 		} else {
@@ -1013,10 +1066,14 @@ func evalMultiLin(table polynomial.MultiLin, point []fr.Element) fr.Element {
 		return cur[0]
 	}
 	mLo := m / 2
+	if m >= 14 {
+		mLo = 10
+	}
 	mHi := m - mLo
 	nLo := 1 << mLo
 	nHi := 1 << mHi
-	var eqLoBuf, eqHiBuf [512]fr.Element
+	var eqLoBuf [1024]fr.Element
+	var eqHiBuf [512]fr.Element
 	var eqLo, eqHi polynomial.MultiLin
 	if nLo <= len(eqLoBuf) {
 		eqLo = eqLoBuf[:nLo]
@@ -1033,6 +1090,18 @@ func evalMultiLin(table polynomial.MultiLin, point []fr.Element) fr.Element {
 	eqHi[0].SetOne()
 	frvec.Eq(eqHi, point[:mHi])
 
+	use52 := frvec.HasPreconvEq52() && nLo >= 8
+	var eqLo52Buf [5 * 1024]uint64
+	var eqLo52 []uint64
+	if use52 {
+		if 5*nLo <= len(eqLo52Buf) {
+			eqLo52 = eqLo52Buf[:5*nLo]
+		} else {
+			eqLo52 = make([]uint64, 5*nLo)
+		}
+		frvec.ToSOA52(eqLo52, eqLo)
+	}
+
 	if len(table) >= 1<<14 && par.Workers() > 1 {
 		var mu sync.Mutex
 		var res fr.Element
@@ -1040,7 +1109,11 @@ func evalMultiLin(table polynomial.MultiLin, point []fr.Element) fr.Element {
 			var local, acc, tmp fr.Element
 			for hi := start; hi < end; hi++ {
 				row := table[hi*nLo : (hi+1)*nLo]
-				acc = innerProd(row, eqLo)
+				if use52 {
+					acc = frvec.InnerProdEq52(row, eqLo52, eqLo)
+				} else {
+					acc = innerProd(row, eqLo)
+				}
 				tmp.Mul(&acc, &eqHi[hi])
 				local.Add(&local, &tmp)
 			}
@@ -1054,7 +1127,11 @@ func evalMultiLin(table polynomial.MultiLin, point []fr.Element) fr.Element {
 	var res, acc, tmp fr.Element
 	for hi := range nHi {
 		row := table[hi*nLo : (hi+1)*nLo]
-		acc = innerProd(row, eqLo)
+		if use52 {
+			acc = frvec.InnerProdEq52(row, eqLo52, eqLo)
+		} else {
+			acc = innerProd(row, eqLo)
+		}
 		tmp.Mul(&acc, &eqHi[hi])
 		res.Add(&res, &tmp)
 	}

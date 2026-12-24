@@ -152,17 +152,23 @@ func ProveRounds(tr Challenger, tables []polynomial.MultiLin, g Gate, k int) ([]
 // f(b)*w(b) starting from the known running claim Σ_b f(b)*w(b) = claim.
 // It computes only s(1) and s(2) via frvec.ProductEval12, derives
 // s(0) = claim - s(1), emits the identical [s(0), s(1), s(2)] round message
-// to tr, folds both tables in place, and returns the round messages, the
+// to tr, folds both tables in place (fusing round i's fold with round i+1's
+// ProductEval12 in L1D-sized tiles), and returns the round messages, the
 // challenges, and the updated running claim.
 func ProveRoundsWithClaim(tr Challenger, f, w *polynomial.MultiLin, k int, claim fr.Element) ([][]fr.Element, []fr.Element, fr.Element) {
 	rounds := make([][]fr.Element, k)
 	point := make([]fr.Element, k)
+	if k == 0 {
+		return rounds, point, claim
+	}
 	const count = 3
 	evalsFlat := make([]fr.Element, k*count)
-	for i := range k {
+
+	// Round 0 evaluation.
+	var s1, s2 fr.Element
+	{
 		ft, wt := *f, *w
 		half := len(ft) / 2
-		var s0, s1, s2 fr.Element
 		if half < 2*parallelThreshold || par.Workers() <= 1 {
 			s1, s2 = frvec.ProductEval12(ft[:half], ft[half:], wt[:half], wt[half:])
 		} else {
@@ -178,6 +184,10 @@ func ProveRoundsWithClaim(tr Challenger, f, w *polynomial.MultiLin, k int, claim
 				mu.Unlock()
 			})
 		}
+	}
+
+	for i := range k {
+		var s0 fr.Element
 		s0.Sub(&claim, &s1)
 		evals := evalsFlat[i*count : (i+1)*count : (i+1)*count]
 		evals[0], evals[1], evals[2] = s0, s1, s2
@@ -186,10 +196,56 @@ func ProveRoundsWithClaim(tr Challenger, f, w *polynomial.MultiLin, k int, claim
 		r := tr.Challenge("sumcheck/r")
 		point[i] = r
 		claim = evalQuad(s0, s1, s2, r)
-		foldPair(f, w, r)
+		if i < k-1 {
+			s1, s2 = foldPairAndEval12(f, w, r)
+		} else {
+			foldPair(f, w, r)
+		}
 	}
 
 	return rounds, point, claim
+}
+
+// foldPairAndEval12 folds (f, w) by r in place and immediately evaluates
+// ProductEval12 on the folded tables for the next round in L1D-hot 256-elem tiles,
+// collapsing two par.Range barriers into one and avoiding DRAM re-reads.
+func foldPairAndEval12(f, w *polynomial.MultiLin, r fr.Element) (s1, s2 fr.Element) {
+	ft, wt := *f, *w
+	half := len(ft) / 2
+	nextHalf := half / 2
+	runRange := func(start, end int) (l1, l2 fr.Element) {
+		for off := start; off < end; off += 2048 {
+			tEnd := min(off+2048, end)
+			frvec.FoldRange(ft[off:tEnd], ft[half+off:half+tEnd], r)
+			frvec.FoldRange(ft[nextHalf+off:nextHalf+tEnd], ft[half+nextHalf+off:half+nextHalf+tEnd], r)
+			frvec.FoldRange(wt[off:tEnd], wt[half+off:half+tEnd], r)
+			frvec.FoldRange(wt[nextHalf+off:nextHalf+tEnd], wt[half+nextHalf+off:half+nextHalf+tEnd], r)
+			p1, p2 := frvec.ProductEval12(
+				ft[off:tEnd], ft[nextHalf+off:nextHalf+tEnd],
+				wt[off:tEnd], wt[nextHalf+off:nextHalf+tEnd],
+			)
+			l1.Add(&l1, &p1)
+			l2.Add(&l2, &p2)
+		}
+
+		return l1, l2
+	}
+	if nextHalf < 2*parallelThreshold || par.Workers() <= 1 {
+		s1, s2 = runRange(0, nextHalf)
+	} else {
+		var mu sync.Mutex
+		par.Range(nextHalf, parallelThreshold, func(start, end int) {
+			l1, l2 := runRange(start, end)
+			mu.Lock()
+			s1.Add(&s1, &l1)
+			s2.Add(&s2, &l2)
+			mu.Unlock()
+		})
+	}
+	*f = ft[:half]
+	*w = wt[:half]
+
+	return s1, s2
 }
 
 // evalQuad evaluates the unique degree-≤2 polynomial s with s(0)=s0, s(1)=s1,

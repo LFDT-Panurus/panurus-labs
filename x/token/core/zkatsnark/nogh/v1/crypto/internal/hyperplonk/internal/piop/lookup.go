@@ -41,45 +41,93 @@ type LookupProof struct {
 	MaskedM fr.Element
 }
 
-// proveLogUpLayerGruen runs a LogUp-GKR layer sumcheck of k > 0 rounds using
-// Gruen's trick: factoring eq(z_j, X) out of s(X) = eq(z_j, X)*h(X) lowers the
-// inner polynomial h(X) to degree 2:
-//
-//	g(X) = pL(X)*qR(X) + pR(X)*qL(X) + lambda*qL(X)*qR(X)
-//
-// requiring only X = 1 and X = ∞ per round (plus X = 0 in the degenerate
-// 1 - z_j == 0 case).
-func logUpLayerGruenEvalPar(pL, pR, qL, qR, eqRem []fr.Element, lambda fr.Element, half int) (sum1, sumInf fr.Element) {
-	if half < 2048 || par.Workers() <= 1 {
-		return frvec.LogUpLayerGruenEvalRange(pL, pR, qL, qR, eqRem, lambda, 0, half, half)
+// evalMultiLin4 evaluates four tables of equal length 2^m at point (length m)
+// using 2D factorization (eqLo, eqHi) and pre-converted AoSoA-8 radix-2^52
+// eqLo52, eliminating full 2^m eq table construction and 50% of LOAD8_TO_52.
+func evalMultiLin4(dst *[4]fr.Element, polys [4][]fr.Element, point []fr.Element) {
+	m := len(point)
+	if m == 0 {
+		for k := range 4 {
+			dst[k] = polys[k][0]
+		}
+
+		return
 	}
-	var mu sync.Mutex
-	par.Range(half, 1024, func(start, end int) {
-		l1, lInf := frvec.LogUpLayerGruenEvalRange(pL, pR, qL, qR, eqRem, lambda, start, end, half)
-		mu.Lock()
-		sum1.Add(&sum1, &l1)
-		sumInf.Add(&sumInf, &lInf)
-		mu.Unlock()
-	})
-
-	return sum1, sumInf
-}
-
-func logUpLayerGruenEvalWithSum0Par(pL, pR, qL, qR, eqRem []fr.Element, lambda fr.Element, half int) (sum0, sum1, sumInf fr.Element) {
-	if half < 2048 || par.Workers() <= 1 {
-		return frvec.LogUpLayerGruenEvalWithSum0Range(pL, pR, qL, qR, eqRem, lambda, 0, half, half)
+	mLo := m / 2
+	if m >= 12 {
+		mLo = 10 // 1024 elems = exact 128-iter deferred-schoolbook chunk
 	}
-	var mu sync.Mutex
-	par.Range(half, 2048, func(start, end int) {
-		l0, l1, lInf := frvec.LogUpLayerGruenEvalWithSum0Range(pL, pR, qL, qR, eqRem, lambda, start, end, half)
-		mu.Lock()
-		sum0.Add(&sum0, &l0)
-		sum1.Add(&sum1, &l1)
-		sumInf.Add(&sumInf, &lInf)
-		mu.Unlock()
-	})
+	mHi := m - mLo
+	nLo := 1 << mLo
+	nHi := 1 << mHi
+	var eqLoBuf [1024]fr.Element
+	var eqHiBuf [512]fr.Element
+	var eqLo, eqHi polynomial.MultiLin
+	if nLo <= len(eqLoBuf) {
+		eqLo = eqLoBuf[:nLo]
+	} else {
+		eqLo = make(polynomial.MultiLin, nLo)
+	}
+	if nHi <= len(eqHiBuf) {
+		eqHi = eqHiBuf[:nHi]
+	} else {
+		eqHi = make(polynomial.MultiLin, nHi)
+	}
+	eqLo[0].SetOne()
+	frvec.Eq(eqLo, point[mHi:])
+	eqHi[0].SetOne()
+	frvec.Eq(eqHi, point[:mHi])
 
-	return sum0, sum1, sumInf
+	var eqLo52Buf [5 * 1024]uint64
+	var eqLo52 []uint64
+	if frvec.HasPreconvEq52() && nLo >= 8 {
+		need52 := 5 * (nLo &^ 7)
+		if need52 <= len(eqLo52Buf) {
+			eqLo52 = eqLo52Buf[:need52]
+		} else {
+			eqLo52 = make([]uint64, need52)
+		}
+		frvec.ToSOA52(eqLo52, eqLo)
+	}
+
+	if len(polys[0]) >= 1<<12 && par.Workers() > 1 {
+		var mu sync.Mutex
+		var acc [4]fr.Element
+		par.Range(nHi, 8, func(start, end int) {
+			var loc [4]fr.Element
+			var ip, tmp fr.Element
+			for hi := start; hi < end; hi++ {
+				lo, hiEnd := hi*nLo, (hi+1)*nLo
+				wHi := &eqHi[hi]
+				for k := range 4 {
+					ip = frvec.InnerProdEq52(polys[k][lo:hiEnd], eqLo52, eqLo)
+					tmp.Mul(&ip, wHi)
+					loc[k].Add(&loc[k], &tmp)
+				}
+			}
+			mu.Lock()
+			for k := range 4 {
+				acc[k].Add(&acc[k], &loc[k])
+			}
+			mu.Unlock()
+		})
+		*dst = acc
+
+		return
+	}
+
+	var acc [4]fr.Element
+	var ip, tmp fr.Element
+	for hi := range nHi {
+		lo, hiEnd := hi*nLo, (hi+1)*nLo
+		wHi := &eqHi[hi]
+		for k := range 4 {
+			ip = frvec.InnerProdEq52(polys[k][lo:hiEnd], eqLo52, eqLo)
+			tmp.Mul(&ip, wHi)
+			acc[k].Add(&acc[k], &tmp)
+		}
+	}
+	*dst = acc
 }
 
 func fold4Par(a, b, c, d []fr.Element, rj fr.Element, half int) ([]fr.Element, []fr.Element, []fr.Element, []fr.Element) {
@@ -101,68 +149,61 @@ func fold4Par(a, b, c, d []fr.Element, rj fr.Element, half int) ([]fr.Element, [
 	return a[:half], b[:half], c[:half], d[:half]
 }
 
-// eqTablePar fills dst (length 1<<len(pt)) with eq(pt, ·), using parallel
-// 32-way subtree expansion when len(dst) >= 8192 and workers are available.
-func eqTablePar(dst, pt []fr.Element) {
-	if len(pt) == 0 {
-		dst[0].SetOne()
-
-		return
-	}
-	const topVars = 5
-	if len(pt) < topVars+6 || len(dst) < 8192 || par.Workers() <= 1 {
-		dst[0].SetOne()
-		frvec.Eq(dst, pt)
-
-		return
-	}
-	var topBuf [1 << topVars]fr.Element
-	topBuf[0].SetOne()
-	frvec.Eq(topBuf[:], pt[:topVars])
-	subSize := 1 << (len(pt) - topVars)
-	rest := pt[topVars:]
-	par.Range(1<<topVars, 1, func(start, end int) {
-		for k := start; k < end; k++ {
-			sub := dst[k*subSize : (k+1)*subSize]
-			sub[0] = topBuf[k]
-			frvec.Eq(sub, rest)
-		}
-	})
-}
-
-// innerProd4Par computes dst[k] = <polys[k], eq> for k in 0..3 using chunked
-// work-stealing across all available workers.
-func innerProd4Par(dst *[4]fr.Element, polys [4][]fr.Element, eq []fr.Element) {
-	n := len(eq)
-	if n < 2048 || par.Workers() <= 1 {
-		for k := range 4 {
-			dst[k] = frvec.InnerProd(polys[k], eq)
+// halvesLogUpAndLayerGruenEvalPar fuses LogUp layer deinterleaving, algebraic
+// lambda pre-combination (pL' = pL + lambda*qL), and Round 0 LayerGruenEval
+// (pL'*qR + pR*qL) into a single L1D-tiled par.Range pass.
+func halvesLogUpAndLayerGruenEvalPar(
+	pL, pR, qL, qR, pLayer, qLayer []fr.Element,
+	lambda fr.Element,
+	eqRem []fr.Element,
+	evalRound0 bool,
+) (sum1, sumInf fr.Element) {
+	half := len(pL) / 2
+	runRange := func(start, end int) (s1, sInf fr.Element) {
+		for off := start; off < end; off += 2048 {
+			tEnd := min(off+2048, end)
+			frvec.Deinterleave(pL[off:tEnd], pR[off:tEnd], pLayer[2*off:2*tEnd])
+			frvec.Deinterleave(pL[half+off:half+tEnd], pR[half+off:half+tEnd], pLayer[2*(half+off):2*(half+tEnd)])
+			frvec.Deinterleave(qL[off:tEnd], qR[off:tEnd], qLayer[2*off:2*tEnd])
+			frvec.Deinterleave(qL[half+off:half+tEnd], qR[half+off:half+tEnd], qLayer[2*(half+off):2*(half+tEnd)])
+			frvec.AddScaled(pL[off:tEnd], qL[off:tEnd], &lambda)
+			frvec.AddScaled(pL[half+off:half+tEnd], qL[half+off:half+tEnd], &lambda)
+			if evalRound0 {
+				p1, pInf := frvec.LayerGruenEvalRange(pL, qR, pR, qL, eqRem, off, tEnd, half)
+				s1.Add(&s1, &p1)
+				sInf.Add(&sInf, &pInf)
+			}
 		}
 
-		return
+		return s1, sInf
+	}
+	if half < 1024 || par.Workers() <= 1 {
+		return runRange(0, half)
 	}
 	var mu sync.Mutex
-	var acc [4]fr.Element
-	par.Range(n, 1024, func(start, end int) {
-		eqSub := eq[start:end]
-		l0 := frvec.InnerProd(polys[0][start:end], eqSub)
-		l1 := frvec.InnerProd(polys[1][start:end], eqSub)
-		l2 := frvec.InnerProd(polys[2][start:end], eqSub)
-		l3 := frvec.InnerProd(polys[3][start:end], eqSub)
+	par.Range(half, 512, func(start, end int) {
+		s1, sInf := runRange(start, end)
 		mu.Lock()
-		acc[0].Add(&acc[0], &l0)
-		acc[1].Add(&acc[1], &l1)
-		acc[2].Add(&acc[2], &l2)
-		acc[3].Add(&acc[3], &l3)
+		sum1.Add(&sum1, &s1)
+		sumInf.Add(&sumInf, &sInf)
 		mu.Unlock()
 	})
-	*dst = acc
+
+	return sum1, sumInf
 }
 
+// proveLogUpLayerGruen runs a LogUp-GKR layer sumcheck of k > 0 rounds using
+// Gruen's trick and algebraic lambda elimination:
+//
+//	g(X) = (pL(X) + lambda*qL(X))*qR(X) + pR(X)*qL(X)
+//
+// Pre-combining pL' = pL + lambda*qL once during layer deinterleaving lets all
+// rounds reuse the faster LayerGruenEval kernel and L1D-tiled Fold+Eval fusion,
+// recovering pL(r) = pL'(r) - lambda*qL(r) at the end of the layer.
 func proveLogUpLayerGruen(
 	tr sumcheck.Challenger,
 	tape *cbip.Tape,
-	pL, pR, qL, qR []fr.Element,
+	pLayer, qLayer, halvesBuf []fr.Element,
 	z []fr.Element,
 	lambda, initClaim fr.Element,
 	eqBuf, pointDst []fr.Element,
@@ -170,6 +211,12 @@ func proveLogUpLayerGruen(
 	evalsDst []fr.Element,
 ) ([][]fr.Element, []fr.Element, fr.Element, fr.Element, fr.Element, fr.Element) {
 	k := len(z)
+	sz := 1 << k
+	pL := halvesBuf[0:sz:sz]
+	pR := halvesBuf[sz : 2*sz : 2*sz]
+	qL := halvesBuf[2*sz : 3*sz : 3*sz]
+	qR := halvesBuf[3*sz : 4*sz : 4*sz]
+
 	var sufArr [32][]fr.Element
 	var suffixes [][]fr.Element
 	if k <= len(sufArr) {
@@ -177,7 +224,7 @@ func proveLogUpLayerGruen(
 	} else {
 		suffixes = make([][]fr.Element, k)
 	}
-	buildEqSuffixes(suffixes, eqBuf[:1<<k], z)
+	buildEqSuffixes(suffixes, eqBuf[:sz], z)
 
 	var rounds [][]fr.Element
 	if len(roundsDst) >= k {
@@ -203,6 +250,12 @@ func proveLogUpLayerGruen(
 	one.SetOne()
 	eqScale.SetOne()
 
+	var omz0 fr.Element
+	omz0.Sub(&one, &z[0])
+	evalR0 := !omz0.IsZero()
+	prefSum1, prefSumInf := halvesLogUpAndLayerGruenEvalPar(pL, pR, qL, qR, pLayer, qLayer, lambda, suffixes[0], evalR0)
+	hasPref := evalR0
+
 	for j := range k {
 		half := len(pL) / 2
 		eqRem := suffixes[j]
@@ -212,17 +265,39 @@ func proveLogUpLayerGruen(
 		needSum0 := oneMinusZ.IsZero()
 
 		var sum0, sum1, sumInf fr.Element
-		if !needSum0 {
+		if hasPref {
+			sum1, sumInf = prefSum1, prefSumInf
+			hasPref = false
+		} else if !needSum0 {
 			if half < 1024 || par.Workers() <= 1 {
-				sum1, sumInf = frvec.LogUpLayerGruenEval(pL, pR, qL, qR, eqRem, lambda, half)
+				sum1, sumInf = frvec.LayerGruenEval(pL, qR, pR, qL, eqRem, half)
 			} else {
-				sum1, sumInf = logUpLayerGruenEvalPar(pL, pR, qL, qR, eqRem, lambda, half)
+				sum1, sumInf = layerGruenEvalPar(pL, qR, pR, qL, eqRem, half)
 			}
 		} else {
-			if half < 2*2048 || par.Workers() <= 1 {
-				sum0, sum1, sumInf = frvec.LogUpLayerGruenEvalWithSum0(pL, pR, qL, qR, eqRem, lambda, half)
-			} else {
-				sum0, sum1, sumInf = logUpLayerGruenEvalWithSum0Par(pL, pR, qL, qR, eqRem, lambda, half)
+			var dPL, dPR, dQL, dQR, a, c fr.Element
+			for b := range half {
+				bh := b + half
+				eq := &eqRem[b]
+
+				a.Mul(&pL[bh], &qR[bh])
+				c.Mul(&pR[bh], &qL[bh])
+				a.Add(&a, &c).Mul(&a, eq)
+				sum1.Add(&sum1, &a)
+
+				dPL.Sub(&pL[bh], &pL[b])
+				dPR.Sub(&pR[bh], &pR[b])
+				dQL.Sub(&qL[bh], &qL[b])
+				dQR.Sub(&qR[bh], &qR[b])
+				a.Mul(&dPL, &dQR)
+				c.Mul(&dPR, &dQL)
+				a.Add(&a, &c).Mul(&a, eq)
+				sumInf.Add(&sumInf, &a)
+
+				a.Mul(&pL[b], &qR[b])
+				c.Mul(&pR[b], &qL[b])
+				a.Add(&a, &c).Mul(&a, eq)
+				sum0.Add(&sum0, &a)
 			}
 		}
 
@@ -279,7 +354,16 @@ func proveLogUpLayerGruen(
 		claim.Mul(&eqR, &hr)
 		eqScale.Mul(&eqScale, &eqR)
 
-		if half < 2*2048 || par.Workers() <= 1 {
+		canFuseNext := false
+		if j < k-1 {
+			var omzNext fr.Element
+			omzNext.Sub(&one, &z[j+1])
+			canFuseNext = !omzNext.IsZero()
+		}
+		if canFuseNext {
+			pL, qR, pR, qL, prefSum1, prefSumInf = fold4AndLayerGruenEvalPar(pL, qR, pR, qL, rj, suffixes[j+1])
+			hasPref = true
+		} else if half < 2*2048 || par.Workers() <= 1 {
 			pL = frvec.Fold(pL, rj)
 			pR = frvec.Fold(pR, rj)
 			qL = frvec.Fold(qL, rj)
@@ -289,7 +373,12 @@ func proveLogUpLayerGruen(
 		}
 	}
 
-	return rounds, point, pL[0], pR[0], qL[0], qR[0]
+	// Recover vPL = pL'(r) - lambda * qL(r).
+	var vPL, tmp fr.Element
+	tmp.Mul(&lambda, &qL[0])
+	vPL.Sub(&pL[0], &tmp)
+
+	return rounds, point, vPL, pR[0], qL[0], qR[0]
 }
 
 // runLookupProver executes the Native LogUp-GKR prover inside run, reusing
@@ -371,11 +460,9 @@ func (p *proverSide) runLookup(tr sumcheck.Challenger, tape *cbip.Tape, proof *P
 		return err
 	}
 
-	// Query leaf evaluations in clear (sharing a single eq(qQ) table in halvesBuf[:n]).
-	eqQ := halvesBuf[:n]
-	eqTablePar(eqQ, qQ)
+	// Query leaf evaluations in clear using 2D-factorized evalMultiLin4.
 	qPolys := [4][]fr.Element{idx.QLuSel, idx.QLuTID, aCol, bCol}
-	innerProd4Par(&lp.QueryEvals, qPolys, eqQ)
+	evalMultiLin4(&lp.QueryEvals, qPolys, qQ)
 	tr.AppendElements("lookup/q/evals", lp.QueryEvals[:]...)
 
 	// Table tree GKR layers.
@@ -385,12 +472,10 @@ func (p *proverSide) runLookup(tr sumcheck.Challenger, tape *cbip.Tape, proof *P
 	}
 
 	// Table leaf evaluations: preprocessed (TableID, TableKey, TableVal) in clear,
-	// witness-dependent multiplicity M(q_T) CBIP-masked (sharing eq(qT) in halvesBuf[:nT]).
-	eqT := halvesBuf[:nT]
-	eqTablePar(eqT, qT)
+	// witness-dependent multiplicity M(q_T) CBIP-masked.
 	tPolys := [4][]fr.Element{idx.TableID, idx.TableKey, idx.TableVal, mult}
 	var tRes [4]fr.Element
-	innerProd4Par(&tRes, tPolys, eqT)
+	evalMultiLin4(&tRes, tPolys, qT)
 	lp.TableEvals[0], lp.TableEvals[1], lp.TableEvals[2] = tRes[0], tRes[1], tRes[2]
 	mAt := tRes[3]
 	lp.MaskedM = tape.Mask(mAt)
@@ -422,11 +507,11 @@ func (p *proverSide) proveLookupTree(
 	var z []fr.Element
 	for i := range depth {
 		lambda := tr.Challenge(lblLambda)
-		pL, pR, qL, qR := logupgkr.HalvesInto(tree.P[i+1], tree.Q[i+1], halvesBuf)
 
 		var vPL, vPR, vQL, vQR fr.Element
 		if i == 0 {
-			vPL, vPR, vQL, vQR = pL[0], pR[0], qL[0], qR[0]
+			vPL, vPR = tree.P[1][0], tree.P[1][1]
+			vQL, vQR = tree.Q[1][0], tree.Q[1][1]
 		} else {
 			var layerClaim fr.Element
 			layerClaim.Mul(&lambda, &cQ).Add(&layerClaim, &cP)
@@ -434,7 +519,7 @@ func (p *proverSide) proveLookupTree(
 			eDst := evalsSlab[roundsOff*3 : (roundsOff+i)*3 : (roundsOff+i)*3]
 			roundsOff += i
 			layers[i].Rounds, _, vPL, vPR, vQL, vQR = proveLogUpLayerGruen(
-				tr, tape, pL, pR, qL, qR, z, lambda, layerClaim, eqBuf, zBuf[:i], rDst, eDst,
+				tr, tape, tree.P[i+1], tree.Q[i+1], halvesBuf, z, lambda, layerClaim, eqBuf, zBuf[:i], rDst, eDst,
 			)
 		}
 

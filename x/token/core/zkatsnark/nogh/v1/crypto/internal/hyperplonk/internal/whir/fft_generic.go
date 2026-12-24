@@ -9,6 +9,12 @@ package whir
 
 import "github.com/consensys/gnark-crypto/ecc/bn254/fr"
 
+func buildTwiddlePrefix52(_ []fr.Element) []uint64 { return nil }
+
+func mulVecLazyTw52(dst, src, tw []fr.Element, _ []uint64) {
+	mulVecLazy(dst, src, tw)
+}
+
 func mulVecLazy(dst, src, tw []fr.Element) {
 	mulVecLazyGeneric(dst, src, tw)
 }

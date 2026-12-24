@@ -44,7 +44,8 @@ PROVER_MILESTONES = [
     ("amd64-ifma52-r11-sapphire-rapids", "r11: AVX512 SHA256 + 2x IFMA", "#e67e22", "s", "-", 1.8, True),
     ("amd64-ifma52-r12-sapphire-rapids", "r12: O(m log m) cbip + AVX512 SHA256 batch + 2x frvec", "#8c564b", "d", "-", 1.8, True),
     ("amd64-ifma52-r13-sapphire-rapids", "r13: PAUSE par + fast solver + L1D wipe", "#e377c2", "^", "-", 2.0, True),
-    ("amd64-ifma52-r14-sapphire-rapids", "r14: WHIR L1D/L2 fusion + Eq52 + AVX512 subVec4", "#d62728", "o", "-", 2.6, True),
+    ("amd64-ifma52-r14-sapphire-rapids", "r14: WHIR L1D/L2 fusion + Eq52 + AVX512 subVec4", "#1b9e77", "v", "-", 2.0, True),
+    ("amd64-ifma52-r15-sapphire-rapids", "r15: Gruen deferred + LogUp λ-elim + Fold+Eval + 2D eq", "#d62728", "o", "-", 2.6, True),
 ]
 
 VERIFIER_MILESTONES = [
@@ -54,7 +55,8 @@ VERIFIER_MILESTONES = [
     ("amd64-ifma52-r11-sapphire-rapids", "r11: AVX512 SHA256 + RawLeaves", "#e67e22", "s", "-", 1.8),
     ("amd64-ifma52-r12-sapphire-rapids", "r12: Control (unchanged verifier)", "#8c564b", "d", "-", 1.8),
     ("amd64-ifma52-r13-sapphire-rapids", "r13: Control (unchanged verifier)", "#e377c2", "^", "-", 2.0),
-    ("amd64-ifma52-r14-sapphire-rapids", "r14: Control (unchanged verifier)", "#d62728", "o", "-", 2.5),
+    ("amd64-ifma52-r14-sapphire-rapids", "r14: Control (unchanged verifier)", "#1b9e77", "v", "-", 2.0),
+    ("amd64-ifma52-r15-sapphire-rapids", "r15: Control (unchanged verifier)", "#d62728", "o", "-", 2.5),
 ]
 
 
@@ -202,26 +204,41 @@ def plot_prover(data_dir: str, out_dir: str, rate: int, filename: str) -> None:
     ax_tput.set_xlabel("Concurrent Workers (W)")
     ax_tput.set_ylabel("Throughput (ops/s)")
     ax_tput.set_xticks(WORKERS)
-    ax_tput.grid(True, linestyle="--", alpha=0.35)
+    ax_tput.yaxis.set_major_locator(ticker.MultipleLocator(10))
+    ax_tput.yaxis.set_minor_locator(ticker.MultipleLocator(5))
+    ax_tput.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_tput.grid(True, which="minor", linestyle=":", alpha=0.22)
     ax_tput.legend(loc="upper left", fontsize=8.3, framealpha=0.92)
 
+    log_ticks_lat = [20, 30, 40, 50, 60, 75, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000]
     ax_lat.set_title("P50 & P95 Latency (ms) vs. W (lower is better)", fontweight="bold", fontsize=11)
     ax_lat.set_xlabel("Concurrent Workers (W)")
     ax_lat.set_ylabel("Latency (ms, log scale)")
     ax_lat.set_yscale("log")
+    lo_lat, hi_lat = ax_lat.get_ylim()
+    ax_lat.yaxis.set_major_locator(ticker.FixedLocator([v for v in log_ticks_lat if lo_lat * 0.95 <= v <= hi_lat * 1.05]))
+    ax_lat.yaxis.set_minor_locator(ticker.LogLocator(base=10.0, subs="auto", numticks=30))
     ax_lat.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{int(y)}" if y >= 1 else f"{y:g}"))
+    ax_lat.yaxis.set_minor_formatter(ticker.NullFormatter())
     ax_lat.set_xticks(WORKERS)
-    ax_lat.grid(True, which="major", linestyle="--", alpha=0.35)
+    ax_lat.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_lat.grid(True, which="minor", linestyle=":", alpha=0.2)
     ax_lat.legend(loc="upper left", ncol=2, fontsize=8.2, framealpha=0.92)
 
+    log_ticks_eff = [5, 7.5, 10, 12.5, 15, 20, 25, 30, 40, 50, 60, 75, 100, 150, 200, 300, 500]
     ax_eff.set_title("Effective Amortized Time / Transfer (ms) vs. W (lower is better)", fontweight="bold", fontsize=11)
     ax_eff.set_xlabel("Concurrent Workers (W)")
     ax_eff.set_ylabel("Effective Time (ms/op, log scale)")
     ax_eff.set_yscale("log")
-    ax_eff.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{int(y)}" if y >= 1 else f"{y:g}"))
+    lo_eff, hi_eff = ax_eff.get_ylim()
+    ax_eff.yaxis.set_major_locator(ticker.FixedLocator([v for v in log_ticks_eff if lo_eff * 0.95 <= v <= hi_eff * 1.05]))
+    ax_eff.yaxis.set_minor_locator(ticker.LogLocator(base=10.0, subs="auto", numticks=30))
+    ax_eff.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{int(y)}" if y == int(y) else f"{y:g}"))
+    ax_eff.yaxis.set_minor_formatter(ticker.NullFormatter())
     ax_eff.axhline(50.0, color="#333333", linestyle=":", linewidth=1.2, label="50 ms target")
     ax_eff.set_xticks(WORKERS)
-    ax_eff.grid(True, which="major", linestyle="--", alpha=0.35)
+    ax_eff.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_eff.grid(True, which="minor", linestyle=":", alpha=0.2)
     ax_eff.legend(loc="upper right", fontsize=8.2, framealpha=0.92)
 
     ax_cv.set_title("Latency Coefficient of Variation CV (%) vs. W (lower is better)", fontweight="bold", fontsize=11)
@@ -230,8 +247,11 @@ def plot_prover(data_dir: str, out_dir: str, rate: int, filename: str) -> None:
     ax_cv.axhline(10.0, color="#a02020", linestyle="--", linewidth=1.3, label="10% target ceiling")
     ax_cv.axhspan(0, 10.0, color="#2ca02c", alpha=0.07)
     ax_cv.set_ylim(bottom=0)
+    ax_cv.yaxis.set_major_locator(ticker.MaxNLocator(nbins=10, steps=[1, 2, 2.5, 5, 10]))
+    ax_cv.yaxis.set_minor_locator(ticker.AutoMinorLocator(2))
     ax_cv.set_xticks(WORKERS)
-    ax_cv.grid(True, linestyle="--", alpha=0.35)
+    ax_cv.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_cv.grid(True, which="minor", linestyle=":", alpha=0.22)
     ax_cv.legend(loc="upper right", fontsize=8.2, framealpha=0.92)
 
     fig.tight_layout(rect=[0, 0, 1, 0.92])
@@ -300,14 +320,20 @@ def plot_verifier(data_dir: str, out_dir: str, filename: str) -> None:
     ax_tput.set_xlabel("Concurrent Workers (W)")
     ax_tput.set_ylabel("Throughput (ops/s)")
     ax_tput.set_xticks(WORKERS)
-    ax_tput.grid(True, linestyle="--", alpha=0.35)
+    ax_tput.yaxis.set_major_locator(ticker.MultipleLocator(250))
+    ax_tput.yaxis.set_minor_locator(ticker.MultipleLocator(125))
+    ax_tput.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_tput.grid(True, which="minor", linestyle=":", alpha=0.22)
     ax_tput.legend(loc="upper left", fontsize=8.2, framealpha=0.92)
 
     ax_lat.set_title("Verifier P50 & P95 Latency (ms) vs. W", fontweight="bold", fontsize=11)
     ax_lat.set_xlabel("Concurrent Workers (W)")
     ax_lat.set_ylabel("Latency (ms)")
     ax_lat.set_xticks(WORKERS)
-    ax_lat.grid(True, linestyle="--", alpha=0.35)
+    ax_lat.yaxis.set_major_locator(ticker.MaxNLocator(nbins=12, steps=[1, 2, 2.5, 5, 10]))
+    ax_lat.yaxis.set_minor_locator(ticker.AutoMinorLocator(2))
+    ax_lat.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_lat.grid(True, which="minor", linestyle=":", alpha=0.22)
     ax_lat.legend(loc="upper left", fontsize=7.8, framealpha=0.92)
 
     ax_cv.set_title("Verifier Latency CV (%) vs. W", fontweight="bold", fontsize=11)
@@ -315,8 +341,11 @@ def plot_verifier(data_dir: str, out_dir: str, filename: str) -> None:
     ax_cv.set_ylabel("CV (%)")
     ax_cv.axhline(10.0, color="#a02020", linestyle="--", linewidth=1.3, label="10% target")
     ax_cv.set_ylim(bottom=0)
+    ax_cv.yaxis.set_major_locator(ticker.MaxNLocator(nbins=10, steps=[1, 2, 2.5, 5, 10]))
+    ax_cv.yaxis.set_minor_locator(ticker.AutoMinorLocator(2))
     ax_cv.set_xticks(WORKERS)
-    ax_cv.grid(True, linestyle="--", alpha=0.35)
+    ax_cv.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_cv.grid(True, which="minor", linestyle=":", alpha=0.22)
     ax_cv.legend(loc="upper left", fontsize=8.2, framealpha=0.92)
 
     fig.tight_layout(rect=[0, 0, 1, 0.87])

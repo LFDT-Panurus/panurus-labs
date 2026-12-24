@@ -87,22 +87,7 @@ func TreeInto(slab []fr.Element, leaves polynomial.MultiLin) []polynomial.MultiL
 	if d == 0 {
 		return layers
 	}
-	off := len(leaves) - 1
-	workers := par.Workers()
-	for i := d - 1; i >= 0; i-- {
-		next := layers[i+1]
-		sz := len(next) / 2
-		off -= sz
-		cur := polynomial.MultiLin(slab[off : off+sz : off+sz])
-		if sz < 2*(1<<12) || workers <= 1 {
-			frvec.MulPairs(cur, next)
-		} else {
-			par.Range(sz, 1<<12, func(start, end int) {
-				frvec.MulPairs(cur[start:end], next[2*start:2*end])
-			})
-		}
-		layers[i] = cur
-	}
+	buildLayersSubtrees(slab, layers, d)
 
 	return layers
 }
@@ -117,24 +102,49 @@ func TreeIntoFromLayer(slab []fr.Element, layerDm1 polynomial.MultiLin, d int) [
 		return layers
 	}
 	layers[d-1] = layerDm1
-	off := (1 << (d - 1)) - 1
-	workers := par.Workers()
-	for i := d - 2; i >= 0; i-- {
-		next := layers[i+1]
-		sz := len(next) / 2
-		off -= sz
-		cur := polynomial.MultiLin(slab[off : off+sz : off+sz])
-		if sz < 2*(1<<12) || workers <= 1 {
-			frvec.MulPairs(cur, next)
-		} else {
-			par.Range(sz, 1<<12, func(start, end int) {
-				frvec.MulPairs(cur[start:end], next[2*start:2*end])
-			})
-		}
-		layers[i] = cur
+	if d == 1 {
+		return layers
 	}
+	buildLayersSubtrees(slab, layers, d-1)
 
 	return layers
+}
+
+// buildLayersSubtrees populates layers[0..startLevel-1] in slab given that
+// layers[startLevel] (length 1<<startLevel) is already populated. For large
+// trees it reduces independent L2-resident subtrees in a single par.Range
+// barrier, eliminating per-level barriers and DRAM round-trips.
+func buildLayersSubtrees(slab []fr.Element, layers []polynomial.MultiLin, startLevel int) {
+	off := (1 << startLevel) - 1
+	for i := startLevel - 1; i >= 0; i-- {
+		sz := 1 << i
+		off -= sz
+		layers[i] = polynomial.MultiLin(slab[off : off+sz : off+sz])
+	}
+	if startLevel < 12 || par.Workers() <= 1 {
+		for i := startLevel - 1; i >= 0; i-- {
+			frvec.MulPairs(layers[i], layers[i+1])
+		}
+
+		return
+	}
+	topLevel := 5
+	if startLevel >= 15 {
+		topLevel = 6
+	}
+	numSub := 1 << topLevel
+	par.Range(numSub, 1, func(start, end int) {
+		for s := start; s < end; s++ {
+			for i := startLevel - 1; i >= topLevel; i-- {
+				sz := 1 << (i - topLevel)
+				dstStart := s * sz
+				frvec.MulPairs(layers[i][dstStart:dstStart+sz], layers[i+1][2*dstStart:2*(dstStart+sz)])
+			}
+		}
+	})
+	for i := topLevel - 1; i >= 0; i-- {
+		frvec.MulPairs(layers[i], layers[i+1])
+	}
 }
 
 // Halves splits V_{i+1} into the tables x ↦ V_{i+1}(x, 0) and x ↦ V_{i+1}(x, 1).
@@ -151,16 +161,12 @@ func Halves(v polynomial.MultiLin) (polynomial.MultiLin, polynomial.MultiLin) {
 func HalvesInto(l, r, v polynomial.MultiLin) {
 	half := len(v) / 2
 	if half < 2*(1<<13) || par.Workers() <= 1 {
-		for x := range half {
-			l[x], r[x] = v[2*x], v[2*x+1]
-		}
+		frvec.Deinterleave(l[:half], r[:half], v)
 
 		return
 	}
 	par.Range(half, 1<<13, func(start, end int) {
-		for x := start; x < end; x++ {
-			l[x], r[x] = v[2*x], v[2*x+1]
-		}
+		frvec.Deinterleave(l[start:end], r[start:end], v[2*start:2*end])
 	})
 }
 

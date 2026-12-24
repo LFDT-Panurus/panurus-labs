@@ -399,6 +399,64 @@ mulVecIFMADone:
 	VZEROUPPER
 	RET
 
+// func mulVecLazyTw52IFMAAsm(dst, src *fr.Element, tw52 *uint64, n int)
+// Like mulVecLazyIFMAAsm, but reads pre-converted AoSoA-8 16*tw in radix-2^52
+// (320 bytes per 8 elements) directly from tw52, eliminating LOAD8_TO_52 + SHL4_52
+// on every proof. Processes floor(n/8)*8 elements in 2-way interleaved 16-elem IFMA52.
+// Stack layout (320 bytes):
+//   0(SP)..319(SP) : spill for Stream B result while storing Stream A
+TEXT ·mulVecLazyTw52IFMAAsm(SB), $320-32
+	NO_LOCAL_POINTERS
+	MOVQ dst+0(FP), DI
+	MOVQ src+8(FP), SI
+	MOVQ tw52+16(FP), R14
+	MOVQ n+24(FP), R15
+	SHRQ $3, R15
+	TESTQ R15, R15
+	JZ   mulVecTw52Done
+
+	LOAD_IFMA_CONSTS()
+
+	CMPQ R15, $2
+	JB   mulVecTw52Tail8
+
+mulVecTw52Loop16:
+	LOAD8_TO_52(SI, Z0, Z1, Z2, Z3, Z4, Z10, Z11, Z12, Z13)
+	LEAQ 256(SI), R12
+	LOAD8_TO_52(R12, Z5, Z6, Z7, Z8, Z9, Z10, Z11, Z12, Z13)
+
+	LEAQ 320(R14), R13
+	IFMA_MONT_MUL_LAZY_2X(R14, R13)
+
+	VMOVDQU64 Z21, 0(SP); VMOVDQU64 Z16, 64(SP); VMOVDQU64 Z17, 128(SP); VMOVDQU64 Z18, 192(SP); VMOVDQU64 Z19, 256(SP)
+	STORE8_FROM_52(DI, Z15, Z10, Z11, Z12, Z13, Z0, Z1, Z2, Z3, Z5, Z6, Z7, Z8)
+	VMOVDQU64 0(SP), Z15; VMOVDQU64 64(SP), Z10; VMOVDQU64 128(SP), Z11; VMOVDQU64 192(SP), Z12; VMOVDQU64 256(SP), Z13
+	LEAQ 256(DI), R12
+	STORE8_FROM_52(R12, Z15, Z10, Z11, Z12, Z13, Z0, Z1, Z2, Z3, Z5, Z6, Z7, Z8)
+
+	VMOVDQU64 permLoadEven<>+0(SB), Z29
+	VMOVDQU64 permLoadOdd<>+0(SB), Z30
+
+	ADDQ $512, DI
+	ADDQ $512, SI
+	ADDQ $640, R14
+	SUBQ $2, R15
+	CMPQ R15, $2
+	JAE  mulVecTw52Loop16
+
+	TESTQ R15, R15
+	JZ   mulVecTw52Done
+
+mulVecTw52Tail8:
+	LOAD8_TO_52(SI, Z0, Z1, Z2, Z3, Z4, Z10, Z11, Z12, Z13)
+	VMOVDQU64 0(R14), Z5; VMOVDQU64 64(R14), Z6; VMOVDQU64 128(R14), Z7; VMOVDQU64 192(R14), Z8; VMOVDQU64 256(R14), Z9
+	IFMA_MONT_MUL_LAZY(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z8, Z9)
+	STORE8_FROM_52(DI, Z15, Z10, Z11, Z12, Z13, Z0, Z1, Z2, Z3, Z5, Z6, Z7, Z8)
+
+mulVecTw52Done:
+	VZEROUPPER
+	RET
+
 // LAZY_ADD_SUB_52 computes on 8-way radix-2^52 inputs X (Z0..Z4) and Y (Z16..Z20) in [0, 2q):
 //   U = (X + Y) mod 2q -> (Z16..Z20)
 //   D = X - Y + 2q     -> (Z0..Z4) (always in [1, 4q-1] < 4q, valid IFMA CIOS input!)

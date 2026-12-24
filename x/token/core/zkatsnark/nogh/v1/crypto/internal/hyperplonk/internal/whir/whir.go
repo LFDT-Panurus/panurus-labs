@@ -672,6 +672,45 @@ func Evaluations(cs []*Committed, forms []Form) [][]fr.Element {
 // EvaluationsWithMaskAndWeights so OpenBatchWithMaskValuesAndWeights can
 // combine them into the WHIR weight polynomial without recomputing frvec.Eq.
 // Callers MUST call Release when done (or pass to OpenBatchWithMaskValuesAndWeights).
+// eqFactored represents scale * eq(pt, ·) in 2D tensor-product form:
+//
+//	scale * eq(pt, h*nLo + l) = eqHi[h] * eqLo[l],
+//
+// where nLo = len(eqLo) = 1<<mLo. This replaces O(2^m) eqTable builds and
+// multi-MiB DRAM writes/reads with O(2^mHi + 2^mLo) L1D-resident tables and
+// pre-converts eqLo to AoSoA-8 radix-2^52 once across all blocks and tables.
+type eqFactored struct {
+	eqHi   []fr.Element // len = 1 << (len(pt) - mLo), scaled by scale
+	eqLo   []fr.Element // len = 1 << mLo
+	eqLo52 []uint64     // len = 5*len(eqLo) when frvec.HasPreconvEq52() && len(eqLo) >= 8
+	mLo    int
+}
+
+func makeEqFactored(pt []fr.Element, scale fr.Element, mLo int) *eqFactored {
+	mHi := len(pt) - mLo
+	nHi := 1 << mHi
+	nLo := 1 << mLo
+	backing := make([]fr.Element, nHi+nLo)
+	eqHi := backing[:nHi]
+	eqLo := backing[nHi:]
+	eqHi[0] = scale
+	frvec.Eq(eqHi, pt[:mHi])
+	eqLo[0].SetOne()
+	frvec.Eq(eqLo, pt[mHi:])
+	var eqLo52 []uint64
+	if frvec.HasPreconvEq52() && nLo >= 8 {
+		eqLo52 = make([]uint64, 5*nLo)
+		frvec.ToSOA52(eqLo52, eqLo)
+	}
+
+	return &eqFactored{
+		eqHi:   eqHi,
+		eqLo:   eqLo,
+		eqLo52: eqLo52,
+		mLo:    mLo,
+	}
+}
+
 type FormWeights struct {
 	groups     []cachedPrefGroup
 	dense      []cachedDenseForm
@@ -680,6 +719,8 @@ type FormWeights struct {
 
 type cachedPrefGroup struct {
 	eq     []fr.Element
+	eqF    *eqFactored
+	rowLen int
 	rowOff int
 	items  []cachedColItem
 }
@@ -694,6 +735,7 @@ type cachedColItem struct {
 type cachedDenseForm struct {
 	formIdx int
 	w       []fr.Element
+	eqF     *eqFactored
 }
 
 // Release returns all pooled weight slices held by fw. Safe to call multiple times.
@@ -706,6 +748,7 @@ func (fw *FormWeights) Release() {
 			putPublicFrSlice(fw.groups[i].eq)
 			fw.groups[i].eq = nil
 		}
+		fw.groups[i].eqF = nil
 	}
 	fw.groups = nil
 	for i := range fw.dense {
@@ -713,20 +756,23 @@ func (fw *FormWeights) Release() {
 			putPublicFrSlice(fw.dense[i].w)
 			fw.dense[i].w = nil
 		}
+		fw.dense[i].eqF = nil
 	}
 	fw.dense = nil
 	fw.indexForms = nil
 }
 
-// combineCachedForms computes w = cLast*w + Σ_k scale[k]*(weight of form k) in
-// a single L1D-tiled pass over w using cached weight tables from fw, then
-// releases fw's pooled slices.
-func combineCachedForms(w polynomial.MultiLin, cLast *fr.Element, forms []Form, scale []fr.Element, fw *FormWeights) {
+// combineCachedForms computes w = cLast*ood + Σ_k scale[k]*(weight of form k)
+// in a single L1D-tiled pass over w using cached weight tables from fw, then
+// releases fw's pooled slices. When oodEq != nil, w is initialized directly from
+// oodEq (avoiding a full 2^m eqTable pass); otherwise w must already hold ood.
+func combineCachedForms(w polynomial.MultiLin, cLast *fr.Element, oodEq *eqFactored, forms []Form, scale []fr.Element, fw *FormWeights) {
 	defer fw.Release()
 	type activeGroup struct {
 		eq     polynomial.MultiLin
+		eqF    *eqFactored
 		lo     int // 4*rowOff
-		hi     int // 4*(rowOff + len(eq))
+		hi     int // 4*(rowOff + rowLen)
 		rowOff int
 		cols   [4]fr.Element
 	}
@@ -746,33 +792,74 @@ func combineCachedForms(w polynomial.MultiLin, cLast *fr.Element, forms []Form, 
 		if anyCol {
 			groups = append(groups, activeGroup{
 				eq:     g.eq,
+				eqF:    g.eqF,
 				lo:     4 * g.rowOff,
-				hi:     4 * (g.rowOff + len(g.eq)),
+				hi:     4 * (g.rowOff + g.rowLen),
 				rowOff: g.rowOff,
 				cols:   cols,
 			})
 		}
 	}
-	var denseBuf [8]cachedDenseForm
-	activeDense := denseBuf[:0]
+	var denseFactBuf [8]cachedDenseForm
+	var denseFlatBuf [8]cachedDenseForm
+	activeDenseFact := denseFactBuf[:0]
+	activeDenseFlat := denseFlatBuf[:0]
 	for i := range fw.dense {
 		df := &fw.dense[i]
 		if !scale[df.formIdx].IsZero() {
-			activeDense = append(activeDense, *df)
+			if df.eqF != nil {
+				activeDenseFact = append(activeDenseFact, *df)
+			} else {
+				activeDenseFlat = append(activeDenseFlat, *df)
+			}
 		}
 	}
 
 	processRange := func(start, end int) {
-		const tile = 2048 // 64 KB, L1D-resident and multiple of 4
+		const tile = 1024 // 32 KB (256 rows = 1 strided block = 2 dense 512-elem blocks)
+		var sc0, sc1 fr.Element
 		for off := start; off < end; off += tile {
 			tEnd := min(off+tile, end)
-			frvec.MulByConst(w[off:tEnd], cLast)
-			for i := 0; i < len(activeDense); i += 2 {
-				if i+1 < len(activeDense) {
-					d0, d1 := activeDense[i], activeDense[i+1]
+			if oodEq != nil {
+				nLo := len(oodEq.eqLo)
+				for sOff := off; sOff < tEnd; sOff += nLo {
+					sEnd := min(sOff+nLo, tEnd)
+					h := sOff >> oodEq.mLo
+					sc0.Mul(cLast, &oodEq.eqHi[h])
+					copy(w[sOff:sEnd], oodEq.eqLo[:sEnd-sOff])
+					frvec.MulByConst(w[sOff:sEnd], &sc0)
+				}
+			} else {
+				frvec.MulByConst(w[off:tEnd], cLast)
+			}
+			for i := 0; i < len(activeDenseFact); i += 2 {
+				if i+1 < len(activeDenseFact) {
+					d0, d1 := activeDenseFact[i], activeDenseFact[i+1]
+					nLo := len(d0.eqF.eqLo)
+					for sOff := off; sOff < tEnd; sOff += nLo {
+						sEnd := min(sOff+nLo, tEnd)
+						h := sOff >> d0.eqF.mLo
+						sc0.Mul(&scale[d0.formIdx], &d0.eqF.eqHi[h])
+						sc1.Mul(&scale[d1.formIdx], &d1.eqF.eqHi[h])
+						addScaledVec2(w[sOff:sEnd], d0.eqF.eqLo[:sEnd-sOff], &sc0, d1.eqF.eqLo[:sEnd-sOff], &sc1)
+					}
+				} else {
+					d0 := activeDenseFact[i]
+					nLo := len(d0.eqF.eqLo)
+					for sOff := off; sOff < tEnd; sOff += nLo {
+						sEnd := min(sOff+nLo, tEnd)
+						h := sOff >> d0.eqF.mLo
+						sc0.Mul(&scale[d0.formIdx], &d0.eqF.eqHi[h])
+						addScaledVec(w[sOff:sEnd], d0.eqF.eqLo[:sEnd-sOff], &sc0)
+					}
+				}
+			}
+			for i := 0; i < len(activeDenseFlat); i += 2 {
+				if i+1 < len(activeDenseFlat) {
+					d0, d1 := activeDenseFlat[i], activeDenseFlat[i+1]
 					addScaledVec2(w[off:tEnd], d0.w[off:tEnd], &scale[d0.formIdx], d1.w[off:tEnd], &scale[d1.formIdx])
 				} else {
-					d0 := activeDense[i]
+					d0 := activeDenseFlat[i]
 					addScaledVec(w[off:tEnd], d0.w[off:tEnd], &scale[d0.formIdx])
 				}
 			}
@@ -785,19 +872,30 @@ func combineCachedForms(w polynomial.MultiLin, cLast *fr.Element, forms []Form, 
 				}
 				rLo := lo/4 - g.rowOff
 				rHi := hi/4 - g.rowOff
-				for col := range 4 {
-					if !g.cols[col].IsZero() {
-						frvec.AddScaledStrided4(w[lo:hi], g.eq[rLo:rHi], &g.cols[col], col)
+				if g.eqF != nil {
+					gh := rLo >> g.eqF.mLo
+					gOff := rLo & (len(g.eqF.eqLo) - 1)
+					for col := range 4 {
+						if !g.cols[col].IsZero() {
+							sc0.Mul(&g.cols[col], &g.eqF.eqHi[gh])
+							frvec.AddScaledStrided4(w[lo:hi], g.eqF.eqLo[gOff:gOff+(rHi-rLo)], &sc0, col)
+						}
+					}
+				} else {
+					for col := range 4 {
+						if !g.cols[col].IsZero() {
+							frvec.AddScaledStrided4(w[lo:hi], g.eq[rLo:rHi], &g.cols[col], col)
+						}
 					}
 				}
 			}
 		}
 	}
-	if len(w) < 2*(1<<12) || par.Workers() <= 1 || len(w)&3 != 0 {
+	if len(w) < 2*(1<<12) || par.Workers() <= 1 || len(w)&1023 != 0 {
 		processRange(0, len(w))
 	} else {
-		par.Range(len(w)/4, 1<<10, func(rowStart, rowEnd int) {
-			processRange(4*rowStart, 4*rowEnd)
+		par.Range(len(w)/1024, 4, func(bStart, bEnd int) {
+			processRange(bStart*1024, bEnd*1024)
 		})
 	}
 
@@ -958,10 +1056,17 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 		leadB, leadVal := boolLeadPrefix(g.prefix)
 		rowLen := n >> leadB
 		rowOff := leadVal * rowLen
-		eq := polynomial.MultiLin(getPublicFrSlice(rowLen, false))
+		remPt := g.prefix[leadB:]
 		var one fr.Element
 		one.SetOne()
-		eqTable(eq, g.prefix[leadB:], one)
+		var eq polynomial.MultiLin
+		var eqF *eqFactored
+		if len(remPt) >= 12 {
+			eqF = makeEqFactored(remPt, one, 10) // nLo = 1024 rows (exact 128-iter deferred-reduction chunk, 128 KB t + 40 KB eqLo52 << 2 MB L2)
+		} else {
+			eq = polynomial.MultiLin(getPublicFrSlice(rowLen, false))
+			eqTable(eq, remPt, one)
+		}
 
 		clear(needMask)
 		anyNeeded := false
@@ -987,7 +1092,11 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 
 		var colDots [][4]fr.Element
 		if anyNeeded {
-			colDots = innerProductStridedGroupOffset(tables, metas, needMask, eq, rowOff)
+			if eqF != nil {
+				colDots = innerProductStridedGroupOffsetFactored(tables, metas, needMask, eqF, rowLen, rowOff)
+			} else {
+				colDots = innerProductStridedGroupOffset(tables, metas, needMask, eq, rowOff)
+			}
 		}
 
 		for _, item := range g.items {
@@ -1032,19 +1141,20 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 			for idx, item := range g.items {
 				cItems[idx] = cachedColItem(item)
 			}
-			fw.groups = append(fw.groups, cachedPrefGroup{eq: eq, rowOff: rowOff, items: cItems})
-		} else {
+			fw.groups = append(fw.groups, cachedPrefGroup{eq: eq, eqF: eqF, rowLen: rowLen, rowOff: rowOff, items: cItems})
+		} else if eq != nil {
 			putPublicFrSlice(eq)
 		}
 	}
 
 	// Remaining forms: collect dense forms and evaluate them together in a
 	// single L1D-tiled pass over tables so each table is read from DRAM once
-	// across all dense forms and each w[d] is converted to radix-2^52 once per tile.
+	// across all dense forms and each eq/w is pre-converted to radix-2^52 once.
 	type denseBatchItem struct {
 		formIdx   int
 		knownMask uint64
 		w         polynomial.MultiLin
+		eqF       *eqFactored
 	}
 	var denseBatchBuf [8]denseBatchItem
 	denseBatch := denseBatchBuf[:0]
@@ -1059,9 +1169,14 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 		}
 		if !onlyIndex {
 			var w polynomial.MultiLin
+			var eqF *eqFactored
 			if len(forms[k]) == 1 && !forms[k][0].AtIndex {
-				w = polynomial.MultiLin(getPublicFrSlice(size, false))
-				eqTable(w, forms[k][0].Point, forms[k][0].Coef)
+				if size >= 2048 {
+					eqF = makeEqFactored(forms[k][0].Point, forms[k][0].Coef, 10) // nLo = 1024 (exact 128-iter chunk, 40 KB eqLo52 < 48 KB L1D)
+				} else {
+					w = polynomial.MultiLin(getPublicFrSlice(size, false))
+					eqTable(w, forms[k][0].Point, forms[k][0].Coef)
+				}
 			} else {
 				w = polynomial.MultiLin(getPublicFrSlice(size, true))
 				var one [1]fr.Element
@@ -1079,15 +1194,19 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 					continue
 				}
 				if m.colMask == 1 || (j < 64 && sparseCol0Mask&(uint64(1)<<uint(j)) != 0) {
-					var acc, x fr.Element
-					for i := m.nzStart; i < m.nzEnd; i += 4 {
-						x.Mul(&t[i], &w[i])
-						acc.Add(&acc, &x)
+					if eqF != nil {
+						out[j][k] = sparseCol0DotFactored(t, m.nzStart, m.nzEnd, eqF)
+					} else {
+						var acc, x fr.Element
+						for i := m.nzStart; i < m.nzEnd; i += 4 {
+							x.Mul(&t[i], &w[i])
+							acc.Add(&acc, &x)
+						}
+						out[j][k] = acc
 					}
-					out[j][k] = acc
 				}
 			}
-			denseBatch = append(denseBatch, denseBatchItem{formIdx: k, knownMask: km, w: w})
+			denseBatch = append(denseBatch, denseBatchItem{formIdx: k, knownMask: km, w: w, eqF: eqF})
 
 			continue
 		}
@@ -1103,10 +1222,10 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 	}
 
 	if len(denseBatch) > 0 {
-		ws := make([][]fr.Element, len(denseBatch))
+		ws := make([]denseEvalWeight, len(denseBatch))
 		needMasks := make([]uint64, len(tables))
 		for d, item := range denseBatch {
-			ws[d] = item.w
+			ws[d] = denseEvalWeight{w: item.w, eqF: item.eqF}
 			for j := range tables {
 				if j < 64 && item.knownMask&(uint64(1)<<uint(j)) != 0 {
 					continue
@@ -1124,7 +1243,7 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 			}
 		}
 		if len(denseBatch) <= 64 {
-			dots := innerProductMultiMetaBatch(tables, metas, needMasks, ws)
+			dots := innerProductMultiMetaBatch(tables, metas, needMasks, ws, size)
 			for d, item := range denseBatch {
 				bit := uint64(1) << uint(d)
 				for j := range tables {
@@ -1157,7 +1276,12 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 					subIdx = append(subIdx, j)
 				}
 				if len(subTables) > 0 {
-					dots := innerProductMultiMeta(subTables, subMetas, item.w)
+					var dots []fr.Element
+					if item.eqF != nil {
+						dots = innerProductMultiMetaFactored(subTables, subMetas, item.eqF, size)
+					} else {
+						dots = innerProductMultiMeta(subTables, subMetas, item.w)
+					}
 					for m := range subTables {
 						out[subIdx[m]][item.formIdx] = dots[m]
 					}
@@ -1166,8 +1290,8 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 		}
 		for _, item := range denseBatch {
 			if keepWeights {
-				fw.dense = append(fw.dense, cachedDenseForm{formIdx: item.formIdx, w: item.w})
-			} else {
+				fw.dense = append(fw.dense, cachedDenseForm{formIdx: item.formIdx, w: item.w, eqF: item.eqF})
+			} else if item.w != nil {
 				putPublicFrSlice(item.w)
 			}
 		}
@@ -1180,19 +1304,48 @@ func evaluationsWithMask(cs []*Committed, mask polynomial.MultiLin, forms []Form
 	return out, nil, fw
 }
 
+type denseEvalWeight struct {
+	w   []fr.Element
+	eqF *eqFactored
+}
+
+func sparseCol0DotFactored(t []fr.Element, nzStart, nzEnd int, ef *eqFactored) fr.Element {
+	var acc, sub, x fr.Element
+	mLo := ef.mLo
+	nLo := len(ef.eqLo)
+	hStart := nzStart >> mLo
+	hEnd := (nzEnd - 1) >> mLo
+	for h := hStart; h <= hEnd; h++ {
+		base := h << mLo
+		lo := max(nzStart, base)
+		if rem := lo & 3; rem != 0 {
+			lo += 4 - rem
+		}
+		hi := min(nzEnd, base+nLo)
+		sub.SetZero()
+		for i := lo; i < hi; i += 4 {
+			x.Mul(&t[i], &ef.eqLo[i-base])
+			sub.Add(&sub, &x)
+		}
+		sub.Mul(&sub, &ef.eqHi[h])
+		acc.Add(&acc, &sub)
+	}
+
+	return acc
+}
+
 // innerProductMultiMetaBatch computes res[j*len(ws)+d] = <tables[j], ws[d]>
 // for every (j, d) with needMasks[j]&(1<<d) != 0 in a single L1D-tiled pass
-// over tables, pre-converting each ws[d] tile to AoSoA-8 radix-2^52 once across
-// all tables.
-func innerProductMultiMetaBatch(tables []polynomial.MultiLin, metas []polyMeta, needMasks []uint64, ws [][]fr.Element) []fr.Element {
+// over tables. Factored eq weights reuse their L1D-resident eqLo52 across all
+// blocks and tables; flat weights pre-convert once per tile.
+func innerProductMultiMetaBatch(tables []polynomial.MultiLin, metas []polyMeta, needMasks []uint64, ws []denseEvalWeight, wLen int) []fr.Element {
 	nbT := len(tables)
 	nbD := len(ws)
 	res := make([]fr.Element, nbT*nbD)
 	if nbT == 0 || nbD == 0 {
 		return res
 	}
-	wLen := len(ws[0])
-	const tile = 256
+	const tile = 1024
 	preconv := frvec.HasPreconvEq52()
 	evalRange := func(start, end int, acc []fr.Element) {
 		var w52Buf [5 * tile]uint64
@@ -1200,7 +1353,34 @@ func innerProductMultiMetaBatch(tables []polynomial.MultiLin, metas []polyMeta, 
 			tEnd := min(off+tile, end)
 			for d := range nbD {
 				bit := uint64(1) << uint(d)
-				wTile := ws[d][off:tEnd]
+				item := ws[d]
+				if ef := item.eqF; ef != nil {
+					h := off >> ef.mLo
+					hiScale := &ef.eqHi[h]
+					use52 := len(ef.eqLo52) > 0
+					for j, t := range tables {
+						if needMasks[j]&bit == 0 {
+							continue
+						}
+						lo := max(off, metas[j].nzStart)
+						hi := min(tEnd, metas[j].nzEnd)
+						if lo >= hi {
+							continue
+						}
+						rel := lo - off
+						var dot fr.Element
+						if use52 && (rel&7) == 0 && (hi-lo) >= 8 {
+							dot = frvec.InnerProdEq52(t[lo:hi], ef.eqLo52[5*rel:], ef.eqLo[rel:rel+hi-lo])
+						} else {
+							dot = innerProd(t[lo:hi], ef.eqLo[rel:rel+hi-lo])
+						}
+						dot.Mul(&dot, hiScale)
+						acc[j*nbD+d].Add(&acc[j*nbD+d], &dot)
+					}
+
+					continue
+				}
+				wTile := item.w[off:tEnd]
 				use52 := preconv && len(wTile) >= 8
 				if use52 {
 					frvec.ToSOA52(w52Buf[:], wTile)
@@ -1216,22 +1396,22 @@ func innerProductMultiMetaBatch(tables []polynomial.MultiLin, metas []polyMeta, 
 					}
 					var dot fr.Element
 					if rel := lo - off; use52 && (rel&7) == 0 && (hi-lo) >= 8 {
-						dot = frvec.InnerProdEq52(t[lo:hi], w52Buf[5*rel:], ws[d][lo:hi])
+						dot = frvec.InnerProdEq52(t[lo:hi], w52Buf[5*rel:], item.w[lo:hi])
 					} else {
-						dot = innerProd(t[lo:hi], ws[d][lo:hi])
+						dot = innerProd(t[lo:hi], item.w[lo:hi])
 					}
 					acc[j*nbD+d].Add(&acc[j*nbD+d], &dot)
 				}
 			}
 		}
 	}
-	if wLen < 2*(1<<12) || par.Workers() <= 1 {
+	if wLen < 2*(1<<12) || par.Workers() <= 1 || wLen%tile != 0 {
 		evalRange(0, wLen, res)
 
 		return res
 	}
 	var mu sync.Mutex
-	par.Range(wLen, 1<<12, func(start, end int) {
+	par.Range(wLen/tile, max(1, (1<<12)/tile), func(bStart, bEnd int) {
 		var accBuf [64]fr.Element
 		var acc []fr.Element
 		if len(res) <= len(accBuf) {
@@ -1239,7 +1419,7 @@ func innerProductMultiMetaBatch(tables []polynomial.MultiLin, metas []polyMeta, 
 		} else {
 			acc = make([]fr.Element, len(res))
 		}
-		evalRange(start, end, acc)
+		evalRange(bStart*tile, bEnd*tile, acc)
 		mu.Lock()
 		for i := range res {
 			res[i].Add(&res[i], &acc[i])
@@ -1250,34 +1430,96 @@ func innerProductMultiMetaBatch(tables []polynomial.MultiLin, metas []polyMeta, 
 	return res
 }
 
-// innerProductMultiMeta returns [Σ_i tables[j][i]·w[i]], skipping known-zero
-// prefix/suffix ranges of public polynomials and tiling w in L1D-resident
-// chunks so w is read from DRAM once across all tables.
-func innerProductMultiMeta(tables []polynomial.MultiLin, metas []polyMeta, w []fr.Element) []fr.Element {
+// innerProductMultiMetaFactored computes res[j] = <tables[j], eq> for a
+// 2D-factorized eq weight (mLo=9, nLo=512), keeping eqLo52 (20 KB) L1D-resident
+// across all blocks and tables.
+func innerProductMultiMetaFactored(tables []polynomial.MultiLin, metas []polyMeta, ef *eqFactored, wLen int) []fr.Element {
 	res := make([]fr.Element, len(tables))
-	const tile = 2048
-	if len(w) < 2*(1<<12) || par.Workers() <= 1 {
-		if len(w) <= tile || len(tables) <= 1 {
-			for j, t := range tables {
-				lo, hi := metas[j].nzStart, metas[j].nzEnd
-				if lo < hi {
-					res[j] = innerProd(t[lo:hi], w[lo:hi])
-				}
-			}
-
-			return res
-		}
-		for off := 0; off < len(w); off += tile {
-			end := min(off+tile, len(w))
+	nLo := len(ef.eqLo)
+	mLo := ef.mLo
+	use52 := len(ef.eqLo52) > 0
+	evalRange := func(start, end int, acc []fr.Element) {
+		for off := start; off < end; off += nLo {
+			tEnd := min(off+nLo, end)
+			h := off >> mLo
+			hiScale := &ef.eqHi[h]
 			for j, t := range tables {
 				lo := max(off, metas[j].nzStart)
-				hi := min(end, metas[j].nzEnd)
-				if lo < hi {
-					d := innerProd(t[lo:hi], w[lo:hi])
-					res[j].Add(&res[j], &d)
+				hi := min(tEnd, metas[j].nzEnd)
+				if lo >= hi {
+					continue
 				}
+				rel := lo - off
+				var d fr.Element
+				if use52 && (rel&7) == 0 && (hi-lo) >= 8 {
+					d = frvec.InnerProdEq52(t[lo:hi], ef.eqLo52[5*rel:], ef.eqLo[rel:rel+hi-lo])
+				} else {
+					d = innerProd(t[lo:hi], ef.eqLo[rel:rel+hi-lo])
+				}
+				d.Mul(&d, hiScale)
+				acc[j].Add(&acc[j], &d)
 			}
 		}
+	}
+	if wLen < 2*(1<<12) || par.Workers() <= 1 || wLen%nLo != 0 {
+		evalRange(0, wLen, res)
+
+		return res
+	}
+	var mu sync.Mutex
+	par.Range(wLen/nLo, max(1, (1<<12)/nLo), func(bStart, bEnd int) {
+		var accBuf [16]fr.Element
+		var acc []fr.Element
+		if len(tables) <= len(accBuf) {
+			acc = accBuf[:len(tables)]
+		} else {
+			acc = make([]fr.Element, len(tables))
+		}
+		evalRange(bStart*nLo, bEnd*nLo, acc)
+		mu.Lock()
+		for j := range res {
+			res[j].Add(&res[j], &acc[j])
+		}
+		mu.Unlock()
+	})
+
+	return res
+}
+
+// innerProductMultiMeta returns [Σ_i tables[j][i]·w[i]], skipping known-zero
+// prefix/suffix ranges of public polynomials and tiling w in L1D-resident
+// 256-element chunks with pre-converted radix-2^52 weights so w is read and
+// converted once across all tables.
+func innerProductMultiMeta(tables []polynomial.MultiLin, metas []polyMeta, w []fr.Element) []fr.Element {
+	res := make([]fr.Element, len(tables))
+	const tile = 256
+	preconv := frvec.HasPreconvEq52()
+	evalRange := func(start, end int, acc []fr.Element) {
+		var w52Buf [5 * tile]uint64
+		for off := start; off < end; off += tile {
+			tEnd := min(off+tile, end)
+			use52 := preconv && (tEnd-off) >= 8
+			if use52 {
+				frvec.ToSOA52(w52Buf[:], w[off:tEnd])
+			}
+			for j, t := range tables {
+				lo := max(off, metas[j].nzStart)
+				hi := min(tEnd, metas[j].nzEnd)
+				if lo >= hi {
+					continue
+				}
+				var d fr.Element
+				if rel := lo - off; use52 && (rel&7) == 0 && (hi-lo) >= 8 {
+					d = frvec.InnerProdEq52(t[lo:hi], w52Buf[5*rel:], w[lo:hi])
+				} else {
+					d = innerProd(t[lo:hi], w[lo:hi])
+				}
+				acc[j].Add(&acc[j], &d)
+			}
+		}
+	}
+	if len(w) < 2*(1<<12) || par.Workers() <= 1 {
+		evalRange(0, len(w), res)
 
 		return res
 	}
@@ -1290,17 +1532,7 @@ func innerProductMultiMeta(tables []polynomial.MultiLin, metas []polyMeta, w []f
 		} else {
 			acc = make([]fr.Element, len(tables))
 		}
-		for off := start; off < end; off += tile {
-			tEnd := min(off+tile, end)
-			for j, t := range tables {
-				lo := max(off, metas[j].nzStart)
-				hi := min(tEnd, metas[j].nzEnd)
-				if lo < hi {
-					d := innerProd(t[lo:hi], w[lo:hi])
-					acc[j].Add(&acc[j], &d)
-				}
-			}
-		}
+		evalRange(start, end, acc)
 		mu.Lock()
 		for j := range res {
 			res[j].Add(&res[j], &acc[j])
@@ -1327,6 +1559,113 @@ func boolLeadPrefix(pt []fr.Element) (leadB, leadVal int) {
 	}
 
 	return leadB, leadVal
+}
+
+// innerProductStridedGroupOffsetFactored is innerProductStridedGroupOffset for
+// a 2D-factorized eq table (mLo=8, nLo=256 rows), keeping eqLo52 (10 KB)
+// L1D-resident across all blocks and tables and eliminating O(rowLen) eqTable builds.
+func innerProductStridedGroupOffsetFactored(tables []polynomial.MultiLin, metas []polyMeta, needMask []uint8, ef *eqFactored, eqLen, rowOff int) [][4]fr.Element {
+	res := make([][4]fr.Element, len(tables))
+	nLo := len(ef.eqLo)
+	mLo := ef.mLo
+	use52 := len(ef.eqLo52) > 0
+	evalRange := func(start, end int, acc [][4]fr.Element) {
+		for off := start; off < end; off += nLo {
+			tEnd := min(off+nLo, end)
+			rStart := rowOff + off
+			rEnd := rowOff + tEnd
+			h := off >> mLo
+			hiScale := &ef.eqHi[h]
+			for j, t := range tables {
+				mask := needMask[j]
+				if mask == 0 {
+					continue
+				}
+				lo := max(rStart, metas[j].nzStart>>2)
+				hi := min(rEnd, metas[j].nzEnd>>2)
+				if lo >= hi {
+					continue
+				}
+				tSub := t[4*lo : 4*hi]
+				relOff := lo - rowOff - off
+				eqSub := ef.eqLo[relOff : relOff+hi-lo]
+				if use52 && (relOff&7) == 0 && (hi-lo) >= 8 {
+					eq52Sub := ef.eqLo52[5*relOff:]
+					if mask&1 != 0 {
+						d := frvec.InnerProdStrided4Eq52(tSub, eq52Sub, eqSub, 0)
+						d.Mul(&d, hiScale)
+						acc[j][0].Add(&acc[j][0], &d)
+					}
+					if mask&2 != 0 {
+						d := frvec.InnerProdStrided4Eq52(tSub, eq52Sub, eqSub, 1)
+						d.Mul(&d, hiScale)
+						acc[j][1].Add(&acc[j][1], &d)
+					}
+					if mask&4 != 0 {
+						d := frvec.InnerProdStrided4Eq52(tSub, eq52Sub, eqSub, 2)
+						d.Mul(&d, hiScale)
+						acc[j][2].Add(&acc[j][2], &d)
+					}
+					if mask&8 != 0 {
+						d := frvec.InnerProdStrided4Eq52(tSub, eq52Sub, eqSub, 3)
+						d.Mul(&d, hiScale)
+						acc[j][3].Add(&acc[j][3], &d)
+					}
+				} else {
+					if mask&1 != 0 {
+						d := frvec.InnerProdStrided4(tSub, eqSub, 0)
+						d.Mul(&d, hiScale)
+						acc[j][0].Add(&acc[j][0], &d)
+					}
+					if mask&2 != 0 {
+						d := frvec.InnerProdStrided4(tSub, eqSub, 1)
+						d.Mul(&d, hiScale)
+						acc[j][1].Add(&acc[j][1], &d)
+					}
+					if mask&4 != 0 {
+						d := frvec.InnerProdStrided4(tSub, eqSub, 2)
+						d.Mul(&d, hiScale)
+						acc[j][2].Add(&acc[j][2], &d)
+					}
+					if mask&8 != 0 {
+						d := frvec.InnerProdStrided4(tSub, eqSub, 3)
+						d.Mul(&d, hiScale)
+						acc[j][3].Add(&acc[j][3], &d)
+					}
+				}
+			}
+		}
+	}
+
+	if eqLen < 2*(1<<12) || par.Workers() <= 1 || eqLen%nLo != 0 {
+		evalRange(0, eqLen, res)
+
+		return res
+	}
+	var mu sync.Mutex
+	par.Range(eqLen/nLo, max(1, (1<<12)/nLo), func(bStart, bEnd int) {
+		var accBuf [16][4]fr.Element
+		var acc [][4]fr.Element
+		if len(tables) <= len(accBuf) {
+			acc = accBuf[:len(tables)]
+		} else {
+			acc = make([][4]fr.Element, len(tables))
+		}
+		evalRange(bStart*nLo, bEnd*nLo, acc)
+		mu.Lock()
+		for j := range res {
+			if needMask[j] == 0 {
+				continue
+			}
+			res[j][0].Add(&res[j][0], &acc[j][0])
+			res[j][1].Add(&res[j][1], &acc[j][1])
+			res[j][2].Add(&res[j][2], &acc[j][2])
+			res[j][3].Add(&res[j][3], &acc[j][3])
+		}
+		mu.Unlock()
+	})
+
+	return res
 }
 
 // innerProductStridedGroupOffset computes res[j][col] = Σ_i tables[j][4*(rowOff+i)+col]·eq[i]
@@ -1405,13 +1744,13 @@ func innerProductStridedGroupOffset(tables []polynomial.MultiLin, metas []polyMe
 		}
 	}
 
-	if eqLen < 2*(1<<12) || par.Workers() <= 1 {
+	if eqLen < 2*(1<<12) || par.Workers() <= 1 || eqLen%tile != 0 {
 		evalRange(0, eqLen, res)
 
 		return res
 	}
 	var mu sync.Mutex
-	par.Range(eqLen, 1<<12, func(start, end int) {
+	par.Range(eqLen/tile, max(1, (1<<12)/tile), func(bStart, bEnd int) {
 		var accBuf [16][4]fr.Element
 		var acc [][4]fr.Element
 		if len(tables) <= len(accBuf) {
@@ -1419,7 +1758,7 @@ func innerProductStridedGroupOffset(tables []polynomial.MultiLin, metas []polyMe
 		} else {
 			acc = make([][4]fr.Element, len(tables))
 		}
-		evalRange(start, end, acc)
+		evalRange(bStart*tile, bEnd*tile, acc)
 		mu.Lock()
 		for j := range res {
 			if needMask[j] == 0 {
@@ -2003,10 +2342,16 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 	}
 	allForOOD := append(append([]polynomial.MultiLin(nil), tablesIn...), mask)
 	allMetas := append(append([]polyMeta(nil), metasIn...), densePolyMeta(len(mask)))
-	oodW := polynomial.MultiLin(getPublicFrSlice(len(mask), false))
 	var one fr.Element
 	one.SetOne()
-	eqTable(oodW, forms[last][0].Point, one)
+	var oodW polynomial.MultiLin
+	var oodEq *eqFactored
+	if len(mask) >= 2048 {
+		oodEq = makeEqFactored(forms[last][0].Point, one, 10) // nLo = 1024 (exact 128-iter chunk, 40 KB eqLo52 < 48 KB L1D)
+	} else {
+		oodW = polynomial.MultiLin(getPublicFrSlice(len(mask), false))
+		eqTable(oodW, forms[last][0].Point, one)
+	}
 	proof.MaskOOD = make([]fr.Element, len(tablesIn))
 	{
 		var denseTablesBuf [16]polynomial.MultiLin
@@ -2021,10 +2366,15 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 				continue
 			}
 			if m.colMask == 1 || (j < 64 && sparseCol0Mask&(uint64(1)<<uint(j)) != 0) {
-				var acc, x fr.Element
-				for i := m.nzStart; i < m.nzEnd; i += 4 {
-					x.Mul(&tab[i], &oodW[i])
-					acc.Add(&acc, &x)
+				var acc fr.Element
+				if oodEq != nil {
+					acc = sparseCol0DotFactored(tab, m.nzStart, m.nzEnd, oodEq)
+				} else {
+					var x fr.Element
+					for i := m.nzStart; i < m.nzEnd; i += 4 {
+						x.Mul(&tab[i], &oodW[i])
+						acc.Add(&acc, &x)
+					}
 				}
 				if j < len(tablesIn) {
 					proof.MaskOOD[j] = acc
@@ -2038,7 +2388,12 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 			}
 		}
 		if len(denseTables) > 0 {
-			dots := innerProductMultiMeta(denseTables, denseMetas, oodW)
+			var dots []fr.Element
+			if oodEq != nil {
+				dots = innerProductMultiMetaFactored(denseTables, denseMetas, oodEq, len(mask))
+			} else {
+				dots = innerProductMultiMeta(denseTables, denseMetas, oodW)
+			}
 			for m := range denseTables {
 				j := denseIdx[m]
 				if j < len(tablesIn) {
@@ -2115,15 +2470,21 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 	}
 
 	// combine the constraints: W = Σ_k γ₀^k · (weight of form k)
-	// (Construction 5.5). Reuse oodW directly for forms[last] instead of recomputing eq(mask/ood).
+	// (Construction 5.5). When oodEq != nil, combineCachedForms initializes w
+	// directly from the L1D-resident 2D-factorized eq(mask/ood).
 	combine := powers(tr.Challenge("whir/combine"), len(forms))
 	w := oodW
+	if w == nil {
+		w = polynomial.MultiLin(getPublicFrSlice(len(mask), false))
+	}
 	defer putPublicFrSlice(w)
 	cLast := &combine[last]
 	if last > 0 && fw != nil {
-		combineCachedForms(w, cLast, forms[:last], combine[:last], fw)
+		combineCachedForms(w, cLast, oodEq, forms[:last], combine[:last], fw)
 	} else {
-		if len(w) < 2*(1<<12) || par.Workers() <= 1 {
+		if oodEq != nil {
+			eqTable(w, forms[last][0].Point, *cLast)
+		} else if len(w) < 2*(1<<12) || par.Workers() <= 1 {
 			frvec.MulByConst(w, cLast)
 		} else {
 			par.Range(len(w), 1<<12, func(start, end int) {

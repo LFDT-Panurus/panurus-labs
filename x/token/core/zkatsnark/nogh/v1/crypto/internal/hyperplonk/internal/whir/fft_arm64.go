@@ -113,6 +113,12 @@ func addScaledVec2(dst, s0 []fr.Element, c0 *fr.Element, s1 []fr.Element, c1 *fr
 	}
 }
 
+func buildTwiddlePrefix52(_ []fr.Element) []uint64 { return nil }
+
+func mulVecLazyTw52(dst, src, tw []fr.Element, _ []uint64) {
+	mulVecLazy(dst, src, tw)
+}
+
 func mulVecLazy(dst, src, tw []fr.Element) {
 	if len(dst) > 0 {
 		_ = src[len(dst)-1]

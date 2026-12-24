@@ -101,28 +101,43 @@ func BuildInto(pLeaves, qLeaves, slab []fr.Element) Tree {
 	slabP := slab[:n-1]
 	slabQ := slab[n-1 : 2*(n-1)]
 	off := n - 1
-	workers := par.Workers()
 	for i := d - 1; i >= 0; i-- {
-		nextP := pLayers[i+1]
-		nextQ := qLayers[i+1]
-		sz := len(nextP) / 2
+		sz := 1 << i
 		off -= sz
-		curP := slabP[off : off+sz : off+sz]
-		curQ := slabQ[off : off+sz : off+sz]
-		if sz < 2*(1<<12) || workers <= 1 {
-			combineLayer(curP, curQ, nextP, nextQ)
-		} else {
-			par.Range(sz, 1<<12, func(start, end int) {
-				combineLayer(
-					curP[start:end],
-					curQ[start:end],
-					nextP[2*start:2*end],
-					nextQ[2*start:2*end],
-				)
-			})
+		pLayers[i] = slabP[off : off+sz : off+sz]
+		qLayers[i] = slabQ[off : off+sz : off+sz]
+	}
+
+	if d < 12 || par.Workers() <= 1 {
+		for i := d - 1; i >= 0; i-- {
+			combineLayer(pLayers[i], qLayers[i], pLayers[i+1], qLayers[i+1])
 		}
-		pLayers[i] = curP
-		qLayers[i] = curQ
+
+		return Tree{P: pLayers, Q: qLayers}
+	}
+
+	// Reduce independent L2-resident subtrees in a single par.Range barrier.
+	topLevel := 5
+	if d >= 15 {
+		topLevel = 6
+	}
+	numSub := 1 << topLevel
+	par.Range(numSub, 1, func(start, end int) {
+		for s := start; s < end; s++ {
+			for i := d - 1; i >= topLevel; i-- {
+				sz := 1 << (i - topLevel)
+				dstStart := s * sz
+				combineLayer(
+					pLayers[i][dstStart:dstStart+sz],
+					qLayers[i][dstStart:dstStart+sz],
+					pLayers[i+1][2*dstStart:2*(dstStart+sz)],
+					qLayers[i+1][2*dstStart:2*(dstStart+sz)],
+				)
+			}
+		}
+	})
+	for i := topLevel - 1; i >= 0; i-- {
+		combineLayer(pLayers[i], qLayers[i], pLayers[i+1], qLayers[i+1])
 	}
 
 	return Tree{P: pLayers, Q: qLayers}
@@ -145,10 +160,8 @@ func Halves(pLayer, qLayer []fr.Element) (pL, pR, qL, qR []fr.Element) {
 
 func halvesIntoPar(pLayer, qLayer, pL, pR, qL, qR []fr.Element, half int) {
 	par.Range(half, 1<<12, func(start, end int) {
-		for x := start; x < end; x++ {
-			pL[x], pR[x] = pLayer[2*x], pLayer[2*x+1]
-			qL[x], qR[x] = qLayer[2*x], qLayer[2*x+1]
-		}
+		frvec.Deinterleave(pL[start:end], pR[start:end], pLayer[2*start:2*end])
+		frvec.Deinterleave(qL[start:end], qR[start:end], qLayer[2*start:2*end])
 	})
 }
 
@@ -171,10 +184,8 @@ func HalvesInto(pLayer, qLayer, dst []fr.Element) (pL, pR, qL, qR []fr.Element) 
 		return pL, pR, qL, qR
 	}
 	if half < 2*(1<<12) || par.Workers() <= 1 {
-		for x := range half {
-			pL[x], pR[x] = pLayer[2*x], pLayer[2*x+1]
-			qL[x], qR[x] = qLayer[2*x], qLayer[2*x+1]
-		}
+		frvec.Deinterleave(pL, pR, pLayer)
+		frvec.Deinterleave(qL, qR, qLayer)
 
 		return pL, pR, qL, qR
 	}
