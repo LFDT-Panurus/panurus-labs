@@ -147,6 +147,10 @@ func layerGruenEvalRangeKernel(tL1, tR1, tL2, tR2, eqRem []fr.Element, start, en
 	return sum1, sumInf
 }
 
+func layerGruenEval12RangeKernel(tL1, tR1, tL2, tR2, eqRem []fr.Element, start, end, half int) (fr.Element, fr.Element) {
+	return layerGruenEval12RangeGeneric(tL1, tR1, tL2, tR2, eqRem, start, end, half)
+}
+
 func logUpLayerGruenEvalRangeKernel(pL, pR, qL, qR, eqRem []fr.Element, lambda fr.Element, start, end, half int) (sum1, sumInf fr.Element) {
 	logUpLayerGruenEvalAsm(
 		&pL[start], &pL[start+half],

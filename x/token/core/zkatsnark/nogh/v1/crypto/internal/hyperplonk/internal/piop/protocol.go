@@ -181,6 +181,13 @@ func run(tr sumcheck.Challenger, tape *cbip.Tape, numVars int, proof *Proof, s s
 		tr.AppendElements("gate/qcp_evals", proof.QcpEvals...)
 		tr.AppendElements("gate/b_evals", proof.BEvals...)
 	}
+	if proof.PairedGateEvals != nil {
+		for d := range 4 {
+			s.reveal(msgQcpEval+msg(d), &proof.PairedGateEvals[d])
+			s.reveal(msgBEval+msg(d), &proof.PairedGateEvals[4+d])
+		}
+		tr.AppendElements("gate/paired_evals", proof.PairedGateEvals[:]...)
+	}
 	if err := s.step(tr, tape, evGateEnd, fr.Element{}); err != nil {
 		return err
 	}
@@ -712,11 +719,16 @@ func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k i
 		if hasPref {
 			sum1, sum2, sumInf = prefSum1, prefSum2, prefSumInf
 			hasPref = false
-		} else if numComms == 0 && !needSum0 {
+		} else if !needSum0 {
 			if half < 1024 || par.Workers() <= 1 {
 				sum1, sum2, sumInf = frvec.GateGruenEvalRange(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem, 0, half, half)
 			} else {
 				sum1, sum2, sumInf = gateGruenEvalPar(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem, half)
+			}
+			if numComms > 0 {
+				e1, e2 := evalGateExtraDegree2Par(tQcp, tBd, eqRem, half)
+				sum1.Add(&sum1, &e1)
+				sum2.Add(&sum2, &e2)
 			}
 		} else {
 			sum0, sum1, sum2, sumInf = evalGateGruenSlow(
@@ -1205,6 +1217,46 @@ func halvesAndLayerGruenEvalPar(
 	return sum1, sumInf
 }
 
+func evalGateExtraDegree2Par(tQcp, tBd []polynomial.MultiLin, eqRem []fr.Element, half int) (sum1, sum2 fr.Element) {
+	runRange := func(start, end int) (l1, l2 fr.Element) {
+		d := 0
+		for ; d+1 < len(tQcp); d += 2 {
+			p1, p2 := frvec.LayerGruenEval12Range(tQcp[d], tBd[d], tQcp[d+1], tBd[d+1], eqRem, start, end, half)
+			l1.Add(&l1, &p1)
+			l2.Add(&l2, &p2)
+		}
+		if d < len(tQcp) {
+			var p1, p2, q2, b2 fr.Element
+			qd, bd := tQcp[d], tBd[d]
+			for idx := start; idx < end; idx++ {
+				ih := idx + half
+				eq := &eqRem[idx]
+				p1.Mul(&qd[ih], &bd[ih]).Mul(&p1, eq)
+				l1.Add(&l1, &p1)
+				q2.Double(&qd[ih]).Sub(&q2, &qd[idx])
+				b2.Double(&bd[ih]).Sub(&b2, &bd[idx])
+				p2.Mul(&q2, &b2).Mul(&p2, eq)
+				l2.Add(&l2, &p2)
+			}
+		}
+
+		return l1, l2
+	}
+	if half < 2048 || par.Workers() <= 1 {
+		return runRange(0, half)
+	}
+	var mu sync.Mutex
+	par.Range(half, 1024, func(start, end int) {
+		l1, l2 := runRange(start, end)
+		mu.Lock()
+		sum1.Add(&sum1, &l1)
+		sum2.Add(&sum2, &l2)
+		mu.Unlock()
+	})
+
+	return sum1, sum2
+}
+
 func gateGruenEvalPar(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem []fr.Element, half int) (sum1, sum2, sumInf fr.Element) {
 	if half < 2048 || par.Workers() <= 1 {
 		return frvec.GateGruenEvalRange(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem, 0, half, half)
@@ -1595,12 +1647,16 @@ func (p *proverSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.El
 		// run stored τ in p.point before this event
 		n := 1 << p.idx.NumVars
 		numComms := len(p.bComms)
-		need := (26 + 2*numComms) * n
+		extraTerms := numComms
+		if p.idx.PairedGate {
+			extraTerms = 4
+		}
+		need := (26 + 2*extraTerms) * n
 		if len(p.buf) < need {
 			p.buf = make([]fr.Element, need)
 		}
 		// Round 0 of proveGateGruen reads directly from the immutable index
-		// selectors and wire columns, folding out-of-place into p.buf[0:(4+numComms)*n].
+		// selectors and wire columns, folding out-of-place into p.buf[0:(4+extraTerms)*n].
 		// Public inputs and BSB22 challenges are applied as sparse qcPatches in
 		// round 0 rather than copying the full 2 MiB idx.QC table.
 		p.qcPatches = p.qcPatchesBuf[:0]
@@ -1615,11 +1671,38 @@ func (p *proverSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.El
 			}
 		}
 		qcPi := p.idx.QC
-		p.tQcp = p.tQcpBuf[:numComms]
-		p.tB = p.tBBuf[:numComms]
-		for d := range numComms {
-			p.tQcp[d] = p.idx.Qcp[d]
-			p.tB[d] = p.bComms[d].Table
+		if p.idx.PairedGate {
+			// Build aFlip, bFlip, cFlip (swap 2k <-> 2k+1) in p.buf[9*n : 12*n]
+			// (disjoint from folded out-of-place dst [0:8*n] and eq suffixes [8*n:9*n]).
+			aFlip := polynomial.MultiLin(p.buf[9*n : 10*n : 10*n])
+			bFlip := polynomial.MultiLin(p.buf[10*n : 11*n : 11*n])
+			cFlip := polynomial.MultiLin(p.buf[11*n : 12*n : 12*n])
+			aCol, bCol, cCol, dCol := p.w[:n], p.w[n:2*n], p.w[2*n:3*n], p.w[3*n:4*n]
+			halfPairs := n / 2
+			swapRange := func(start, end int) {
+				for k := start; k < end; k++ {
+					i0, i1 := 2*k, 2*k+1
+					aFlip[i0], aFlip[i1] = aCol[i1], aCol[i0]
+					bFlip[i0], bFlip[i1] = bCol[i1], bCol[i0]
+					cFlip[i0], cFlip[i1] = cCol[i1], cCol[i0]
+				}
+			}
+			if halfPairs < 2048 || par.Workers() <= 1 {
+				swapRange(0, halfPairs)
+			} else {
+				par.Range(halfPairs, 1024, swapRange)
+			}
+			p.tQcp = p.tQcpBuf[:4]
+			p.tB = p.tBBuf[:4]
+			p.tQcp[0], p.tQcp[1], p.tQcp[2], p.tQcp[3] = p.idx.QLA, p.idx.QRB, p.idx.QOC, p.idx.QD
+			p.tB[0], p.tB[1], p.tB[2], p.tB[3] = aFlip, bFlip, cFlip, dCol
+		} else {
+			p.tQcp = p.tQcpBuf[:numComms]
+			p.tB = p.tBBuf[:numComms]
+			for d := range numComms {
+				p.tQcp[d] = p.idx.Qcp[d]
+				p.tB[d] = p.bComms[d].Table
+			}
 		}
 		p.gateTau = p.point
 		p.gateGruen = true
@@ -1879,6 +1962,7 @@ type verifierSide struct {
 	bChals          []fr.Element
 	lookupTableVars int
 	lookupQueryVars int
+	pairedGate      bool
 	numVars         int
 	size            int
 	proof           *Proof
@@ -1906,13 +1990,14 @@ type verifierSide struct {
 	layer       int
 }
 
-func (v *verifierSide) reset(public []fr.Element, nbPublic int, commIndexes []int, bChals []fr.Element, lookupTableVars, lookupQueryVars int) {
+func (v *verifierSide) reset(public []fr.Element, nbPublic int, commIndexes []int, bChals []fr.Element, lookupTableVars, lookupQueryVars int, pairedGate bool) {
 	v.public = public
 	v.nbPublic = nbPublic
 	v.commIndexes = commIndexes
 	v.bChals = bChals
 	v.lookupTableVars = lookupTableVars
 	v.lookupQueryVars = lookupQueryVars
+	v.pairedGate = pairedGate
 	v.proof = nil
 	v.point = nil
 	v.claim = cbip.Affine{}
@@ -1974,6 +2059,13 @@ func (v *verifierSide) step(_ sumcheck.Challenger, tape *cbip.Tape, id event, x 
 			term.Mul(&p.QcpEvals[d], &p.BEvals[d])
 			want.Add(&want, &term)
 		}
+		if v.pairedGate {
+			pe := p.PairedGateEvals
+			for d := range 4 {
+				term.Mul(&pe[d], &pe[4+d])
+				want.Add(&want, &term)
+			}
+		}
 		eq := fr.One()
 		if len(r) > 0 {
 			eq = polynomial.EvalEq(r, v.tau)
@@ -1984,30 +2076,60 @@ func (v *verifierSide) step(_ sumcheck.Challenger, tape *cbip.Tape, id event, x 
 
 		var zero, one fr.Element
 		one.SetOne()
-		needCol := 3 * (len(r) + 2)
+		nbColSlots := 3
+		if v.pairedGate {
+			nbColSlots = 7 // a(r), b(r), c(r), d(r), a(r_flip), b(r_flip), c(r_flip)
+		}
+		needCol := nbColSlots * (len(r) + 2)
 		if cap(v.colArena) < needCol {
 			v.colArena = make([]fr.Element, needCol)
 		}
 		colArena := v.colArena[:needCol]
-		column := func(idx int, b0, b1 fr.Element) []fr.Element {
-			off := idx * (len(r) + 2)
-			s := colArena[off : off+len(r)+2 : off+len(r)+2]
+		columnAt := func(idx int, b0, b1 fr.Element, pt []fr.Element) []fr.Element {
+			off := idx * (len(pt) + 2)
+			s := colArena[off : off+len(pt)+2 : off+len(pt)+2]
 			s[0], s[1] = b0, b1
-			copy(s[2:], r)
+			copy(s[2:], pt)
 
 			return s
 		}
-		col0 := column(0, zero, zero)
+		col0 := columnAt(0, zero, zero, r)
 		v.claims = append(v.claims,
 			Claim{Oracle: OracleQL, Point: r, Value: p.GateEvals[0]},
 			Claim{Oracle: OracleQR, Point: r, Value: p.GateEvals[1]},
 			Claim{Oracle: OracleQM, Point: r, Value: p.GateEvals[2]},
 			Claim{Oracle: OracleQO, Point: r, Value: p.GateEvals[3]},
 			Claim{Oracle: OracleQC, Point: r, Value: p.GateEvals[4]},
-			Claim{Oracle: OracleW, Point: col0, Value: p.GateEvals[5]},                 // a(r)
-			Claim{Oracle: OracleW, Point: column(1, zero, one), Value: p.GateEvals[6]}, // b(r)
-			Claim{Oracle: OracleW, Point: column(2, one, zero), Value: p.GateEvals[7]}, // c(r)
+			Claim{Oracle: OracleW, Point: col0, Value: p.GateEvals[5]},                      // a(r)
+			Claim{Oracle: OracleW, Point: columnAt(1, zero, one, r), Value: p.GateEvals[6]}, // b(r)
+			Claim{Oracle: OracleW, Point: columnAt(2, one, zero, r), Value: p.GateEvals[7]}, // c(r)
 		)
+		if v.pairedGate {
+			pe := p.PairedGateEvals
+			col3 := columnAt(3, one, one, r) // d(r)
+			col0F := columnAt(4, zero, zero, r)
+			col1F := columnAt(5, zero, one, r)
+			col2F := columnAt(6, one, zero, r)
+			// Flip the LSB coordinate r[len(r)-1] -> 1 - r[len(r)-1].
+			if len(r) > 0 {
+				var oneMinusLast fr.Element
+				oneMinusLast.Sub(&one, &r[len(r)-1])
+				lastIdx := len(r) + 1
+				col0F[lastIdx] = oneMinusLast
+				col1F[lastIdx] = oneMinusLast
+				col2F[lastIdx] = oneMinusLast
+			}
+			v.claims = append(v.claims,
+				Claim{Oracle: OracleQ2, OracleIdx: 0, Point: r, Value: pe[0]}, // qLA(r)
+				Claim{Oracle: OracleQ2, OracleIdx: 1, Point: r, Value: pe[1]}, // qRB(r)
+				Claim{Oracle: OracleQ2, OracleIdx: 2, Point: r, Value: pe[2]}, // qOC(r)
+				Claim{Oracle: OracleQ2, OracleIdx: 3, Point: r, Value: pe[3]}, // qD(r)
+				Claim{Oracle: OracleW, Point: col0F, Value: pe[4]},            // a(r_flip)
+				Claim{Oracle: OracleW, Point: col1F, Value: pe[5]},            // b(r_flip)
+				Claim{Oracle: OracleW, Point: col2F, Value: pe[6]},            // c(r_flip)
+				Claim{Oracle: OracleW, Point: col3, Value: pe[7]},             // d(r)
+			)
+		}
 		for d := range v.bChals {
 			v.claims = append(v.claims,
 				Claim{Oracle: OracleQcp, OracleIdx: d, Point: r, Value: p.QcpEvals[d]},

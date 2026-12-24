@@ -302,6 +302,20 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
   **`380.58 ms`** (**`83.37 ops/s`**, `11.99 ms/op`, **+4.6%** vs. `r15`, CV `3.08%`) at `W=32`; verifier `rate=2`
   improved across every `W` to **`10.55 ms`** (`W=1`) and **`10.83 ms` / `2,897.66 ops/s`** (`W=32`);
   `BenchmarkProve16-32` dropped to **`50.80 ms`**.
+  In **`r17`** (M2+M3 `x ⊕ 1` paired-row + `col3` `d` post-compilation row packer shrinking `ActionCircuit(2,0,2,64)`
+  from $\mu = 16 \to 15$ and `W: 2^18 -> 2^17` with zero gnark fork, `versionV11` VK/PK/Proof binding with `OracleQ2`,
+  AVX-512 IFMA52 `layerGruenEval12IFMAAsm` for the 4 degree-2 paired-gate terms, `fastSolveSparseR1CSWithValues`
+  skipping unused `l/r/o` buffers, plus zero-copy `TransferAction.DeserializeZeroCopy`, zero-reflection BN254 public
+  witness, stack-allocated `vk.digest()`, `sync.RWMutex` action cache, and adaptive `TransferSigAndZKValidate`),
+  **all 14 prover `(rate, W)` points delivered a step-change speedup with zero regressions**:
+  `rate=1` reached **`46.04 ms`** (`21.59 ops/s`, `-13.5%` P50 vs. `r16`, **21.9×** vs. `0a1c9fa`) at `W=1`,
+  **`47.90 ms`** (`82.63 ops/s`, `-27.4%` P50) at `W=4`, **`61.63 ms`** (`128.65 ops/s`, `-37.5%` P50) at `W=8`,
+  **`98.86 ms`** (`161.62 ops/s`, `+56.8%` tps) at `W=16`, and **`149.77 ms`** (**`212.43 ops/s`**, `4.71 ms/op`,
+  **+78.4%** vs. `r16`, CV `2.94%`) at `W=32`; `rate=2` reached **`47.22 ms`** (`21.02 ops/s`, `-17.1%` P50 vs. `r16`,
+  **22.6×** vs. `0a1c9fa`) at `W=1`, **`117.97 ms`** (`133.44 ops/s`, `+76.6%` tps) at `W=16`, and **`205.90 ms`**
+  (**`154.26 ops/s`**, `6.48 ms/op`, **+85.0%** vs. `r16`, CV `2.19%`) at `W=32`; verifier `rate=2` dropped **-31.5% to
+  -36.5%** across `W=1..16` to **`6.78 ms`** (`146.36 ops/s`, `+55.7%`) at `W=1` and **`6.81 ms`** (`2,310.70 ops/s`,
+  `+56.4%`) at `W=16`, while maintaining `W=24,32` parity (**`10.70 ms`** / **`10.83 ms`**, `2,883.51 ops/s`).
 
 #### How to Read the Scaling Plots
 
@@ -324,11 +338,14 @@ Each prover scaling figure contains four panels measured across concurrent worke
 
 ![Verifier rate=2 scaling vs. W across optimization phases](images/zkatsnark-amd64-verifier-rate2-w-scaling.png)
 
-- **Remaining `amd64` opportunities (post-`r15` targets for `< 30 ms` at `W = 1` + higher `W = 8..32` throughput):**
-  1. **Zero-security-impact protocol dimensions (`r16`):** Sub-domain LogUp-GKR (`k_Q = 14`, `k_T = 13`) +
-     `MaxFinalVars = 6` (skips WHIR Round 3) + optional `MaskPool = 4`.
-  2. **M2+M3 (`x ⊕ 1` + `d`) post-compilation row packing (`r17`):** Shrinks `mu = 16 -> 15` (`W: 2^18 -> 2^17`)
-     without forking gnark, halving `fastSolve`, `piop.run`, and `WHIR` together.
+- **Remaining `amd64` opportunities (post-`r17` targets):**
+  1. **Prover `W=1` below `30 ms`:** `fastSolveSparseR1CSWithValues` (~12 ms serial on `47,640` SCS constraints) +
+     `WiresFromValuesRotated` (~3.5 ms) now dominate `W=1` (~34% of `46.0 ms`); pre-compiling witness-evaluation
+     bytecode or eliminating gnark's per-instruction `CallData` indirection + opt-in `MaskPool = 4` (`-3–5 ms`) are
+     the main remaining `W=1` levers.
+  2. **Verifier `W=32` doubling (`> 5,600 ops/s`):** Eliminating the remaining ~700 KB proof copies in
+     `VerifyTokenRequestFromRaw` + intra-transaction `(NymEID, sig.Creator)` deduplication + 16-way AVX-512 Merkle
+     internal-node climbing.
 
 ---
 

@@ -93,7 +93,7 @@ type actionVerifierEntry struct {
 }
 
 type actionVerifierCache struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	entries map[actionArityKey]*actionVerifierEntry
 }
 
@@ -109,7 +109,7 @@ type actionProverEntry struct {
 }
 
 type actionProverCache struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	entries map[actionArityKey]*actionProverEntry
 }
 
@@ -129,13 +129,18 @@ type Verifier struct {
 // demand and cached per arity tuple.
 func (v *Verifier) ActionVerifyingKey(snarkIn, migIn, out int) (*backend.VerifyingKey, error) {
 	key := actionArityKey{snarkIn: snarkIn, migIn: migIn, out: out}
-	v.actionCache.mu.Lock()
+	v.actionCache.mu.RLock()
 	entry, ok := v.actionCache.entries[key]
+	v.actionCache.mu.RUnlock()
 	if !ok {
-		entry = &actionVerifierEntry{}
-		v.actionCache.entries[key] = entry
+		v.actionCache.mu.Lock()
+		entry, ok = v.actionCache.entries[key]
+		if !ok {
+			entry = &actionVerifierEntry{}
+			v.actionCache.entries[key] = entry
+		}
+		v.actionCache.mu.Unlock()
 	}
-	v.actionCache.mu.Unlock()
 
 	entry.once.Do(func() {
 		cs, err := setup.CompileActionCircuit(v.pp, snarkIn, migIn, out)

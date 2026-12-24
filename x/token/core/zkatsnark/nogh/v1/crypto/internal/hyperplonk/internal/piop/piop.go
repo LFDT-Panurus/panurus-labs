@@ -44,6 +44,7 @@ const (
 	OracleB   // BSB22 commitment polynomial B_d, μ+2 variables (index in Claim.OracleIdx)
 	OracleLuQ // Native LogUp-GKR query selectors (col 0 = QLuSel, col 1 = QLuTID; col in Claim.OracleIdx)
 	OracleLuT // Native LogUp-GKR flat table (col 0 = TableID, col 1 = TableKey, col 2 = TableVal; col in Claim.OracleIdx)
+	OracleQ2  // M2+M3 paired-gate selectors (col 0 = QLA, col 1 = QRB, col 2 = QOC, col 3 = QD; col in Claim.OracleIdx)
 )
 
 // Claim states Oracle(Point) = Value.
@@ -80,20 +81,21 @@ type Layer struct {
 // either masked by a pad coordinate (the pad is part of the committed w), or
 // an opened value of w, which the random slots of w make uniform.
 type Proof struct {
-	BCommits  [][]byte     // BSB22 commitment roots (length D; nil when D == 0)
-	BOOD      []fr.Element // B_d at out-of-domain points drawn after each BCommits[d]
-	WCommit   []byte
-	WOOD      fr.Element     // w at the out-of-domain point drawn after WCommit
-	Gate      [][]fr.Element // gate sumcheck rounds, 4 masked values each
-	GateEvals [8]fr.Element  // q_L, q_R, q_M, q_O, q_C, a, b, c at the gate point, in clear
-	QcpEvals  []fr.Element   // q_cp,d at the gate point, in clear (length D)
-	BEvals    []fr.Element   // B_d(0,0,r) at the gate point, in clear (length D)
-	Roots     [2]fr.Element  // the two products, masked
-	Layers    []Layer
-	WAt       fr.Element   // w at the wiring point, in clear
-	SigmaAt   fr.Element   // s_σ at the wiring point, in clear
-	Lookup    *LookupProof // Native LogUp-GKR proof (nil when LookupTableVars == 0)
-	Lin       cbip.LinearizationProof
+	BCommits        [][]byte     // BSB22 commitment roots (length D; nil when D == 0)
+	BOOD            []fr.Element // B_d at out-of-domain points drawn after each BCommits[d]
+	WCommit         []byte
+	WOOD            fr.Element     // w at the out-of-domain point drawn after WCommit
+	Gate            [][]fr.Element // gate sumcheck rounds, 4 masked values each
+	GateEvals       [8]fr.Element  // q_L, q_R, q_M, q_O, q_C, a, b, c at the gate point, in clear
+	PairedGateEvals *[8]fr.Element // q_LA, q_RB, q_OC, q_D at r, and a(r_flip), b(r_flip), c(r_flip), d(r), in clear (nil when !PairedGate)
+	QcpEvals        []fr.Element   // q_cp,d at the gate point, in clear (length D)
+	BEvals          []fr.Element   // B_d(0,0,r) at the gate point, in clear (length D)
+	Roots           [2]fr.Element  // the two products, masked
+	Layers          []Layer
+	WAt             fr.Element   // w at the wiring point, in clear
+	SigmaAt         fr.Element   // s_σ at the wiring point, in clear
+	Lookup          *LookupProof // Native LogUp-GKR proof (nil when LookupTableVars == 0)
+	Lin             cbip.LinearizationProof
 }
 
 // Tables are the polynomials the prover committed to in a proof.
@@ -281,14 +283,41 @@ func Prove(spr *cs.SparseR1CS, idx *Index, fullWitness witness.Witness, commit C
 		return nil, nil, nil, err
 	}
 	solution := sol.(*cs.SparseR1CSSolution)
-	w, err := idx.Wires(solution.L, solution.R, solution.O)
-	if err != nil {
-		return nil, nil, nil, err
-	}
 	n := 1 << idx.NumVars
 	wSlab := make(polynomial.MultiLin, 4*n)
-	for c, col := range w {
-		copy(wSlab[c*n:], col)
+	if idx.PairedGate {
+		origVals := make([]fr.Element, idx.NbOrigWires)
+		for i := 0; i < len(public) && i < len(origVals); i++ {
+			origVals[i] = public[i]
+		}
+		j := len(spr.Public)
+		it := spr.GetSparseR1CIterator()
+		for c := it.Next(); c != nil; c = it.Next() {
+			if int(c.XA) < len(origVals) {
+				origVals[c.XA] = solution.L[j]
+			}
+			if int(c.XB) < len(origVals) {
+				origVals[c.XB] = solution.R[j]
+			}
+			if int(c.XC) < len(origVals) {
+				origVals[c.XC] = solution.O[j]
+			}
+			j++
+		}
+		if _, err := idx.WiresFromValuesRotated(wSlab, nil, origVals); err != nil {
+			clear(origVals)
+
+			return nil, nil, nil, err
+		}
+		clear(origVals)
+	} else {
+		w, err := idx.Wires(solution.L, solution.R, solution.O)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for c, col := range w {
+			copy(wSlab[c*n:], col)
+		}
 	}
 	proof, tr, err := ProveWiresInPlaceWithCommitments(idx, public, wSlab, bComms, commit)
 	if err != nil {
@@ -433,7 +462,14 @@ func proveWiresInPlaceWithCommitments(sc *VerifierScratch, idx *Index, public []
 	proof.WOOD = wc.OOD(zw)
 	tr.AppendElements("w/ood/answer", proof.WOOD)
 
-	need := (26 + 2*numComms) * n
+	if idx.PairedGate {
+		proof.PairedGateEvals = new([8]fr.Element)
+	}
+	extraTerms := numComms
+	if idx.PairedGate {
+		extraTerms = 4
+	}
+	need := (26 + 2*extraTerms) * n
 	ps := getProverScratch(need)
 	padLen := PadSizeWithLookupsAndQuery(idx.NumVars, idx.LookupTableVars, idx.EffectiveLookupQueryVars())
 	if cap(ps.pad) < padLen {
@@ -480,7 +516,7 @@ func proveWiresInPlaceWithCommitments(sc *VerifierScratch, idx *Index, public []
 	if !wantClaims {
 		return proof, tr, nil, nil, nil
 	}
-	sc.v.reset(public, idx.NbPublic, idx.CommitmentIndexes, bChals, idx.LookupTableVars, idx.EffectiveLookupQueryVars())
+	sc.v.reset(public, idx.NbPublic, idx.CommitmentIndexes, bChals, idx.LookupTableVars, idx.EffectiveLookupQueryVars(), idx.PairedGate)
 	sc.tape.Reset(padLen)
 	rep := replayChallenger{chals: rec.chals}
 	if err := run(&rep, &sc.tape, idx.NumVars, proof, &sc.v); err != nil {
@@ -528,6 +564,9 @@ func VerifyWithScratch(sc *VerifierScratch, idx *Index, public []fr.Element, pro
 	if (idx.LookupTableVars > 0) != (proof.Lookup != nil) {
 		return nil, nil, nil, ErrProofShape
 	}
+	if idx.PairedGate != (proof.PairedGateEvals != nil) {
+		return nil, nil, nil, ErrProofShape
+	}
 	if len(proof.BCommits) != numComms || len(proof.BOOD) != numComms ||
 		len(proof.QcpEvals) != numComms || len(proof.BEvals) != numComms {
 		return nil, nil, nil, ErrProofShape
@@ -551,7 +590,7 @@ func VerifyWithScratch(sc *VerifierScratch, idx *Index, public []fr.Element, pro
 	woodBuf[0] = proof.WOOD
 	sc.tr.AppendElements("w/ood/answer", woodBuf[:]...)
 
-	sc.v.reset(public, idx.NbPublic, idx.CommitmentIndexes, bChals[:numComms], idx.LookupTableVars, idx.EffectiveLookupQueryVars())
+	sc.v.reset(public, idx.NbPublic, idx.CommitmentIndexes, bChals[:numComms], idx.LookupTableVars, idx.EffectiveLookupQueryVars(), idx.PairedGate)
 	sc.tape.Reset(PadSizeWithLookupsAndQuery(idx.NumVars, idx.LookupTableVars, idx.EffectiveLookupQueryVars()))
 	if err := run(&sc.tr, &sc.tape, idx.NumVars, proof, &sc.v); err != nil {
 		return nil, nil, nil, err

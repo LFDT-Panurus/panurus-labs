@@ -105,6 +105,30 @@ func layerGruenEvalRangeGeneric(tL1, tR1, tL2, tR2, eqRem []fr.Element, start, e
 	return sum1, sumInf
 }
 
+func layerGruenEval12RangeGeneric(tL1, tR1, tL2, tR2, eqRem []fr.Element, start, end, half int) (sum1, sum2 fr.Element) {
+	var l12, r12, l22, r22, a, c fr.Element
+	for b := start; b < end; b++ {
+		bh := b + half
+		eq := &eqRem[b]
+
+		a.Mul(&tL1[bh], &tR1[bh])
+		c.Mul(&tL2[bh], &tR2[bh])
+		a.Add(&a, &c).Mul(&a, eq)
+		sum1.Add(&sum1, &a)
+
+		l12.Double(&tL1[bh]).Sub(&l12, &tL1[b])
+		r12.Double(&tR1[bh]).Sub(&r12, &tR1[b])
+		l22.Double(&tL2[bh]).Sub(&l22, &tL2[b])
+		r22.Double(&tR2[bh]).Sub(&r22, &tR2[b])
+		a.Mul(&l12, &r12)
+		c.Mul(&l22, &r22)
+		a.Add(&a, &c).Mul(&a, eq)
+		sum2.Add(&sum2, &a)
+	}
+
+	return sum1, sum2
+}
+
 func logUpLayerGruenEvalRangeGeneric(pL, pR, qL, qR, eqRem []fr.Element, lambda fr.Element, start, end, half int) (sum1, sumInf fr.Element) {
 	var dpL, dpR, dqL, dqR, t1, t2 fr.Element
 	for b := start; b < end; b++ {

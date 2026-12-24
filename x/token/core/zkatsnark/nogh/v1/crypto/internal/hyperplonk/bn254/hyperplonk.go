@@ -196,6 +196,7 @@ type VerifyingKey struct {
 	CommitmentConstraintIndexes []int             // BSB22 commitment constraint indexes (nil when none)
 	LookupTableVars             int               // k_T: native lookup table has 2^k_T entries (0 when disabled)
 	LookupQueryVars             int               // k_Q: native lookup query sub-domain has 2^k_Q rows (0 defaults to NumVars)
+	PairedGate                  bool              // true when M2 (x ⊕ 1) + M3 (d = col3) paired-row gate with Q2 is active
 	Digest                      [sha256.Size]byte // binds all fields above; derived, not serialized
 }
 
@@ -351,63 +352,73 @@ func (vk *VerifyingKey) EffectiveLookupQueryVars() int {
 // digest binds the circuit, the parameters and the commitment. It is the
 // first thing absorbed into the transcript.
 func (vk *VerifyingKey) digest() [sha256.Size]byte {
-	h := sha256.New()
 	subQuery := vk.LookupTableVars > 0 && vk.LookupQueryVars > 0 && vk.LookupQueryVars < vk.NumVars
+	var dom string
 	switch {
+	case vk.PairedGate:
+		dom = "gnark/hyperplonk/bn254/vk/v13"
 	case subQuery:
-		h.Write([]byte("gnark/hyperplonk/bn254/vk/v12"))
+		dom = "gnark/hyperplonk/bn254/vk/v12"
 	case vk.MaxFinalVars > 0:
-		h.Write([]byte("gnark/hyperplonk/bn254/vk/v11"))
+		dom = "gnark/hyperplonk/bn254/vk/v11"
 	case vk.LookupTableVars > 0:
-		h.Write([]byte("gnark/hyperplonk/bn254/vk/v10"))
+		dom = "gnark/hyperplonk/bn254/vk/v10"
 	case len(vk.CommitmentConstraintIndexes) > 0:
-		h.Write([]byte("gnark/hyperplonk/bn254/vk/v8"))
+		dom = "gnark/hyperplonk/bn254/vk/v8"
 	default:
-		h.Write([]byte("gnark/hyperplonk/bn254/vk/v7"))
+		dom = "gnark/hyperplonk/bn254/vk/v7"
 	}
-	var hdr [48]byte
-	for i, v := range []int{vk.NumVars, vk.NbPublic, int(vk.Regime), vk.EffectiveLogInvRate(), folding, securityBits} {
-		binary.BigEndian.PutUint64(hdr[8*i:], uint64(v)) //nolint:gosec // non-negative and bounded by the circuit size
+	var stackBuf [256]byte
+	need := len(dom) + 48 + sha256.Size + len(vk.Root) + 8*(5+len(vk.CommitmentConstraintIndexes))
+	var buf []byte
+	if need <= len(stackBuf) {
+		buf = stackBuf[:0]
+	} else {
+		buf = make([]byte, 0, need)
 	}
-	h.Write(hdr[:])
-	h.Write(vk.Circuit[:])
-	h.Write(vk.Root[:])
-	if subQuery || vk.MaxFinalVars > 0 {
-		var u64 [8]byte
+	buf = append(buf, dom...)
+	var u64 [8]byte
+	for _, v := range []int{vk.NumVars, vk.NbPublic, int(vk.Regime), vk.EffectiveLogInvRate(), folding, securityBits} {
+		binary.BigEndian.PutUint64(u64[:], uint64(v)) //nolint:gosec // non-negative and bounded by the circuit size
+		buf = append(buf, u64[:]...)
+	}
+	buf = append(buf, vk.Circuit[:]...)
+	buf = append(buf, vk.Root[:]...)
+	if vk.PairedGate || subQuery || vk.MaxFinalVars > 0 {
 		binary.BigEndian.PutUint64(u64[:], uint64(len(vk.CommitmentConstraintIndexes)))
-		h.Write(u64[:])
+		buf = append(buf, u64[:]...)
 		for _, ci := range vk.CommitmentConstraintIndexes {
 			binary.BigEndian.PutUint64(u64[:], uint64(ci)) //nolint:gosec // non-negative and bounded by the circuit size
-			h.Write(u64[:])
+			buf = append(buf, u64[:]...)
 		}
 		binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupTableVars)) //nolint:gosec // non-negative and bounded by the circuit size
-		h.Write(u64[:])
+		buf = append(buf, u64[:]...)
 		binary.BigEndian.PutUint64(u64[:], uint64(vk.MaxFinalVars)) //nolint:gosec // non-negative and bounded by whir.MaxFinalVars
-		h.Write(u64[:])
-		if subQuery {
-			binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupQueryVars)) //nolint:gosec // non-negative and bounded by NumVars
-			h.Write(u64[:])
+		buf = append(buf, u64[:]...)
+		if vk.PairedGate || subQuery {
+			binary.BigEndian.PutUint64(u64[:], uint64(vk.EffectiveLookupQueryVars())) //nolint:gosec // non-negative and bounded by NumVars
+			buf = append(buf, u64[:]...)
+		}
+		if vk.PairedGate {
+			binary.BigEndian.PutUint64(u64[:], 1)
+			buf = append(buf, u64[:]...)
 		}
 	} else {
 		if len(vk.CommitmentConstraintIndexes) > 0 {
-			var u64 [8]byte
 			binary.BigEndian.PutUint64(u64[:], uint64(len(vk.CommitmentConstraintIndexes)))
-			h.Write(u64[:])
+			buf = append(buf, u64[:]...)
 			for _, ci := range vk.CommitmentConstraintIndexes {
 				binary.BigEndian.PutUint64(u64[:], uint64(ci)) //nolint:gosec // non-negative and bounded by the circuit size
-				h.Write(u64[:])
+				buf = append(buf, u64[:]...)
 			}
 		}
 		if vk.LookupTableVars > 0 {
-			var u64 [8]byte
-			binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupTableVars))
-			h.Write(u64[:])
+			binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupTableVars)) //nolint:gosec // non-negative and bounded by the circuit size
+			buf = append(buf, u64[:]...)
 		}
 	}
-	var d [sha256.Size]byte
-	h.Sum(d[:0])
 
-	return d
+	return sha256.Sum256(buf)
 }
 
 // index is the statement as the PIOP verifier sees it.
@@ -420,6 +431,7 @@ func (vk *VerifyingKey) index() *piop.Index {
 		CommitmentIndexes: vk.CommitmentConstraintIndexes,
 		LookupTableVars:   vk.LookupTableVars,
 		LookupQueryVars:   vk.EffectiveLookupQueryVars(),
+		PairedGate:        vk.PairedGate,
 		Digest:            vk.Digest,
 	}
 }
@@ -552,9 +564,13 @@ func SetupWithOptions(spr *cs.SparseR1CS, spec *nativelookup.Spec, opts SetupOpt
 		if err != nil {
 			return nil, nil, ErrTooLarge
 		}
-		// Ensure the contiguous uniform random block of column 3 codeword
-		// coefficients [3n + 2*2^k_T, 4n) exceeds the WHIR opening leakage.
-		if (1<<idx.NumVars)-2*(1<<idx.LookupTableVars) >= p.Rounds[0].Queries<<p.Rounds[0].Fold+blindingSlack {
+		// Ensure the contiguous uniform random tail of column 3 codeword
+		// coefficients exceeds the WHIR opening leakage.
+		uniformTail := (1 << idx.NumVars) - 2*(1<<idx.LookupTableVars)
+		if idx.PairedGate {
+			uniformTail = (1 << (idx.NumVars - 1)) - (1 << idx.LookupTableVars)
+		}
+		if uniformTail >= p.Rounds[0].Queries<<p.Rounds[0].Fold+blindingSlack {
 			break
 		}
 		rows = 1 << (idx.NumVars + 1)
@@ -573,6 +589,7 @@ func SetupWithOptions(spr *cs.SparseR1CS, spec *nativelookup.Spec, opts SetupOpt
 		CommitmentConstraintIndexes: commIdxs,
 		LookupTableVars:             idx.LookupTableVars,
 		LookupQueryVars:             idx.EffectiveLookupQueryVars(),
+		PairedGate:                  idx.PairedGate,
 	}
 	pk := &ProvingKey{Vk: vk, index: idx}
 	if err := pk.commit(); err != nil {
@@ -627,6 +644,15 @@ func (pk *ProvingKey) commit() error {
 			qc[4*(nT+j)+3] = idx.TableKey[j]
 			qc[4*(2*nT+j)+3] = idx.TableVal[j]
 		}
+		if idx.PairedGate {
+			q2 := make(polynomial.MultiLin, 4*n)
+			for i := range n {
+				q2[4*i], q2[4*i+1], q2[4*i+2], q2[4*i+3] = idx.QLA[i], idx.QRB[i], idx.QOC[i], idx.QD[i]
+			}
+			pk.committed, err = whir.Commit(params, q, qc, rotate(idx.Sigma), q2)
+
+			return err
+		}
 		pk.committed, err = whir.Commit(params, q, qc, rotate(idx.Sigma))
 
 		return err
@@ -635,6 +661,15 @@ func (pk *ProvingKey) commit() error {
 		qc[4*i] = idx.QC[i]
 	}
 	if len(idx.Qcp) == 0 {
+		if idx.PairedGate {
+			q2 := make(polynomial.MultiLin, 4*n)
+			for i := range n {
+				q2[4*i], q2[4*i+1], q2[4*i+2], q2[4*i+3] = idx.QLA[i], idx.QRB[i], idx.QOC[i], idx.QD[i]
+			}
+			pk.committed, err = whir.Commit(params, q, qc, rotate(idx.Sigma), q2)
+
+			return err
+		}
 		pk.committed, err = whir.Commit(params, q, qc, rotate(idx.Sigma))
 
 		return err
@@ -695,13 +730,17 @@ var verifyScratchPool = sync.Pool{
 
 //lint:ignore U1000 used by tests
 func statement(claims []piop.Claim, linear []cbip.Affine, rho fr.Element, numVars int) ([]whir.Form, []claimRef, error) {
-	return statementWithScratch(nil, claims, linear, rho, numVars, 0, 0, 0)
+	return statementWithScratch(nil, claims, linear, rho, numVars, 0, 0, 0, false)
 }
 
-func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.Affine, rho fr.Element, numVars, numComms, tableVars, queryVars int) ([]whir.Form, []claimRef, error) {
+func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.Affine, rho fr.Element, numVars, numComms, tableVars, queryVars int, pairedGate bool) ([]whir.Form, []claimRef, error) {
 	m := numVars + 2
 	qcpPolys := (numComms + 3) / 4
-	wPoly := 3 + qcpPolys + numComms
+	q2Polys := 0
+	if pairedGate {
+		q2Polys = 1
+	}
+	wPoly := 3 + qcpPolys + q2Polys + numComms
 	var zero, one fr.Element
 	one.SetOne()
 	bit := func(b int) fr.Element {
@@ -772,6 +811,11 @@ func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.
 				return nil, nil, ErrInvalidProof
 			}
 			poly = polyC
+		case c.Oracle == piop.OracleQ2:
+			if !pairedGate || c.OracleIdx < 0 || c.OracleIdx > 3 {
+				return nil, nil, ErrInvalidProof
+			}
+			poly = 3
 		case c.Oracle == piop.OracleW:
 			poly = wPoly
 		default:
@@ -808,7 +852,7 @@ func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.
 				pt[numVars] = bit(j >> 1)
 				pt[numVars+1] = bit(j & 1)
 			}
-		case c.Oracle == piop.OracleQcp:
+		case c.Oracle == piop.OracleQcp || c.Oracle == piop.OracleQ2:
 			if len(c.Point) != numVars {
 				return nil, nil, ErrInvalidProof
 			}
@@ -1074,10 +1118,10 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 		}()
 
 		scsUsed := pk.index.SCSUsed()
-		var lVec, rVec, oVec []fr.Element
+		var origValues, lVec, rVec, oVec []fr.Element
 		var releaseSolver func(lroCleared bool)
 		if FastSolverEnabled() && len(opt.SolverOpts) == 0 && canFastSolve(spr) {
-			lVec, rVec, oVec, releaseSolver, err = fastSolveSparseR1CS(spr, pk.index, full, scsUsed)
+			origValues, lVec, rVec, oVec, releaseSolver, err = fastSolveSparseR1CSWithValues(spr, pk.index, full, scsUsed)
 			if err != nil {
 				return nil, err
 			}
@@ -1088,12 +1132,20 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 			}
 			solution := sol.(*cs.SparseR1CSSolution)
 			lVec, rVec, oVec = solution.L, solution.R, solution.O
+			if pk.index.PairedGate {
+				origValues = extractWireValuesFromSolution(spr, full, solution)
+			}
 		}
 		wSlab := whir.GetFrSlice(4*n, false)
 		defer whir.PutFrSlice(wSlab) // PutFrSlice wipes wSlab in parallel before pooling
 		wRot := whir.GetFrSlice(4*n, false)
 		var werr error
-		if releaseSolver != nil {
+		if pk.index.PairedGate {
+			_, werr = pk.index.WiresFromValuesRotated(wSlab, wRot, origValues)
+			if releaseSolver != nil {
+				releaseSolver(true)
+			}
+		} else if releaseSolver != nil {
 			_, werr = pk.index.WiresIntoRotatedConsume(wSlab, wRot, lVec, rVec, oVec)
 			releaseSolver(werr == nil)
 		} else {
@@ -1439,7 +1491,7 @@ func proveWiresSlabLockedWithPreMask(pk *ProvingKey, public []fr.Element, wSlab,
 	if err != nil {
 		return nil, err
 	}
-	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), pk.Vk.NumVars, len(bComms), pk.Vk.LookupTableVars, pk.Vk.EffectiveLookupQueryVars())
+	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), pk.Vk.NumVars, len(bComms), pk.Vk.LookupTableVars, pk.Vk.EffectiveLookupQueryVars(), pk.Vk.PairedGate)
 	if err != nil {
 		return nil, err
 	}
@@ -1516,6 +1568,12 @@ func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
 	if (vk.LookupTableVars > 0) != (proof.PIOP.Lookup != nil) {
 		return ErrInvalidProof
 	}
+	if vk.PairedGate && (vk.LookupTableVars == 0 || numComms > 0) {
+		return ErrInvalidKey
+	}
+	if vk.PairedGate != (proof.PIOP.PairedGateEvals != nil) {
+		return ErrInvalidProof
+	}
 	if len(proof.PIOP.BCommits) != numComms {
 		return ErrInvalidProof
 	}
@@ -1537,18 +1595,23 @@ func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
 		CommitmentIndexes: vk.CommitmentConstraintIndexes,
 		LookupTableVars:   vk.LookupTableVars,
 		LookupQueryVars:   vk.EffectiveLookupQueryVars(),
+		PairedGate:        vk.PairedGate,
 		Digest:            vk.Digest,
 	}
 	claims, linear, tr, err := piop.VerifyWithScratch(&sc.piopSc, &sc.idx, public, proof.PIOP)
 	if err != nil {
 		return err
 	}
-	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), vk.NumVars, numComms, vk.LookupTableVars, vk.EffectiveLookupQueryVars())
+	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), vk.NumVars, numComms, vk.LookupTableVars, vk.EffectiveLookupQueryVars(), vk.PairedGate)
 	if err != nil {
 		return err
 	}
 	qcpPolys := (numComms + 3) / 4
-	expectedPolys := nbPolys + qcpPolys + numComms
+	q2Polys := 0
+	if vk.PairedGate {
+		q2Polys = 1
+	}
+	expectedPolys := nbPolys + qcpPolys + q2Polys + numComms
 	if len(proof.Values) != expectedPolys {
 		return ErrInvalidProof
 	}
@@ -1573,7 +1636,7 @@ func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
 	var nbPolysArr [2 + piop.MaxCommitments]int
 	var saltedArr [2 + piop.MaxCommitments]bool
 	roots[0] = vk.Root
-	nbPolysArr[0] = 3 + qcpPolys
+	nbPolysArr[0] = 3 + qcpPolys + q2Polys
 	saltedArr[0] = false
 	for d := range numComms {
 		copy(roots[1+d][:], proof.PIOP.BCommits[d])

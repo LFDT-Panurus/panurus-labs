@@ -8,6 +8,9 @@ package validator
 import (
 	"math/big"
 
+	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	"github.com/consensys/gnark/backend/witness"
 	"github.com/consensys/gnark/frontend"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
@@ -68,52 +71,79 @@ func verifyActionProof(
 	actionHash := prover.ComputeActionHash(actionType, actionTCBytes, publicValueDelta, allInputResults, outputResults)
 	hashHi, hashLo := prover.SplitActionHash(actionHash)
 
-	var pub frontend.Circuit
-	if params.IsPedersen(v.PP().CommitmentScheme) {
-		tcX, tcY, err := decodeCommitment(curve, v.PP().CommitmentScheme, actionTCBytes)
-		if err != nil {
-			return errors.Wrapf(err, "validator: Pedersen TypeCommitment")
+	var pw witness.Witness
+	if !params.IsPedersen(v.PP().CommitmentScheme) && curve == ecc.BN254 {
+		// Zero-reflection BN254 public witness in ActionCircuit struct declaration order:
+		// CommitmentsIn, MigValueHashIn, CommitmentsOut, TypeCommitment,
+		// PublicValueDelta, ActionHashHi, ActionHashLo.
+		vec := make(fr.Vector, len(snarkInputs)+len(migInputs)+len(decodedOutputs)+4)
+		idx := 0
+		for _, d := range snarkInputs {
+			vec[idx].SetBigInt(d.Commitment)
+			idx++
 		}
-		pPub := circuit.NewPedersenActionCircuit(len(snarkInputs), len(migInputs), len(decodedOutputs), v.PP().MaxBits)
-		pPub.TypeCommitmentX = tcX
-		pPub.TypeCommitmentY = tcY
-		pPub.PublicValueDelta = new(big.Int).SetUint64(publicValueDelta)
-		pPub.ActionHashHi = hashHi
-		pPub.ActionHashLo = hashLo
-		for i, d := range snarkInputs {
-			pPub.CommitmentsInX[i] = d.Commitment
-			pPub.CommitmentsInY[i] = d.CommitmentY
+		for _, d := range migInputs {
+			vec[idx].SetBigInt(d.ValueHash)
+			idx++
 		}
-		for k, d := range migInputs {
-			pPub.MigValueCommitInX[k] = d.ValueHash
-			pPub.MigValueCommitInY[k] = d.ValueHashY
+		for _, d := range decodedOutputs {
+			vec[idx].SetBigInt(d.Commitment)
+			idx++
 		}
-		for j, d := range decodedOutputs {
-			pPub.CommitmentsOutX[j] = d.Commitment
-			pPub.CommitmentsOutY[j] = d.CommitmentY
-		}
-		pub = pPub
+		vec[idx].SetBigInt(actionTC)
+		vec[idx+1].SetUint64(publicValueDelta)
+		vec[idx+2].SetBigInt(hashHi)
+		vec[idx+3].SetBigInt(hashLo)
+		pw = prover.NewBN254PublicWitness(vec)
 	} else {
-		hPub := circuit.NewActionCircuit(len(snarkInputs), len(migInputs), len(decodedOutputs), v.PP().MaxBits)
-		hPub.TypeCommitment = actionTC
-		hPub.PublicValueDelta = new(big.Int).SetUint64(publicValueDelta)
-		hPub.ActionHashHi = hashHi
-		hPub.ActionHashLo = hashLo
-		for i, d := range snarkInputs {
-			hPub.CommitmentsIn[i] = d.Commitment
+		var pub frontend.Circuit
+		if params.IsPedersen(v.PP().CommitmentScheme) {
+			tcX, tcY, err := decodeCommitment(curve, v.PP().CommitmentScheme, actionTCBytes)
+			if err != nil {
+				return errors.Wrapf(err, "validator: Pedersen TypeCommitment")
+			}
+			pPub := circuit.NewPedersenActionCircuit(len(snarkInputs), len(migInputs), len(decodedOutputs), v.PP().MaxBits)
+			pPub.TypeCommitmentX = tcX
+			pPub.TypeCommitmentY = tcY
+			pPub.PublicValueDelta = new(big.Int).SetUint64(publicValueDelta)
+			pPub.ActionHashHi = hashHi
+			pPub.ActionHashLo = hashLo
+			for i, d := range snarkInputs {
+				pPub.CommitmentsInX[i] = d.Commitment
+				pPub.CommitmentsInY[i] = d.CommitmentY
+			}
+			for k, d := range migInputs {
+				pPub.MigValueCommitInX[k] = d.ValueHash
+				pPub.MigValueCommitInY[k] = d.ValueHashY
+			}
+			for j, d := range decodedOutputs {
+				pPub.CommitmentsOutX[j] = d.Commitment
+				pPub.CommitmentsOutY[j] = d.CommitmentY
+			}
+			pub = pPub
+		} else {
+			hPub := circuit.NewActionCircuit(len(snarkInputs), len(migInputs), len(decodedOutputs), v.PP().MaxBits)
+			hPub.TypeCommitment = actionTC
+			hPub.PublicValueDelta = new(big.Int).SetUint64(publicValueDelta)
+			hPub.ActionHashHi = hashHi
+			hPub.ActionHashLo = hashLo
+			for i, d := range snarkInputs {
+				hPub.CommitmentsIn[i] = d.Commitment
+			}
+			for k, d := range migInputs {
+				hPub.MigValueHashIn[k] = d.ValueHash
+			}
+			for j, d := range decodedOutputs {
+				hPub.CommitmentsOut[j] = d.Commitment
+			}
+			pub = hPub
 		}
-		for k, d := range migInputs {
-			hPub.MigValueHashIn[k] = d.ValueHash
-		}
-		for j, d := range decodedOutputs {
-			hPub.CommitmentsOut[j] = d.Commitment
-		}
-		pub = hPub
-	}
 
-	pw, err := frontend.NewWitness(pub, curve.ScalarField(), frontend.PublicOnly())
-	if err != nil {
-		return errors.Wrapf(err, "validator: building action public witness")
+		var werr error
+		pw, werr = frontend.NewWitness(pub, curve.ScalarField(), frontend.PublicOnly())
+		if werr != nil {
+			return errors.Wrapf(werr, "validator: building action public witness")
+		}
 	}
 	vk, err := v.ActionVerifyingKey(len(snarkInputs), len(migInputs), len(decodedOutputs))
 	if err != nil {

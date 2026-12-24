@@ -6,6 +6,10 @@ SPDX-License-Identifier: Apache-2.0
 package validator
 
 import (
+	"context"
+	"runtime"
+	"sync/atomic"
+
 	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
@@ -17,7 +21,10 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 )
 
-var logger = logging.MustGetLogger()
+var (
+	logger          = logging.MustGetLogger()
+	activeVerifiers atomic.Int64
+)
 
 // ValidateTransferFunc is a function that validates a transfer action.
 type ValidateTransferFunc = common.ValidateTransferFunc[*pp.PublicParams, *snarktoken.Input, *snarktoken.TransferAction, *snarktoken.IssueAction, driver.Deserializer]
@@ -59,8 +66,7 @@ func NewValidator(p *prepared.Verifier, deserializer driver.Deserializer, limits
 	}
 
 	transferValidators := []ValidateTransferFunc{
-		TransferSignatureValidate,
-		v.TransferZKValidate,
+		v.TransferSigAndZKValidate,
 		TransferHTLCValidate,
 		common.TransferApplicationDataValidate[*pp.PublicParams, *snarktoken.Input, *snarktoken.TransferAction, *snarktoken.IssueAction, driver.Deserializer],
 	}
@@ -88,6 +94,33 @@ func NewValidator(p *prepared.Verifier, deserializer driver.Deserializer, limits
 	)
 
 	return v, nil
+}
+
+// TransferSigAndZKValidate runs TransferSignatureValidate and TransferZKValidate.
+// When spare CPU cores are available (low-concurrency / W=1..16), it overlaps
+// the independent HyperPlonk proof verification with owner signature checks;
+// at high concurrency it runs them sequentially with zero goroutine overhead.
+func (v *Validator) TransferSigAndZKValidate(c context.Context, ctx *Context) error {
+	n := activeVerifiers.Add(1)
+	defer activeVerifiers.Add(-1)
+	if n*2 <= int64(runtime.GOMAXPROCS(0)) {
+		zkErrCh := make(chan error, 1)
+		go func() {
+			zkErrCh <- v.TransferZKValidate(c, ctx)
+		}()
+		sigErr := TransferSignatureValidate(c, ctx)
+		zkErr := <-zkErrCh
+		if sigErr != nil {
+			return sigErr
+		}
+
+		return zkErr
+	}
+	if err := TransferSignatureValidate(c, ctx); err != nil {
+		return err
+	}
+
+	return v.TransferZKValidate(c, ctx)
 }
 
 // ValidateTransfer checks the cryptographic validity of a TransferAction.

@@ -82,6 +82,13 @@ func (p *ActionProver) Prove(assignment frontend.Circuit) ([]byte, error) {
 	return proof, nil
 }
 
+// NewBN254PublicWitness wraps a BN254 public fr.Vector in a zero-reflection
+// witness.Witness, avoiding frontend.NewWitness's reflection/schema walk on
+// the verifier hot path.
+func NewBN254PublicWitness(vec fr.Vector) witness.Witness {
+	return &bn254VectorWitness{vec: vec, nbPublic: len(vec)}
+}
+
 // bn254VectorWitness is a zero-reflection witness.Witness backed directly by
 // a BN254 fr.Vector, bypassing frontend.NewWitness's reflect/schema walk.
 type bn254VectorWitness struct {

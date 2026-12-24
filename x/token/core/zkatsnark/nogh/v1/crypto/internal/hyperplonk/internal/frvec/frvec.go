@@ -134,6 +134,25 @@ func LayerGruenEvalRange(tL1, tR1, tL2, tR2, eqRem []fr.Element, start, end, hal
 	return layerGruenEvalRangeKernel(tL1, tR1, tL2, tR2, eqRem, start, end, half)
 }
 
+// LayerGruenEval12Range computes sum1 = Σ eq*(l1(1)*r1(1) + l2(1)*r2(1)) and
+// sum2 = Σ eq*(l1(2)*r1(2) + l2(2)*r2(2)) over b in [start, end) with stride
+// half, where f(2) = 2*f(1) - f(0). Used for extra degree-2 gate terms.
+func LayerGruenEval12Range(tL1, tR1, tL2, tR2, eqRem []fr.Element, start, end, half int) (sum1, sum2 fr.Element) {
+	if end <= start {
+		return sum1, sum2
+	}
+	if start < 0 || half < 0 {
+		panic("frvec: negative index in LayerGruenEval12Range")
+	}
+	_ = tL1[end-1+half]
+	_ = tR1[end-1+half]
+	_ = tL2[end-1+half]
+	_ = tR2[end-1+half]
+	_ = eqRem[end-1]
+
+	return layerGruenEval12RangeKernel(tL1, tR1, tL2, tR2, eqRem, start, end, half)
+}
+
 // LogUpLayerGruenEvalRange computes sum1 and sumInf for the LogUp-GKR layer
 // Gruen sumcheck inner loop over b in [start, end) with stride half.
 func LogUpLayerGruenEvalRange(pL, pR, qL, qR, eqRem []fr.Element, lambda fr.Element, start, end, half int) (sum1, sumInf fr.Element) {
