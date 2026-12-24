@@ -316,6 +316,18 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
   (**`154.26 ops/s`**, `6.48 ms/op`, **+85.0%** vs. `r16`, CV `2.19%`) at `W=32`; verifier `rate=2` dropped **-31.5% to
   -36.5%** across `W=1..16` to **`6.78 ms`** (`146.36 ops/s`, `+55.7%`) at `W=1` and **`6.81 ms`** (`2,310.70 ops/s`,
   `+56.4%`) at `W=16`, while maintaining `W=24,32` parity (**`10.70 ms`** / **`10.83 ms`**, `2,883.51 ops/s`).
+  In **`r18`** (intra-transaction `(NymEID, sig.Creator)` IdemixNym deduplication in `driver/deserializer.go` +
+  `validator_transfer_sig.go`, bounded parsed X.509 verifier cache, unimodal `activeRequests`-gated `Sig || ZK`
+  overlap for `W <= GOMAXPROCS/4` gated on cached VK lookup to prevent unauthenticated on-demand compilation, plus full
+  4-agent security-audit hardening: `piop/packer.go` constant-contradiction fallback, 7 remaining IFMA52 secret stack
+  wipes in `frvec_ifma_amd64.s`, strict `versionV11` PK/Proof wire validation in `marshal.go`, `wRot`/`origValues`
+  error-path wiping, closed-issuer redeem check in `audit/auditor.go`, duplicate `InputIDs` checks, and `assertSumEqual`
+  / `MaxBits` guards), **verifier `rate=2` eliminated the `r17` `W=16→24` dip, brought CV below 10% across `W=1..24`
+  (`5.6%–9.4%`), and beat every prior milestone across all 7 worker counts**: `W=1` **`5.04 ms`** (`197.12 ops/s`,
+  `+109.7%` vs. `r16`), `W=8` **`4.91 ms`** (`1,592.27 ops/s`, `+104.0%`), `W=16` **`8.82 ms`** (`1,791.49 ops/s`,
+  `+21.3%`, CV `5.60%`), `W=24` **`8.92 ms`** (`2,644.26 ops/s`, `+19.5%`, CV `7.44%`), and `W=32` **`9.19 ms`**
+  (**`3,356.53 ops/s`**, `+15.8%` vs. `r16`), while prover held parity (`rate=1` `W=1` **`46.11 ms`**, `W=32`
+  **`208.38 ops/s`**; `rate=2` `W=1` **`47.49 ms`**, `W=32` **`157.08 ops/s`**, `+88.4%` vs. `r16`).
 
 #### How to Read the Scaling Plots
 

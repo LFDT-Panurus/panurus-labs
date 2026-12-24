@@ -22,8 +22,8 @@ import (
 )
 
 var (
-	logger          = logging.MustGetLogger()
-	activeVerifiers atomic.Int64
+	logger         = logging.MustGetLogger()
+	activeRequests atomic.Int64
 )
 
 // ValidateTransferFunc is a function that validates a transfer action.
@@ -96,14 +96,28 @@ func NewValidator(p *prepared.Verifier, deserializer driver.Deserializer, limits
 	return v, nil
 }
 
+// VerifyTokenRequestFromRaw tracks true in-flight request concurrency before
+// delegating to CommonValidator.VerifyTokenRequestFromRaw so intra-request
+// parallelism stays unimodal (low CV) and never oversubscribes at high W.
+func (v *Validator) VerifyTokenRequestFromRaw(ctx context.Context, getState driver.GetStateFnc, anchor driver.TokenRequestAnchor, raw []byte) ([]any, driver.ValidationAttributes, error) {
+	activeRequests.Add(1)
+	defer activeRequests.Add(-1)
+
+	return v.CommonValidator.VerifyTokenRequestFromRaw(ctx, getState, anchor, raw)
+}
+
 // TransferSigAndZKValidate runs TransferSignatureValidate and TransferZKValidate.
-// When spare CPU cores are available (low-concurrency / W=1..16), it overlaps
-// the independent HyperPlonk proof verification with owner signature checks;
-// at high concurrency it runs them sequentially with zero goroutine overhead.
+// When true in-flight request concurrency is low (W <= GOMAXPROCS/4) and the
+// action verifying key is already cached, all requests run Sig || ZK
+// concurrently (unimodal ~4.9 ms latency); at higher concurrency all requests
+// run sequentially so throughput scales monotonically with low CV and zero
+// goroutine oversubscription.
 func (v *Validator) TransferSigAndZKValidate(c context.Context, ctx *Context) error {
-	n := activeVerifiers.Add(1)
-	defer activeVerifiers.Add(-1)
-	if n*2 <= int64(runtime.GOMAXPROCS(0)) {
+	reqCount := activeRequests.Load()
+	if reqCount == 0 {
+		reqCount = 1
+	}
+	if reqCount*4 <= int64(runtime.GOMAXPROCS(0)) && ctx != nil && ctx.TransferAction != nil && v.hasCachedTransferVK(ctx.TransferAction) {
 		zkErrCh := make(chan error, 1)
 		go func() {
 			zkErrCh <- v.TransferZKValidate(c, ctx)
@@ -121,6 +135,22 @@ func (v *Validator) TransferSigAndZKValidate(c context.Context, ctx *Context) er
 	}
 
 	return v.TransferZKValidate(c, ctx)
+}
+
+func (v *Validator) hasCachedTransferVK(a *snarktoken.TransferAction) bool {
+	if v.prepared == nil {
+		return false
+	}
+	var snarkIn, migIn int
+	for i := range a.Inputs {
+		if a.Inputs[i].Migration != nil {
+			migIn++
+		} else {
+			snarkIn++
+		}
+	}
+
+	return v.prepared.HasActionVerifyingKey(snarkIn, migIn, len(a.Outputs))
 }
 
 // ValidateTransfer checks the cryptographic validity of a TransferAction.

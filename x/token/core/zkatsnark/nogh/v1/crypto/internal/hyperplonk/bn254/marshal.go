@@ -974,7 +974,9 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 	idx := &piop.Index{NumVars: vk.NumVars, NbPublic: vk.NbPublic}
 	idx.Used = r.u32(n)
 	minRand := piop.MinRandomRows
-	if hasLookups {
+	if ver == versionV11 {
+		minRand = piop.MinPairedRandomRows
+	} else if hasLookups {
 		minRand = piop.MinLookupRandomRows
 	}
 	if r.err == nil && (idx.Used < vk.NbPublic || n-idx.Used < minRand) {
@@ -1004,7 +1006,7 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 		var scsUsed, nbQueries int
 		switch ver {
 		case versionV11:
-			scsUsed = r.u32(1 << MaxLogSize)
+			scsUsed = r.u32(2 << MaxLogSize)
 			nbQueries = r.u32(n)
 			if r.err == nil && nbQueries == 0 {
 				r.fail("v11 proving key must have at least one lookup query")
@@ -1049,32 +1051,56 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 				idx.QRB = r.elemsN(n)
 				idx.QOC = r.elemsN(n)
 				idx.QD = r.elemsN(n)
-				idx.NbOrigWires = r.u32(1 << MaxLogSize)
+				maxWire := 2 << MaxLogSize
+				idx.NbOrigWires = r.u32(maxWire)
 				slotVar := make([]int32, 4*n)
-				maxWire := 1 << MaxLogSize
 				for i := 0; i < 4*n && r.err == nil; i++ {
 					slotVar[i] = int32(r.u32(maxWire)) - 1 //nolint:gosec // bounded by maxWire
 				}
 				idx.SlotVar = slotVar
 				nbOps := r.u32(4 * n)
+				totalWires := idx.NbOrigWires + nbOps
 				if r.err == nil && nbOps > 0 {
 					ops := make([]piop.SynthLinearOp, nbOps)
 					for i := 0; i < nbOps && r.err == nil; i++ {
-						dst := int32(r.u32(maxWire)) //nolint:gosec // bounded by maxWire
+						expectedDst := idx.NbOrigWires + i
+						dst := r.u32(totalWires)
+						if r.err == nil && dst != expectedDst {
+							r.fail("v11 synth op %d dst %d != expected %d", i, dst, expectedDst)
+
+							break
+						}
 						nbSrc := r.u32(16)
 						srcs := make([]int32, nbSrc)
 						coefs := make([]fr.Element, nbSrc)
 						for k := 0; k < nbSrc && r.err == nil; k++ {
-							srcs[k] = int32(r.u32(maxWire)) //nolint:gosec // bounded by maxWire
+							src := r.u32(expectedDst - 1)
+							srcs[k] = int32(src) //nolint:gosec // bounded by expectedDst-1
 							r.elem(&coefs[k])
 						}
-						ops[i] = piop.SynthLinearOp{Dst: dst, Srcs: srcs, Coefs: coefs}
+						ops[i] = piop.SynthLinearOp{Dst: int32(dst), Srcs: srcs, Coefs: coefs} //nolint:gosec // bounded by totalWires
 					}
 					idx.SynthOps = ops
 				}
+				if r.err == nil {
+					for i, v := range slotVar {
+						if int(v) >= totalWires {
+							r.fail("v11 slotVar[%d]=%d out of range [0, %d)", i, v, totalWires)
+
+							break
+						}
+					}
+				}
 				luRows := make([]int32, nbQueries)
+				qOff := n - (1 << idx.EffectiveLookupQueryVars())
 				for i := 0; i < nbQueries && r.err == nil; i++ {
-					luRows[i] = int32(r.u32(n - 1)) //nolint:gosec // bounded by n-1
+					row := r.u32(n - 1)
+					if r.err == nil && row < qOff {
+						r.fail("v11 lookup row %d below query suffix offset %d", row, qOff)
+
+						break
+					}
+					luRows[i] = int32(row) //nolint:gosec // bounded by n-1
 				}
 				idx.LookupRows = luRows
 			} else if r.err == nil {
@@ -1766,7 +1792,10 @@ func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *Proof
 	if hasPaired && r.err == nil {
 		flags := r.u32(7)
 		mode := flags & 3
-		hasComms = mode == 1
+		if r.err == nil && mode != 2 {
+			r.fail("v11 proof must have lookup mode 2, got %d", mode)
+		}
+		hasComms = false
 		hasLookups = mode == 2
 		isOctopus = (flags & 4) != 0
 	} else if isOctopus && r.err == nil {

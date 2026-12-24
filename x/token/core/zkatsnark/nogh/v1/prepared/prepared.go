@@ -124,6 +124,17 @@ type Verifier struct {
 	actionCache *actionVerifierCache
 }
 
+// HasActionVerifyingKey reports whether the verifying key for
+// ActionCircuit(snarkIn, migIn, out) is already compiled and cached.
+func (v *Verifier) HasActionVerifyingKey(snarkIn, migIn, out int) bool {
+	key := actionArityKey{snarkIn: snarkIn, migIn: migIn, out: out}
+	v.actionCache.mu.RLock()
+	entry, ok := v.actionCache.entries[key]
+	v.actionCache.mu.RUnlock()
+
+	return ok && entry.vk != nil
+}
+
 // ActionVerifyingKey returns the verifying key for
 // ActionCircuit(snarkIn, migIn, out). The circuit is compiled and indexed on
 // demand and cached per arity tuple.

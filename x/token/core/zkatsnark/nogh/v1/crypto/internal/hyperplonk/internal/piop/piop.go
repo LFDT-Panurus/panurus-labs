@@ -287,8 +287,8 @@ func Prove(spr *cs.SparseR1CS, idx *Index, fullWitness witness.Witness, commit C
 	wSlab := make(polynomial.MultiLin, 4*n)
 	if idx.PairedGate {
 		origVals := make([]fr.Element, idx.NbOrigWires)
-		for i := 0; i < len(public) && i < len(origVals); i++ {
-			origVals[i] = public[i]
+		for i := 0; i < len(full) && i < len(origVals); i++ {
+			origVals[i] = full[i]
 		}
 		j := len(spr.Public)
 		it := spr.GetSparseR1CIterator()

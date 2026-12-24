@@ -122,6 +122,9 @@ func (c *ActionCircuit) Define(api frontend.API) error {
 	if maxBits <= 0 {
 		maxBits = params.DefaultMaxBits
 	}
+	if maxBits > params.MaxAllowedBits {
+		return errors.Errorf("action circuit: MaxBits %d exceeds maximum allowed %d", maxBits, params.MaxAllowedBits)
+	}
 
 	hashOpts := gadgets.HashOptions{
 		UseLookups:   c.UseLookups,
