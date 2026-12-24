@@ -45,7 +45,8 @@ PROVER_MILESTONES = [
     ("amd64-ifma52-r12-sapphire-rapids", "r12: O(m log m) cbip + AVX512 SHA256 batch + 2x frvec", "#8c564b", "d", "-", 1.8, True),
     ("amd64-ifma52-r13-sapphire-rapids", "r13: PAUSE par + fast solver + L1D wipe", "#e377c2", "^", "-", 2.0, True),
     ("amd64-ifma52-r14-sapphire-rapids", "r14: WHIR L1D/L2 fusion + Eq52 + AVX512 subVec4", "#1b9e77", "v", "-", 2.0, True),
-    ("amd64-ifma52-r15-sapphire-rapids", "r15: Gruen deferred + LogUp λ-elim + Fold+Eval + 2D eq", "#d62728", "o", "-", 2.6, True),
+    ("amd64-ifma52-r15-sapphire-rapids", "r15: Gruen deferred + LogUp λ-elim + Fold+Eval + 2D eq", "#d62728", "o", "-", 2.0, True),
+    ("amd64-ifma52-r16-sapphire-rapids", "r16: Sub-domain LogUp-GKR (k_Q=14, k_T=13) + limb SHA-256 inputs", "#000000", "*", "-", 2.6, True),
 ]
 
 VERIFIER_MILESTONES = [
@@ -56,7 +57,8 @@ VERIFIER_MILESTONES = [
     ("amd64-ifma52-r12-sapphire-rapids", "r12: Control (unchanged verifier)", "#8c564b", "d", "-", 1.8),
     ("amd64-ifma52-r13-sapphire-rapids", "r13: Control (unchanged verifier)", "#e377c2", "^", "-", 2.0),
     ("amd64-ifma52-r14-sapphire-rapids", "r14: Control (unchanged verifier)", "#1b9e77", "v", "-", 2.0),
-    ("amd64-ifma52-r15-sapphire-rapids", "r15: Control (unchanged verifier)", "#d62728", "o", "-", 2.5),
+    ("amd64-ifma52-r15-sapphire-rapids", "r15: Control (unchanged verifier)", "#d62728", "o", "-", 2.0),
+    ("amd64-ifma52-r16-sapphire-rapids", "r16: Sub-domain LogUp-GKR (k_Q=14, k_T=13)", "#000000", "*", "-", 2.5),
 ]
 
 

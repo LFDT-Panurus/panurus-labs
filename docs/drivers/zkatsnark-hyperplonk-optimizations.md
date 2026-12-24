@@ -292,6 +292,16 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
   `2.41%`) at `W=32`; `rate=2` dropped **-14.7%** at `W=1` to **`59.34 ms`** (`16.70 ops/s`, **18.0×** vs. `0a1c9fa`),
   **`216.23 ms`** (`72.15 ops/s`, `+9.5%`) at `W=16`, and **`398.26 ms`** (**`79.70 ops/s`**, `12.55 ms/op`, **+5.6%**
   vs. `r14`, CV `2.33%`) at `W=32`; `BenchmarkProve16-32` dropped to **`51.25 ms`**.
+  In **`r16`** (sub-domain LogUp-GKR query tree `k_Q = 16 -> 14` with `versionV10` VK/PK binding, `k_T = 14 -> 13`
+  via `w13 -> [6, 7]`, and full-field-safe canonical `< r` $\sigma_0$-aligned limb decomposition of compact SHA-256
+  `randomness` and cached `tokenType` inputs; `MaxFinalVars` kept opt-in after A/B showed `MaxFinalVars = 6` regressed
+  verifier `W=32` by `-5.2%`), **all 14 prover `(rate, W)` points and all 7 verifier P50 points set new records**:
+  `rate=1` reached **`53.21 ms`** (`18.71 ops/s`, **18.9×** vs. `0a1c9fa`) at `W=1`, **`153.58 ms`**
+  (`103.10 ops/s`, `+3.6%`) at `W=16`, and **`266.14 ms`** (**`119.11 ops/s`**, `8.40 ms/op`, **+4.7%** vs. `r15`, CV
+  `2.89%`) at `W=32`; `rate=2` reached **`56.93 ms`** (`17.44 ops/s`, **18.8×** vs. `0a1c9fa`) at `W=1` and
+  **`380.58 ms`** (**`83.37 ops/s`**, `11.99 ms/op`, **+4.6%** vs. `r15`, CV `3.08%`) at `W=32`; verifier `rate=2`
+  improved across every `W` to **`10.55 ms`** (`W=1`) and **`10.83 ms` / `2,897.66 ops/s`** (`W=32`);
+  `BenchmarkProve16-32` dropped to **`50.80 ms`**.
 
 #### How to Read the Scaling Plots
 

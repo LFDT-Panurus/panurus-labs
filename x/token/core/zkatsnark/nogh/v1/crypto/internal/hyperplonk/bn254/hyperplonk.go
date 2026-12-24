@@ -195,6 +195,7 @@ type VerifyingKey struct {
 	Root                        whir.Digest       // commitment to Q, C, S (and packed Qcp when present; C packs LuQ/LuT when LookupTableVars > 0)
 	CommitmentConstraintIndexes []int             // BSB22 commitment constraint indexes (nil when none)
 	LookupTableVars             int               // k_T: native lookup table has 2^k_T entries (0 when disabled)
+	LookupQueryVars             int               // k_Q: native lookup query sub-domain has 2^k_Q rows (0 defaults to NumVars)
 	Digest                      [sha256.Size]byte // binds all fields above; derived, not serialized
 }
 
@@ -334,11 +335,27 @@ func (vk *VerifyingKey) params() (whir.Params, error) {
 	return p, nil
 }
 
+// EffectiveLookupQueryVars returns the LogUp-GKR query sub-domain dimension
+// k_Q in [1, NumVars] when LookupTableVars > 0, or 0 when disabled.
+func (vk *VerifyingKey) EffectiveLookupQueryVars() int {
+	if vk.LookupTableVars <= 0 {
+		return 0
+	}
+	if vk.LookupQueryVars > 0 && vk.LookupQueryVars < vk.NumVars {
+		return vk.LookupQueryVars
+	}
+
+	return vk.NumVars
+}
+
 // digest binds the circuit, the parameters and the commitment. It is the
 // first thing absorbed into the transcript.
 func (vk *VerifyingKey) digest() [sha256.Size]byte {
 	h := sha256.New()
+	subQuery := vk.LookupTableVars > 0 && vk.LookupQueryVars > 0 && vk.LookupQueryVars < vk.NumVars
 	switch {
+	case subQuery:
+		h.Write([]byte("gnark/hyperplonk/bn254/vk/v12"))
 	case vk.MaxFinalVars > 0:
 		h.Write([]byte("gnark/hyperplonk/bn254/vk/v11"))
 	case vk.LookupTableVars > 0:
@@ -355,7 +372,7 @@ func (vk *VerifyingKey) digest() [sha256.Size]byte {
 	h.Write(hdr[:])
 	h.Write(vk.Circuit[:])
 	h.Write(vk.Root[:])
-	if vk.MaxFinalVars > 0 {
+	if subQuery || vk.MaxFinalVars > 0 {
 		var u64 [8]byte
 		binary.BigEndian.PutUint64(u64[:], uint64(len(vk.CommitmentConstraintIndexes)))
 		h.Write(u64[:])
@@ -365,8 +382,12 @@ func (vk *VerifyingKey) digest() [sha256.Size]byte {
 		}
 		binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupTableVars)) //nolint:gosec // non-negative and bounded by the circuit size
 		h.Write(u64[:])
-		binary.BigEndian.PutUint64(u64[:], uint64(vk.MaxFinalVars))
+		binary.BigEndian.PutUint64(u64[:], uint64(vk.MaxFinalVars)) //nolint:gosec // non-negative and bounded by whir.MaxFinalVars
 		h.Write(u64[:])
+		if subQuery {
+			binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupQueryVars)) //nolint:gosec // non-negative and bounded by NumVars
+			h.Write(u64[:])
+		}
 	} else {
 		if len(vk.CommitmentConstraintIndexes) > 0 {
 			var u64 [8]byte
@@ -398,6 +419,7 @@ func (vk *VerifyingKey) index() *piop.Index {
 		NbPublic:          vk.NbPublic,
 		CommitmentIndexes: vk.CommitmentConstraintIndexes,
 		LookupTableVars:   vk.LookupTableVars,
+		LookupQueryVars:   vk.EffectiveLookupQueryVars(),
 		Digest:            vk.Digest,
 	}
 }
@@ -550,6 +572,7 @@ func SetupWithOptions(spr *cs.SparseR1CS, spec *nativelookup.Spec, opts SetupOpt
 		Circuit:                     idx.Digest,
 		CommitmentConstraintIndexes: commIdxs,
 		LookupTableVars:             idx.LookupTableVars,
+		LookupQueryVars:             idx.EffectiveLookupQueryVars(),
 	}
 	pk := &ProvingKey{Vk: vk, index: idx}
 	if err := pk.commit(); err != nil {
@@ -672,10 +695,10 @@ var verifyScratchPool = sync.Pool{
 
 //lint:ignore U1000 used by tests
 func statement(claims []piop.Claim, linear []cbip.Affine, rho fr.Element, numVars int) ([]whir.Form, []claimRef, error) {
-	return statementWithScratch(nil, claims, linear, rho, numVars, 0, 0)
+	return statementWithScratch(nil, claims, linear, rho, numVars, 0, 0, 0)
 }
 
-func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.Affine, rho fr.Element, numVars, numComms, tableVars int) ([]whir.Form, []claimRef, error) {
+func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.Affine, rho fr.Element, numVars, numComms, tableVars, queryVars int) ([]whir.Form, []claimRef, error) {
 	m := numVars + 2
 	qcpPolys := (numComms + 3) / 4
 	wPoly := 3 + qcpPolys + numComms
@@ -878,7 +901,7 @@ func statementWithScratch(sc *verifyScratch, claims []piop.Claim, linear []cbip.
 		return nil, nil, ErrInvalidProof
 	}
 	size := linear[0].Size()
-	if piop.PadSizeWithLookups(numVars, tableVars) != size {
+	if piop.PadSizeWithLookupsAndQuery(numVars, tableVars, queryVars) != size {
 		return nil, nil, ErrInvalidProof
 	}
 
@@ -1050,7 +1073,7 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 			}
 		}()
 
-		scsUsed := pk.index.Used - pk.index.NbLookupQueries
+		scsUsed := pk.index.SCSUsed()
 		var lVec, rVec, oVec []fr.Element
 		var releaseSolver func(lroCleared bool)
 		if FastSolverEnabled() && len(opt.SolverOpts) == 0 && canFastSolve(spr) {
@@ -1416,7 +1439,7 @@ func proveWiresSlabLockedWithPreMask(pk *ProvingKey, public []fr.Element, wSlab,
 	if err != nil {
 		return nil, err
 	}
-	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), pk.Vk.NumVars, len(bComms), pk.Vk.LookupTableVars)
+	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), pk.Vk.NumVars, len(bComms), pk.Vk.LookupTableVars, pk.Vk.EffectiveLookupQueryVars())
 	if err != nil {
 		return nil, err
 	}
@@ -1468,6 +1491,12 @@ func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
 	if vk.LookupTableVars < 0 || (vk.LookupTableVars > 0 && vk.LookupTableVars > vk.NumVars-2) {
 		return ErrInvalidKey
 	}
+	if vk.LookupTableVars == 0 && vk.LookupQueryVars != 0 {
+		return ErrInvalidKey
+	}
+	if vk.LookupTableVars > 0 && (vk.LookupQueryVars < 0 || vk.LookupQueryVars > vk.NumVars) {
+		return ErrInvalidKey
+	}
 	if vk.MaxFinalVars < 0 || vk.MaxFinalVars > whir.MaxFinalVars {
 		return ErrInvalidKey
 	}
@@ -1507,13 +1536,14 @@ func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
 		NbPublic:          vk.NbPublic,
 		CommitmentIndexes: vk.CommitmentConstraintIndexes,
 		LookupTableVars:   vk.LookupTableVars,
+		LookupQueryVars:   vk.EffectiveLookupQueryVars(),
 		Digest:            vk.Digest,
 	}
 	claims, linear, tr, err := piop.VerifyWithScratch(&sc.piopSc, &sc.idx, public, proof.PIOP)
 	if err != nil {
 		return err
 	}
-	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), vk.NumVars, numComms, vk.LookupTableVars)
+	forms, refs, err := statementWithScratch(sc, claims, linear, tr.Challenge("constraints"), vk.NumVars, numComms, vk.LookupTableVars, vk.EffectiveLookupQueryVars())
 	if err != nil {
 		return err
 	}

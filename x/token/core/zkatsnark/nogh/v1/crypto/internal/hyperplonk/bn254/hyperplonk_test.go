@@ -985,8 +985,8 @@ func TestNativeLookupEndToEnd(t *testing.T) {
 				for c := range 4 {
 					badWires[c] = append([]fr.Element(nil), wires[c]...)
 				}
-				scsUsed := pk.index.Used - pk.index.NbLookupQueries
-				badWires[1][scsUsed].Add(&badWires[1][scsUsed], &one)
+				qRow := pk.index.LookupQueryOffset()
+				badWires[1][qRow].Add(&badWires[1][qRow], &one)
 				p, err := proveWires(pk, public, badWires)
 				if err != nil {
 					t.Fatal(err)
@@ -1080,7 +1080,7 @@ func TestNativeLookupHVZKRank(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	forms, _, err := statementWithScratch(nil, claims, linear, tr.Challenge("constraints"), vk.NumVars, 0, vk.LookupTableVars)
+	forms, _, err := statementWithScratch(nil, claims, linear, tr.Challenge("constraints"), vk.NumVars, 0, vk.LookupTableVars, vk.EffectiveLookupQueryVars())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1187,7 +1187,7 @@ func TestNativeLookupHVZKRank_LogInvRate1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	forms, _, err := statementWithScratch(nil, claims, linear, tr.Challenge("constraints"), vk.NumVars, 0, vk.LookupTableVars)
+	forms, _, err := statementWithScratch(nil, claims, linear, tr.Challenge("constraints"), vk.NumVars, 0, vk.LookupTableVars, vk.EffectiveLookupQueryVars())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1277,9 +1277,11 @@ func TestSetupWithOptions_LogInvRateRoundTrip(t *testing.T) {
 			if _, err := pk.WriteTo(&pkBuf); err != nil {
 				t.Fatalf("reg=%v rate=%d pk WriteTo: %v", reg, rate, err)
 			}
-			// Verify wire version: v7 for default rate=3, v8 for rate=1,2.
+			// Verify wire version: v10 for sub-domain lookup queries, v7 for default rate=3, v8 for rate=1,2.
 			wantVer := byte(versionV8)
-			if rate == DefaultLogInvRate {
+			if vk.LookupTableVars > 0 && vk.LookupQueryVars > 0 && vk.LookupQueryVars < vk.NumVars {
+				wantVer = versionV10
+			} else if rate == DefaultLogInvRate {
 				wantVer = versionV7
 			}
 			if vkBuf.Bytes()[4] != wantVer {

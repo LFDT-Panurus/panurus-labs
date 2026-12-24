@@ -89,7 +89,9 @@ type Index struct {
 
 	// Native LogUp-GKR lookup tables and query metadata (zero/nil when LookupTableVars == 0).
 	LookupTableVars int                 // k_T: unified flat table has 2^k_T entries; 0 disables native lookups
-	NbLookupQueries int                 // number of dedicated lookup query rows appended after SCS rows
+	LookupQueryVars int                 // k_Q: query sub-domain has 2^k_Q rows (1 <= k_Q <= NumVars); 0 defaults to NumVars
+	NbSCSRows       int                 // number of SCS + public rows [0, NbSCSRows); 0 falls back to Used - NbLookupQueries
+	NbLookupQueries int                 // number of dedicated lookup query rows
 	QLuSel          polynomial.MultiLin // 2^μ: 1 on lookup query rows, 0 elsewhere
 	QLuTID          polynomial.MultiLin // 2^μ: TableID on lookup query rows, 0 elsewhere
 	TableID         polynomial.MultiLin // 2^k_T: preprocessed flat table IDs
@@ -147,7 +149,7 @@ func NewIndexWithLookups(spr *cs.SparseR1CS, spec *nativelookup.Spec, minRows in
 	}
 	used := scsUsed + nbQueries
 
-	var n, kT int
+	var n, kT, kQ, qOff int
 	if !hasLookups {
 		n = int(ecc.NextPowerOfTwo(uint64(max(used+MinRandomRows, minRows)))) //nolint:gosec // non-negative and bounded by the circuit size
 		// the fourth column must hold the pad and leave MinHidingSlots free
@@ -162,7 +164,8 @@ func NewIndexWithLookups(spr *cs.SparseR1CS, spec *nativelookup.Spec, minRows in
 			bits.TrailingZeros(uint(ecc.NextPowerOfTwo(uint64(totalEntries)))), 1)
 		for {
 			mu := bits.TrailingZeros(uint(n))
-			padNeed := PadSizeWithLookups(mu, kT)
+			kQ = chooseLookupQueryVars(mu, scsUsed, nbQueries)
+			padNeed := PadSizeWithLookupsAndQuery(mu, kT, kQ)
 			if 1<<kT < padNeed {
 				kT++
 
@@ -176,6 +179,12 @@ func NewIndexWithLookups(spr *cs.SparseR1CS, spec *nativelookup.Spec, minRows in
 
 			break
 		}
+		if kQ < bits.TrailingZeros(uint(n)) {
+			qOff = n - (1 << kQ)
+			used = qOff + nbQueries
+		} else {
+			qOff = scsUsed
+		}
 	}
 
 	idx := &Index{
@@ -183,6 +192,8 @@ func NewIndexWithLookups(spr *cs.SparseR1CS, spec *nativelookup.Spec, minRows in
 		NbPublic:        nbPublic,
 		Used:            used,
 		LookupTableVars: kT,
+		LookupQueryVars: kQ,
+		NbSCSRows:       scsUsed,
 		NbLookupQueries: nbQueries,
 	}
 	idx.QL = make(polynomial.MultiLin, n)
@@ -273,7 +284,7 @@ func NewIndexWithLookups(spr *cs.SparseR1CS, spec *nativelookup.Spec, minRows in
 			if q.ValVID >= nbVariables || wireSrc[q.ValVID] == math.MaxUint32 {
 				return nil, errors.Errorf("hyperplonk: lookup query %d ValVID %d does not appear in any SCS constraint or public input", i, q.ValVID)
 			}
-			row := scsUsed + i
+			row := qOff + i
 			idx.QLuSel[row].SetOne()
 			idx.QLuTID[row].SetUint64(uint64(q.TableID))
 			slotVar[row] = q.KeyVID
@@ -377,22 +388,89 @@ func PadSize(numVars int) int {
 	return 4*numVars + 2 + 3*d*(d-1)/2 + 6*d + 2*d + 1
 }
 
+// chooseLookupQueryVars selects the smallest kQ in [1, mu] such that the
+// suffix sub-domain [2^mu - 2^kQ, 2^mu) holds all nbQueries plus at least
+// MinLookupRandomRows random rows without overlapping [0, scsUsed).
+// Activated for mu >= 14 where shrinking the LogUp-GKR query tree yields
+// meaningful prover/proof savings while keeping small circuits on v7/v8/v9.
+func chooseLookupQueryVars(mu, scsUsed, nbQueries int) int {
+	if mu < 14 {
+		return mu
+	}
+	n := 1 << mu
+	for kQ := 1; kQ < mu; kQ++ {
+		sz := 1 << kQ
+		if sz >= nbQueries+MinLookupRandomRows && scsUsed <= n-sz {
+			return kQ
+		}
+	}
+
+	return mu
+}
+
+// EffectiveLookupQueryVars returns the LogUp-GKR query tree depth k_Q in
+// [1, NumVars] when LookupTableVars > 0 (or 0 when native lookups are disabled).
+func (idx *Index) EffectiveLookupQueryVars() int {
+	if idx.LookupTableVars <= 0 {
+		return 0
+	}
+	if idx.LookupQueryVars > 0 && idx.LookupQueryVars < idx.NumVars {
+		return idx.LookupQueryVars
+	}
+
+	return idx.NumVars
+}
+
+// SCSUsed returns the number of public + SCS constraint rows [0, SCSUsed).
+func (idx *Index) SCSUsed() int {
+	if idx.NbSCSRows > 0 {
+		return idx.NbSCSRows
+	}
+
+	return idx.Used - idx.NbLookupQueries
+}
+
+// LookupQueryOffset returns the starting row index of the NbLookupQueries
+// dedicated lookup query rows.
+func (idx *Index) LookupQueryOffset() int {
+	if idx.LookupTableVars <= 0 {
+		return 0
+	}
+	kQ := idx.EffectiveLookupQueryVars()
+	if kQ < idx.NumVars {
+		return (1 << idx.NumVars) - (1 << kQ)
+	}
+
+	return idx.Used - idx.NbLookupQueries
+}
+
 // PadSizeWithLookups returns the exact number of CBIP pad coordinates consumed
 // by run for a circuit with 2^numVars rows and a native lookup table of
-// 2^tableVars entries. When tableVars <= 0, it equals PadSize(numVars).
+// 2^tableVars entries (assuming full-domain query tree k_Q = numVars).
+// When tableVars <= 0, it equals PadSize(numVars).
 func PadSizeWithLookups(numVars, tableVars int) int {
+	return PadSizeWithLookupsAndQuery(numVars, tableVars, numVars)
+}
+
+// PadSizeWithLookupsAndQuery returns the exact number of CBIP pad coordinates
+// consumed by run for a circuit with 2^numVars rows, a native lookup table of
+// 2^tableVars entries, and a query sub-domain of 2^queryVars rows.
+func PadSizeWithLookupsAndQuery(numVars, tableVars, queryVars int) int {
 	base := PadSize(numVars)
 	if tableVars <= 0 {
 		return base
 	}
+	if queryVars <= 0 || queryVars > numVars {
+		queryVars = numVars
+	}
 	// Additional LogUp-GKR pad coordinates:
 	//   5 roots (P_Q0, Q_Q0, P_T0, Q_T0, RootProd)
-	//   query tree:  3*numVars*(numVars-1)/2 (sumcheck) + 7*numVars (layer vals)
+	//   query tree:  3*queryVars*(queryVars-1)/2 (sumcheck) + 7*queryVars (layer vals)
 	//   table tree:  3*tableVars*(tableVars-1)/2 (sumcheck) + 7*tableVars (layer vals)
 	//   table leaf:  1 (masked multiplicity M(q_T))
-	//   linearization: 2 (root products) + 3*numVars + 3*tableVars extra products
+	//   linearization: 2 (root products) + 3*queryVars + 3*tableVars extra products
 	return base + 8 +
-		3*numVars*(numVars-1)/2 + 10*numVars +
+		3*queryVars*(queryVars-1)/2 + 10*queryVars +
 		3*tableVars*(tableVars-1)/2 + 10*tableVars
 }
 
@@ -457,10 +535,22 @@ func PadRowsWithLookups(numVars, tableVars int) []int {
 	return out
 }
 
+// PadRowsWithLookupsAndQuery lists the rows of the fourth column that hold
+// the CBIP pad for a circuit with 2^numVars rows, 2^tableVars table entries,
+// and a 2^queryVars query sub-domain.
+func PadRowsWithLookupsAndQuery(numVars, tableVars, queryVars int) []int {
+	out := make([]int, PadSizeWithLookupsAndQuery(numVars, tableVars, queryVars))
+	for j := range out {
+		out[j] = PadRow(numVars, j)
+	}
+
+	return out
+}
+
 // PadSlots lists the positions of w = a ‖ b ‖ c ‖ column 3 that hold the pad.
 func (idx *Index) PadSlots() []int {
 	n := 1 << idx.NumVars
-	out := PadRowsWithLookups(idx.NumVars, idx.LookupTableVars)
+	out := PadRowsWithLookupsAndQuery(idx.NumVars, idx.LookupTableVars, idx.EffectiveLookupQueryVars())
 	for i := range out {
 		out[i] += 3 * n
 	}
@@ -470,17 +560,24 @@ func (idx *Index) PadSlots() []int {
 
 // RandomSlots lists the positions of w that hold random values other than
 // the pad (and multiplicity entries when native lookups are enabled): the
-// random rows of a, b, c and the remaining rows of the fourth column.
+// unwired/random rows of a, b, c and the remaining rows of the fourth column.
 func (idx *Index) RandomSlots() []int {
 	n := 1 << idx.NumVars
+	scsUsed := idx.SCSUsed()
+	qOff := idx.LookupQueryOffset()
 	var out []int
 	for col := range 3 {
+		if idx.LookupTableVars > 0 && qOff > scsUsed {
+			for i := scsUsed; i < qOff; i++ {
+				out = append(out, col*n+i)
+			}
+		}
 		for i := idx.Used; i < n; i++ {
 			out = append(out, col*n+i)
 		}
 	}
 	occupied := make([]bool, n)
-	for _, r := range PadRowsWithLookups(idx.NumVars, idx.LookupTableVars) {
+	for _, r := range PadRowsWithLookupsAndQuery(idx.NumVars, idx.LookupTableVars, idx.EffectiveLookupQueryVars()) {
 		occupied[r] = true
 	}
 	if idx.LookupTableVars > 0 {
@@ -564,20 +661,20 @@ func (idx *Index) InitLookupTables() error {
 		}
 	}
 
-	scsUsed := idx.Used - idx.NbLookupQueries
-	for row := range scsUsed {
+	qOff := idx.LookupQueryOffset()
+	for row := range qOff {
 		if !idx.QLuSel[row].IsZero() {
 			return errors.Errorf("hyperplonk: non-lookup row %d has non-zero QLuSel", row)
 		}
 	}
-	for row := idx.Used; row < len(idx.QLuSel); row++ {
+	for row := qOff + idx.NbLookupQueries; row < len(idx.QLuSel); row++ {
 		if !idx.QLuSel[row].IsZero() {
 			return errors.Errorf("hyperplonk: padding row %d has non-zero QLuSel", row)
 		}
 	}
 	queryTIDs := make([]uint32, idx.NbLookupQueries)
 	for i := range idx.NbLookupQueries {
-		row := scsUsed + i
+		row := qOff + i
 		if !idx.QLuSel[row].IsOne() {
 			return errors.Errorf("hyperplonk: lookup query row %d does not have QLuSel == 1", row)
 		}
@@ -720,7 +817,8 @@ func putMultHist(s []uint32) {
 
 func (idx *Index) wiresIntoRotated(slab, rotSlab, l, r, o []fr.Element, consumeLRO bool) ([4][]fr.Element, error) {
 	n := 1 << idx.NumVars
-	scsUsed := idx.Used - idx.NbLookupQueries
+	scsUsed := idx.SCSUsed()
+	qOff := idx.LookupQueryOffset()
 	var w [4][]fr.Element
 	if len(l) < scsUsed || len(r) < scsUsed || len(o) < scsUsed {
 		return w, errors.New("hyperplonk: solution shorter than the circuit")
@@ -810,7 +908,7 @@ func (idx *Index) wiresIntoRotated(slab, rotSlab, l, r, o []fr.Element, consumeL
 						if hasErr.Load() {
 							return
 						}
-						row := scsUsed + i
+						row := qOff + i
 						keySrc, valSrc := idx.LookupSrc[i][0], idx.LookupSrc[i][1]
 						keyCol, keyRow := int(keySrc>>30), int(keySrc&0x3fffffff)
 						valCol, valRow := int(valSrc>>30), int(valSrc&0x3fffffff)
@@ -886,7 +984,7 @@ func (idx *Index) wiresIntoRotated(slab, rotSlab, l, r, o []fr.Element, consumeL
 			mult := getMultHist(nT)
 			defer putMultHist(mult)
 			for i := range nbQ {
-				row := scsUsed + i
+				row := qOff + i
 				keySrc, valSrc := idx.LookupSrc[i][0], idx.LookupSrc[i][1]
 				keyCol, keyRow := int(keySrc>>30), int(keySrc&0x3fffffff)
 				valCol, valRow := int(valSrc>>30), int(valSrc&0x3fffffff)
