@@ -45,6 +45,11 @@ var (
 	nativeSHA256LimbsWBoth   = []int{3, 4, 3, 7, 1, 1, 13}
 	nativeSHA256LimbsWS1     = []int{10, 7, 2, 13}
 	nativeSHA256LimbsPlain32 = []int{11, 11, 10}
+
+	// Compact (k = 6) limb configs split w = 13 into [6, 7] so the 8,192-entry
+	// spread_w13 table is eliminated and TotalTableEntries <= 8,192 (k_T = 13).
+	nativeSHA256CompactLimbsWBoth = []int{3, 4, 3, 7, 1, 1, 6, 7}
+	nativeSHA256CompactLimbsWS1   = []int{10, 7, 2, 6, 7}
 )
 
 type nativeSHA256TablesKey struct {
@@ -102,6 +107,16 @@ func (t *nativeSHA256Tables) unspreadK() int {
 }
 
 func (t *nativeSHA256Tables) limbConfig() sha256LimbConfig {
+	if t.k == nativeUnspreadKCompact {
+		return sha256LimbConfig{
+			e:       nativeSHA256LimbsE,
+			a:       nativeSHA256LimbsA,
+			wBoth:   nativeSHA256CompactLimbsWBoth,
+			wS1:     nativeSHA256CompactLimbsWS1,
+			plain32: nativeSHA256LimbsPlain32,
+		}
+	}
+
 	return sha256LimbConfig{
 		e:       nativeSHA256LimbsE,
 		a:       nativeSHA256LimbsA,
@@ -144,17 +159,27 @@ func (t *nativeSHA256Tables) limbSpread(limb frontend.Variable, w int) frontend.
 
 		return limb
 	}
+	if t.k == nativeUnspreadKCompact && w == 2 {
+		b := t.api.ToBinary(limb, 2)
+
+		return t.api.Add(b[0], t.api.Mul(b[1], 4))
+	}
 
 	return t.spreadTable(w).Lookup(t.api, limb)
 }
 
 // rangeCheckCarry range-checks a small carry wire to [0, 2^carryBits).
 // For carryBits == 1, AssertIsBoolean costs 1 SCS constraint and 0 lookups.
-// For carryBits >= 2 (2 or 3 bits), reusing the already-registered spread
-// table costs 1 lookup + 1 SCS wire-binding constraint (2 rows vs 4-6 for ToBinary).
+// For compact mode (k == 6), 2- and 3-bit carries also use ToBinary so the
+// 5-block ActionCircuit fits in a 2^14 sub-domain LogUp-GKR query tree (k_Q = 14).
 func (t *nativeSHA256Tables) rangeCheckCarry(carry frontend.Variable, carryBits int) {
 	if carryBits == 1 {
 		t.api.AssertIsBoolean(carry)
+
+		return
+	}
+	if t.k == nativeUnspreadKCompact {
+		_ = t.api.ToBinary(carry, carryBits)
 
 		return
 	}

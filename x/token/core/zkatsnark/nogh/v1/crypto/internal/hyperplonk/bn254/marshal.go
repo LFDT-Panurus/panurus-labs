@@ -39,11 +39,12 @@ import (
 const MaxLogSize = 17
 
 const (
-	version   = 5
-	versionV6 = 6
-	versionV7 = 7
-	versionV8 = 8
-	versionV9 = 9
+	version    = 5
+	versionV6  = 6
+	versionV7  = 7
+	versionV8  = 8
+	versionV9  = 9
+	versionV10 = 10
 )
 
 var (
@@ -632,7 +633,7 @@ func (r *reader) header(magic [4]byte) byte {
 
 func (r *reader) headerKey(magic [4]byte) byte {
 	r.bytes(r.buf[:5])
-	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV8 && r.buf[4] != versionV9)) {
+	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV8 && r.buf[4] != versionV9 && r.buf[4] != versionV10)) {
 		r.fail("wrong magic or version")
 
 		return 0
@@ -648,10 +649,10 @@ func (vk *VerifyingKey) write(w *writer, ver byte) {
 	w.u32(vk.NumVars)
 	w.u32(vk.NbPublic)
 	w.u32(int(vk.Regime))
-	if ver == versionV8 || ver == versionV9 {
+	if ver == versionV8 || ver == versionV9 || ver == versionV10 {
 		w.u32(vk.EffectiveLogInvRate())
 	}
-	if ver == versionV9 {
+	if ver == versionV9 || ver == versionV10 {
 		w.u32(vk.MaxFinalVars)
 	}
 	w.bytes(vk.Circuit[:])
@@ -664,11 +665,14 @@ func (vk *VerifyingKey) write(w *writer, ver byte) {
 		}
 	case versionV7:
 		w.u32(vk.LookupTableVars)
-	case versionV8, versionV9:
+	case versionV8, versionV9, versionV10:
 		switch {
 		case vk.LookupTableVars > 0:
 			w.u32(2)
 			w.u32(vk.LookupTableVars)
+			if ver == versionV10 {
+				w.u32(vk.LookupQueryVars)
+			}
 		case len(vk.CommitmentConstraintIndexes) > 0:
 			w.u32(1)
 			w.u32(len(vk.CommitmentConstraintIndexes))
@@ -685,7 +689,7 @@ func (vk *VerifyingKey) read(r *reader, ver byte) {
 	vk.NumVars = r.u32(MaxLogSize)
 	vk.NbPublic = r.u32(1 << MaxLogSize)
 	vk.Regime = Regime(r.u32(int(Capacity)))
-	if ver == versionV8 || ver == versionV9 {
+	if ver == versionV8 || ver == versionV9 || ver == versionV10 {
 		vk.LogInvRate = r.u32(MaxLogInvRate)
 		if r.err == nil && vk.LogInvRate < MinLogInvRate {
 			r.fail("v%d LogInvRate out of range [%d, %d]", ver, MinLogInvRate, MaxLogInvRate)
@@ -696,9 +700,9 @@ func (vk *VerifyingKey) read(r *reader, ver byte) {
 	} else {
 		vk.LogInvRate = DefaultLogInvRate
 	}
-	if ver == versionV9 {
+	if ver == versionV9 || ver == versionV10 {
 		vk.MaxFinalVars = r.u32(whir.MaxFinalVars)
-		if r.err == nil && vk.MaxFinalVars < 1 {
+		if r.err == nil && ver == versionV9 && vk.MaxFinalVars < 1 {
 			r.fail("v9 MaxFinalVars out of range [1, %d]", whir.MaxFinalVars)
 		}
 	} else {
@@ -711,7 +715,7 @@ func (vk *VerifyingKey) read(r *reader, ver byte) {
 	}
 	readComms := ver == versionV6
 	readLookups := ver == versionV7
-	if (ver == versionV8 || ver == versionV9) && r.err == nil {
+	if (ver == versionV8 || ver == versionV9 || ver == versionV10) && r.err == nil {
 		mode := r.u32(2)
 		readComms = mode == 1
 		readLookups = mode == 2
@@ -743,11 +747,22 @@ func (vk *VerifyingKey) read(r *reader, ver byte) {
 		if r.err == nil && (vk.LookupTableVars < 1 || vk.LookupTableVars > vk.NumVars-2) {
 			r.fail("LookupTableVars out of range [1, NumVars-2]")
 		}
-		if r.err == nil && piop.PadSizeWithLookups(vk.NumVars, vk.LookupTableVars) > 1<<vk.LookupTableVars {
+		if ver == versionV10 && r.err == nil {
+			vk.LookupQueryVars = r.u32(MaxLogSize)
+			if r.err == nil && (vk.LookupQueryVars < 1 || vk.LookupQueryVars >= vk.NumVars) {
+				r.fail("v10 LookupQueryVars out of range [1, NumVars-1]")
+			}
+		} else {
+			vk.LookupQueryVars = vk.NumVars
+		}
+		if r.err == nil && piop.PadSizeWithLookupsAndQuery(vk.NumVars, vk.LookupTableVars, vk.EffectiveLookupQueryVars()) > 1<<vk.LookupTableVars {
 			r.fail("lookup table too small for CBIP pad")
 		}
 	} else if r.err == nil {
-		if vk.NumVars < 1 || (1<<vk.NumVars) < piop.PadSize(vk.NumVars)+piop.MinHidingSlots {
+		if ver == versionV10 {
+			r.fail("v10 verifying key must enable native lookups")
+		}
+		if r.err == nil && (vk.NumVars < 1 || (1<<vk.NumVars) < piop.PadSize(vk.NumVars)+piop.MinHidingSlots) {
 			r.fail("NumVars %d too small for CBIP pad", vk.NumVars)
 		}
 	}
@@ -772,8 +787,11 @@ func (vk *VerifyingKey) WriteTo(out io.Writer) (int64, error) {
 	if vk.MaxFinalVars < 0 || vk.MaxFinalVars > whir.MaxFinalVars {
 		return 0, ErrInvalidMaxFinalVars
 	}
+	subQuery := vk.LookupTableVars > 0 && vk.LookupQueryVars > 0 && vk.LookupQueryVars < vk.NumVars
 	ver := byte(version)
 	switch {
+	case subQuery:
+		ver = versionV10
 	case vk.MaxFinalVars > 0:
 		ver = versionV9
 	case rate != DefaultLogInvRate:
@@ -843,8 +861,11 @@ func (pk *ProvingKey) WriteTo(out io.Writer) (int64, error) {
 			return 0, ErrInvalidKey
 		}
 	}
+	subQuery := pk.Vk.LookupTableVars > 0 && pk.Vk.LookupQueryVars > 0 && pk.Vk.LookupQueryVars < pk.Vk.NumVars
 	ver := byte(version)
 	switch {
+	case subQuery:
+		ver = versionV10
 	case pk.Vk.MaxFinalVars > 0:
 		ver = versionV9
 	case rate != DefaultLogInvRate:
@@ -871,6 +892,9 @@ func (pk *ProvingKey) WriteTo(out io.Writer) (int64, error) {
 		}
 	}
 	if hasLookups {
+		if ver == versionV10 {
+			w.u32(idx.SCSUsed())
+		}
 		w.u32(idx.NbLookupQueries)
 		for _, t := range []polynomial.MultiLin{idx.QLuSel, idx.QLuTID, idx.TableID, idx.TableKey, idx.TableVal} {
 			for i := range t {
@@ -933,16 +957,34 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 		}
 	}
 	if hasLookups && r.err == nil {
-		nbQueries := r.u32(idx.Used - vk.NbPublic)
-		if r.err == nil && nbQueries == 0 {
-			r.fail("v7 proving key must have at least one lookup query")
-		}
-		scsUsed := idx.Used - nbQueries
-		if r.err == nil && scsUsed == 0 {
-			r.fail("v7 proving key must have at least one SCS or public row")
+		var scsUsed, nbQueries int
+		if ver == versionV10 {
+			qOff := n - (1 << vk.LookupQueryVars)
+			scsUsed = r.u32(qOff)
+			nbQueries = r.u32((1 << vk.LookupQueryVars) - piop.MinLookupRandomRows)
+			if r.err == nil && (scsUsed < vk.NbPublic || scsUsed == 0) {
+				r.fail("v10 proving key has invalid scsUsed %d", scsUsed)
+			}
+			if r.err == nil && nbQueries == 0 {
+				r.fail("v10 proving key must have at least one lookup query")
+			}
+			if r.err == nil && idx.Used != qOff+nbQueries {
+				r.fail("v10 proving key Used=%d does not match qOff+nbQueries=%d", idx.Used, qOff+nbQueries)
+			}
+		} else {
+			nbQueries = r.u32(idx.Used - vk.NbPublic)
+			if r.err == nil && nbQueries == 0 {
+				r.fail("v7 proving key must have at least one lookup query")
+			}
+			scsUsed = idx.Used - nbQueries
+			if r.err == nil && scsUsed == 0 {
+				r.fail("v7 proving key must have at least one SCS or public row")
+			}
 		}
 		if r.err == nil {
 			idx.LookupTableVars = vk.LookupTableVars
+			idx.LookupQueryVars = vk.EffectiveLookupQueryVars()
+			idx.NbSCSRows = scsUsed
 			idx.NbLookupQueries = nbQueries
 			nT := 1 << vk.LookupTableVars
 			idx.QLuSel = r.elemsN(n)

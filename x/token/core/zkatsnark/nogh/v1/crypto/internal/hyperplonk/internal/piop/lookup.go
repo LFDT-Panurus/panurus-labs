@@ -387,19 +387,22 @@ func (p *proverSide) runLookup(tr sumcheck.Challenger, tape *cbip.Tape, proof *P
 	idx := p.idx
 	numVars := idx.NumVars
 	tableVars := idx.LookupTableVars
+	queryVars := idx.EffectiveLookupQueryVars()
 	n := 1 << numVars
+	nQ := 1 << queryVars
 	nT := 1 << tableVars
+	qOff := n - nQ
 
 	luBeta := tr.Challenge("lookup/beta")
 	luGamma := tr.Challenge("lookup/gamma")
 
 	// Carve all leaf, tree, and layer buffers from p.buf (length >= 26*n).
 	off := 0
-	qLeafP := p.buf[off : off+n : off+n]
-	off += n
-	qLeafQ := p.buf[off : off+n : off+n]
-	off += n
-	qTreeSlabLen := logupgkr.SlabLen(n)
+	qLeafP := p.buf[off : off+nQ : off+nQ]
+	off += nQ
+	qLeafQ := p.buf[off : off+nQ : off+nQ]
+	off += nQ
+	qTreeSlabLen := logupgkr.SlabLen(nQ)
 	qTreeSlab := p.buf[off : off+qTreeSlabLen : off+qTreeSlabLen]
 	off += qTreeSlabLen
 
@@ -411,7 +414,7 @@ func (p *proverSide) runLookup(tr sumcheck.Challenger, tape *cbip.Tape, proof *P
 	tTreeSlab := p.buf[off : off+tTreeSlabLen : off+tTreeSlabLen]
 	off += tTreeSlabLen
 
-	maxHalf := max(n/2, nT/2)
+	maxHalf := max(nQ/2, nT/2)
 	eqBuf := p.buf[off : off+maxHalf : off+maxHalf]
 	off += maxHalf
 	halvesBuf := p.buf[off : off+4*maxHalf : off+4*maxHalf]
@@ -420,7 +423,12 @@ func (p *proverSide) runLookup(tr sumcheck.Challenger, tape *cbip.Tape, proof *P
 	bCol := p.w[n : 2*n]
 	col3 := p.w[3*n : 4*n]
 
-	logupgkr.BuildLeavesQuery(qLeafP, qLeafQ, idx.QLuSel, idx.QLuTID, aCol, bCol, luBeta, luGamma)
+	qSel := idx.QLuSel[qOff : qOff+nQ]
+	qTID := idx.QLuTID[qOff : qOff+nQ]
+	qA := aCol[qOff : qOff+nQ]
+	qB := bCol[qOff : qOff+nQ]
+
+	logupgkr.BuildLeavesQuery(qLeafP, qLeafQ, qSel, qTID, qA, qB, luBeta, luGamma)
 	qTree := logupgkr.BuildInto(qLeafP, qLeafQ, qTreeSlab)
 
 	// Extract multiplicities M[0..nT-1] from column 3 of w.
@@ -432,7 +440,7 @@ func (p *proverSide) runLookup(tr sumcheck.Challenger, tape *cbip.Tape, proof *P
 	tTree := logupgkr.BuildInto(tLeafP, tLeafQ, tTreeSlab)
 
 	lp := &LookupProof{
-		QueryLayers: make([]LookupLayer, numVars),
+		QueryLayers: make([]LookupLayer, queryVars),
 		TableLayers: make([]LookupLayer, tableVars),
 	}
 	proof.Lookup = lp
@@ -454,14 +462,14 @@ func (p *proverSide) runLookup(tr sumcheck.Challenger, tape *cbip.Tape, proof *P
 	p.mult[1] = append(p.mult[1], qT0, qQ0)
 	p.mult[2] = append(p.mult[2], rootProd, rootProd)
 
-	// Query tree GKR layers.
-	qQ, err := p.proveLookupTree(tr, tape, qTree, numVars, "lookup/q", lp.QueryLayers, pQ0, qQ0, eqBuf, halvesBuf)
+	// Query tree GKR layers (over the 2^queryVars suffix sub-domain).
+	qQ, err := p.proveLookupTree(tr, tape, qTree, queryVars, "lookup/q", lp.QueryLayers, pQ0, qQ0, eqBuf, halvesBuf)
 	if err != nil {
 		return err
 	}
 
 	// Query leaf evaluations in clear using 2D-factorized evalMultiLin4.
-	qPolys := [4][]fr.Element{idx.QLuSel, idx.QLuTID, aCol, bCol}
+	qPolys := [4][]fr.Element{qSel, qTID, qA, qB}
 	evalMultiLin4(&lp.QueryEvals, qPolys, qQ)
 	tr.AppendElements("lookup/q/evals", lp.QueryEvals[:]...)
 
@@ -559,7 +567,11 @@ func (v *verifierSide) runLookup(tr sumcheck.Challenger, tape *cbip.Tape, proof 
 	}
 	numVars := v.numVars
 	tableVars := v.lookupTableVars
-	if len(lp.QueryLayers) != numVars || len(lp.TableLayers) != tableVars {
+	queryVars := v.lookupQueryVars
+	if queryVars <= 0 || queryVars > numVars {
+		queryVars = numVars
+	}
+	if len(lp.QueryLayers) != queryVars || len(lp.TableLayers) != tableVars {
 		return ErrProofShape
 	}
 	for i, l := range lp.QueryLayers {
@@ -593,18 +605,25 @@ func (v *verifierSide) runLookup(tr sumcheck.Challenger, tape *cbip.Tape, proof 
 		[3]cbip.Affine{pT0, qQ0, rootProd},
 	)
 
-	// Verify query GKR tree.
-	qQ, cQP, cQQ, err := v.verifyLookupTree(tr, tape, numVars, "lookup/q", lp.QueryLayers, pQ0, qQ0)
+	// Verify query GKR tree (over the 2^queryVars suffix sub-domain).
+	qQ, cQP, cQQ, err := v.verifyLookupTree(tr, tape, queryVars, "lookup/q", lp.QueryLayers, pQ0, qQ0)
 	if err != nil {
 		return err
 	}
 
-	// Copy qQ into dedicated buffer so table tree does not overwrite it.
+	// Expand qQ to the full numVars point [1, ..., 1, qQ...] so OracleLuQ and
+	// OracleW evaluate on the suffix sub-domain [2^numVars - 2^queryVars, 2^numVars).
 	if cap(v.luQBuf) < numVars {
 		v.luQBuf = make([]fr.Element, numVars)
 	}
 	qQCopy := v.luQBuf[:numVars]
-	copy(qQCopy, qQ)
+	var one fr.Element
+	one.SetOne()
+	prefixOnes := numVars - queryVars
+	for i := range prefixOnes {
+		qQCopy[i] = one
+	}
+	copy(qQCopy[prefixOnes:], qQ)
 
 	// Query leaf check.
 	tr.AppendElements("lookup/q/evals", lp.QueryEvals[:]...)
@@ -620,8 +639,7 @@ func (v *verifierSide) runLookup(tr sumcheck.Challenger, tape *cbip.Tape, proof 
 	cQQ.C.Sub(&cQQ.C, &wantQ)
 	v.cs.Linear = append(v.cs.Linear, cQQ)
 
-	var zero, one fr.Element
-	one.SetOne()
+	var zero fr.Element
 	needCol := 2 * (numVars + 2)
 	if cap(v.luColArena) < needCol {
 		v.luColArena = make([]fr.Element, needCol)

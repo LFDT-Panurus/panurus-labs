@@ -1878,6 +1878,7 @@ type verifierSide struct {
 	commIndexes     []int
 	bChals          []fr.Element
 	lookupTableVars int
+	lookupQueryVars int
 	numVars         int
 	size            int
 	proof           *Proof
@@ -1905,12 +1906,13 @@ type verifierSide struct {
 	layer       int
 }
 
-func (v *verifierSide) reset(public []fr.Element, nbPublic int, commIndexes []int, bChals []fr.Element, lookupTableVars int) {
+func (v *verifierSide) reset(public []fr.Element, nbPublic int, commIndexes []int, bChals []fr.Element, lookupTableVars, lookupQueryVars int) {
 	v.public = public
 	v.nbPublic = nbPublic
 	v.commIndexes = commIndexes
 	v.bChals = bChals
 	v.lookupTableVars = lookupTableVars
+	v.lookupQueryVars = lookupQueryVars
 	v.proof = nil
 	v.point = nil
 	v.claim = cbip.Affine{}

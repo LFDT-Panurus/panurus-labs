@@ -435,7 +435,7 @@ func proveWiresInPlaceWithCommitments(sc *VerifierScratch, idx *Index, public []
 
 	need := (26 + 2*numComms) * n
 	ps := getProverScratch(need)
-	padLen := PadSizeWithLookups(idx.NumVars, idx.LookupTableVars)
+	padLen := PadSizeWithLookupsAndQuery(idx.NumVars, idx.LookupTableVars, idx.EffectiveLookupQueryVars())
 	if cap(ps.pad) < padLen {
 		ps.pad = make([]fr.Element, padLen)
 	}
@@ -480,7 +480,7 @@ func proveWiresInPlaceWithCommitments(sc *VerifierScratch, idx *Index, public []
 	if !wantClaims {
 		return proof, tr, nil, nil, nil
 	}
-	sc.v.reset(public, idx.NbPublic, idx.CommitmentIndexes, bChals, idx.LookupTableVars)
+	sc.v.reset(public, idx.NbPublic, idx.CommitmentIndexes, bChals, idx.LookupTableVars, idx.EffectiveLookupQueryVars())
 	sc.tape.Reset(padLen)
 	rep := replayChallenger{chals: rec.chals}
 	if err := run(&rep, &sc.tape, idx.NumVars, proof, &sc.v); err != nil {
@@ -551,8 +551,8 @@ func VerifyWithScratch(sc *VerifierScratch, idx *Index, public []fr.Element, pro
 	woodBuf[0] = proof.WOOD
 	sc.tr.AppendElements("w/ood/answer", woodBuf[:]...)
 
-	sc.v.reset(public, idx.NbPublic, idx.CommitmentIndexes, bChals[:numComms], idx.LookupTableVars)
-	sc.tape.Reset(PadSizeWithLookups(idx.NumVars, idx.LookupTableVars))
+	sc.v.reset(public, idx.NbPublic, idx.CommitmentIndexes, bChals[:numComms], idx.LookupTableVars, idx.EffectiveLookupQueryVars())
+	sc.tape.Reset(PadSizeWithLookupsAndQuery(idx.NumVars, idx.LookupTableVars, idx.EffectiveLookupQueryVars()))
 	if err := run(&sc.tr, &sc.tape, idx.NumVars, proof, &sc.v); err != nil {
 		return nil, nil, nil, err
 	}
