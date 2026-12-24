@@ -167,6 +167,10 @@ func TransferAuditValidate(infoMatcher InfoMatcher, p *pp.PublicParams) Validate
 		// list no issuer, redeems need no issuer and there is nothing to check.
 		// Issuer identities are public in this driver, so membership is enough.
 		if metadata.Issuer.Identity.IsNone() {
+			if isRedeem && len(p.Issuers()) > 0 {
+				return errors.New("redeem transfer action is missing required issuer identity")
+			}
+
 			return nil
 		}
 		if !isRedeem {

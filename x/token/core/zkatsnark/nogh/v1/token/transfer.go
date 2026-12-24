@@ -164,6 +164,18 @@ func (a *TransferAction) Validate() error {
 			return errors.New("transfer action: TypeRandomness must be empty without ZKAT-DLOG migration inputs")
 		}
 	}
+	if len(a.InputIDs) > 1 {
+		seen := make(map[token2.ID]struct{}, len(a.InputIDs))
+		for i, id := range a.InputIDs {
+			if id == nil {
+				continue
+			}
+			if _, dup := seen[*id]; dup {
+				return errors.Errorf("transfer action: duplicate input ID [%s] at index %d", id, i)
+			}
+			seen[*id] = struct{}{}
+		}
+	}
 	for j := range a.Outputs {
 		if err := a.Outputs[j].Validate(); err != nil {
 			return errors.Wrapf(err, "transfer action: output %d", j)
@@ -373,7 +385,7 @@ func splitTransferBalanceProof(raw []byte) (stripped, proof []byte, ok bool) {
 				if sm < 0 {
 					return nil, nil, false
 				}
-				proof = p
+				proof = p[:len(p):len(p)]
 				found = true
 				srem = srem[sn+sm:]
 			}

@@ -1385,3 +1385,70 @@ func TestWiresIntoDeterministicStream(t *testing.T) {
 		}
 	}
 }
+
+type contradictionPairedCircuit struct {
+	N         int
+	Q         int
+	Inputs    []frontend.Variable
+	Out       frontend.Variable `gnark:",public"`
+	collector *nativelookup.Collector
+}
+
+func (c *contradictionPairedCircuit) Define(api frontend.API) error {
+	nativelookup.AttachToAPI(api, c.collector)
+	vals := make([]uint64, 2048)
+	for i := range 2048 {
+		vals[i] = uint64((i*7 + 3) & 0xFF)
+	}
+	tbl := c.collector.RegisterTable("test_contra_t11", vals)
+
+	acc := frontend.Variable(0)
+	for i := range c.N {
+		a := c.Inputs[i%len(c.Inputs)]
+		b := c.Inputs[(i+1)%len(c.Inputs)]
+		d := c.Inputs[(i+2)%len(c.Inputs)]
+		s := api.Add(api.Mul(a, 2), api.Mul(b, 3), d)
+		acc = api.Add(acc, s)
+	}
+	for i := range c.Q {
+		k := c.Inputs[i%len(c.Inputs)]
+		v := tbl.Lookup(api, k)
+		acc = api.Add(acc, v)
+	}
+	// Inject parallel conflicting linear equations on an unpinned internal wire:
+	//   v = Inputs[0] + 1  and  v = Inputs[0] + 2  (contradiction: 1 == 0).
+	v := api.Add(c.Inputs[0], 1)
+	api.AssertIsEqual(v, api.Add(c.Inputs[0], 2))
+	api.AssertIsEqual(acc, c.Out)
+
+	return nil
+}
+
+// TestPackerPreservesConstantContradiction verifies that the M2+M3 packer
+// never silently drops an unsatisfiable constant equation derived directly
+// or via Gaussian elimination of parallel linear equations.
+func TestPackerPreservesConstantContradiction(t *testing.T) {
+	col := nativelookup.NewCollector()
+	circ := &contradictionPairedCircuit{
+		N:         9000,
+		Q:         200,
+		Inputs:    make([]frontend.Variable, 16),
+		collector: col,
+	}
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, circ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := col.Spec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spr := ccs.(*cs.SparseR1CS)
+	idx, err := NewIndexWithLookups(spr, spec, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx.PairedGate {
+		t.Fatal("expected packer to reject/fall back on unsatisfiable constant contradiction")
+	}
+}

@@ -65,11 +65,20 @@ func TransferSignatureValidate(c context.Context, ctx *Context) error {
 
 	var signatures [][]byte
 	var inputTokens []*snarktoken.Input
+	seenIDs := make(map[token2.ID]struct{}, len(inputIDs))
+	var nymCache map[string]driver.Verifier
+	if len(inputIDs) > 1 {
+		nymCache = make(map[string]driver.Verifier, len(inputIDs))
+	}
 
 	for i, inputID := range inputIDs {
 		if inputID == nil {
 			return errors.Wrapf(ErrNilInputID, "input [%d]", i)
 		}
+		if _, dup := seenIDs[*inputID]; dup {
+			return errors.Errorf("validator: duplicate input token ID [%s] at index [%d]", inputID, i)
+		}
+		seenIDs[*inputID] = struct{}{}
 		if utils.IsNil(ctx.Ledger) {
 			return errors.New("validator: nil ledger")
 		}
@@ -112,6 +121,11 @@ func TransferSignatureValidate(c context.Context, ctx *Context) error {
 		}
 		if ctx.Logger != nil {
 			ctx.Logger.Debugf("signature verification [%d][%s]", i, uniqueID)
+		}
+		if nymCache != nil {
+			if dv, ok := verifier.(nymCacheVerifier); ok {
+				verifier = &txCachedNymVerifier{inner: dv, cache: nymCache}
+			}
 		}
 		sigma, err := ctx.SignatureProvider.HasBeenSignedBy(c, owner, verifier)
 		if err != nil {
@@ -233,4 +247,17 @@ func ledgerInputOwner(ctx *Context, i int, id token2.ID, raw []byte, spend snark
 	}
 
 	return fab.Owner, nil
+}
+
+type nymCacheVerifier interface {
+	VerifyWithNymCache(message, sigma []byte, cache map[string]driver.Verifier) error
+}
+
+type txCachedNymVerifier struct {
+	inner nymCacheVerifier
+	cache map[string]driver.Verifier
+}
+
+func (v *txCachedNymVerifier) Verify(message, sigma []byte) error {
+	return v.inner.VerifyWithNymCache(message, sigma, v.cache)
 }

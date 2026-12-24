@@ -413,7 +413,7 @@ func (vk *VerifyingKey) digest() [sha256.Size]byte {
 			}
 		}
 		if vk.LookupTableVars > 0 {
-			binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupTableVars)) //nolint:gosec // non-negative and bounded by the circuit size
+			binary.BigEndian.PutUint64(u64[:], uint64(vk.LookupTableVars))
 			buf = append(buf, u64[:]...)
 		}
 	}
@@ -1144,6 +1144,8 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 			_, werr = pk.index.WiresFromValuesRotated(wSlab, wRot, origValues)
 			if releaseSolver != nil {
 				releaseSolver(true)
+			} else {
+				clear(origValues)
 			}
 		} else if releaseSolver != nil {
 			_, werr = pk.index.WiresIntoRotatedConsume(wSlab, wRot, lVec, rVec, oVec)
@@ -1399,6 +1401,15 @@ func proveWiresSlabLockedWithPreMask(pk *ProvingKey, public []fr.Element, wSlab,
 		c   *whir.Committed
 		err error
 	}
+	var wCommitted *whir.Committed
+	wRotOwned := wRot != nil
+	defer func() {
+		if wCommitted != nil {
+			wCommitted.ReleaseWithTables()
+		} else if wRotOwned && wRot != nil {
+			whir.PutFrSlice(wRot)
+		}
+	}()
 	var seed *whir.MaskSeed
 	var maskCh chan maskResult
 	var mask maskResult
@@ -1432,15 +1443,6 @@ func proveWiresSlabLockedWithPreMask(pk *ProvingKey, public []fr.Element, wSlab,
 			mask.c.ReleaseWithTables()
 		} else if preMaskCh == nil && seed != nil {
 			seed.Release(params)
-		}
-	}()
-	var wCommitted *whir.Committed
-	wRotOwned := wRot != nil
-	defer func() {
-		if wCommitted != nil {
-			wCommitted.ReleaseWithTables()
-		} else if wRotOwned && wRot != nil {
-			whir.PutFrSlice(wRot)
 		}
 	}()
 	// the PIOP commits to w (μ+2 variables, column first); it is committed

@@ -146,6 +146,16 @@ func (t *bsb22SHA256Tables) rangeCheckCarry(carry frontend.Variable, carryBits i
 }
 
 func (t *bsb22SHA256Tables) assertSumEqual(target frontend.Variable, terms []frontend.Variable) {
+	if len(terms) == 0 {
+		t.api.AssertIsEqual(target, 0)
+
+		return
+	}
+	if len(terms) == 1 {
+		t.api.AssertIsEqual(target, terms[0])
+
+		return
+	}
 	t.api.AssertIsEqual(target, t.api.Add(terms[0], terms[1], terms[2:]...))
 }
 

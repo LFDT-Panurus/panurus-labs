@@ -220,7 +220,17 @@ func (t *nativeSHA256Tables) bindUnusedSpreadLimbs(spreadLimbs []frontend.Variab
 // assertSumEqual asserts target == Σ terms using a single 3-wire PLONK gate
 // for the final addition + equality check when supported by the SCS builder.
 func (t *nativeSHA256Tables) assertSumEqual(target frontend.Variable, terms []frontend.Variable) {
-	if pAPI, ok := t.api.(frontend.PlonkAPI); ok && len(terms) >= 2 {
+	if len(terms) == 0 {
+		t.api.AssertIsEqual(target, 0)
+
+		return
+	}
+	if len(terms) == 1 {
+		t.api.AssertIsEqual(target, terms[0])
+
+		return
+	}
+	if pAPI, ok := t.api.(frontend.PlonkAPI); ok {
 		if len(terms) == 2 {
 			pAPI.AddPlonkConstraint(terms[0], terms[1], target, 1, 1, -1, 0, 0)
 

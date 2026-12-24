@@ -226,6 +226,10 @@ func tryPackPairedIndexWithKQ(spr *cs.SparseR1CS, spec *nativelookup.Spec, mu, k
 		addTerm(xc, qO)
 		if len(eq.terms) > 0 {
 			linEqs = append(linEqs, eq)
+		} else if !eq.cst.IsZero() {
+			// Unsatisfiable constant equation (0 + qC = 0 with qC != 0):
+			// fall back to unpacked mode so the contradiction is preserved.
+			return nil, false, nil
 		}
 	}
 
@@ -286,7 +290,15 @@ func tryPackPairedIndexWithKQ(spr *cs.SparseR1CS, spec *nativelookup.Spec, mu, k
 	// Rebuild varEqs for surviving linear equations.
 	varEqs = make([][]int, nbOrigWires)
 	for ei, eq := range linEqs {
-		if eq.dead || len(eq.terms) == 0 {
+		if eq.dead {
+			continue
+		}
+		if len(eq.terms) == 0 {
+			if !eq.cst.IsZero() {
+				// Gaussian elimination derived a constant contradiction (0 + c = 0, c != 0):
+				// fall back to unpacked mode so unsatisfiability is preserved.
+				return nil, false, nil
+			}
 			eq.dead = true
 
 			continue

@@ -337,6 +337,14 @@ func (a *IssueAction) Deserialize(raw []byte) error {
 	a.TokenType = pb.TokenType
 	a.TypeCommitment = pb.TypeCommitment
 	a.BalanceProof = balanceProofFromProto(pb.BalanceProof)
+	limits := effectiveLimits(a.limits)
+	if err := checkCountLimits(len(pb.Inputs), len(pb.Outputs), limits); err != nil {
+		return err
+	}
+	if err := checkMetadataLimits(pb.Metadata, limits); err != nil {
+		return err
+	}
+
 	a.TotalValue = pb.TotalValue
 	a.Metadata = pb.Metadata
 
