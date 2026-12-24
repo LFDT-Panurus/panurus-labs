@@ -53,6 +53,37 @@ func TestFold(t *testing.T) {
 	}
 }
 
+func TestLayerGruenEval12Range(t *testing.T) {
+	for _, half := range []int{1, 7, 8, 9, 15, 16, 63, 64, 65, 130} {
+		tL1 := randElems(t, 2*half)
+		tR1 := randElems(t, 2*half)
+		tL2 := randElems(t, 2*half)
+		tR2 := randElems(t, 2*half)
+		eq := randElems(t, half)
+
+		// Boundary values on first elements (0, 1, q-1) to stress carry/reduce.
+		var zero, one, qMinusOne fr.Element
+		one.SetOne()
+		qMinusOne.Sub(&zero, &one)
+		tL1[0], tL1[half] = qMinusOne, qMinusOne
+		tR1[0], tR1[half] = one, qMinusOne
+		tL2[0], tL2[half] = zero, qMinusOne
+		tR2[0], tR2[half] = qMinusOne, zero
+
+		w1, w2 := layerGruenEval12RangeGeneric(tL1, tR1, tL2, tR2, eq, 0, half, half)
+		g1, g2 := LayerGruenEval12Range(tL1, tR1, tL2, tR2, eq, 0, half, half)
+		require.Equal(t, w1, g1, "sum1 half=%d", half)
+		require.Equal(t, w2, g2, "sum2 half=%d", half)
+
+		if half > 3 {
+			w1, w2 = layerGruenEval12RangeGeneric(tL1, tR1, tL2, tR2, eq, 2, half-1, half)
+			g1, g2 = LayerGruenEval12Range(tL1, tR1, tL2, tR2, eq, 2, half-1, half)
+			require.Equal(t, w1, g1, "subrange sum1 half=%d", half)
+			require.Equal(t, w2, g2, "subrange sum2 half=%d", half)
+		}
+	}
+}
+
 func TestBoundaryValuesAndFoldRange(t *testing.T) {
 	var zero, one, qMinusOne fr.Element
 	one.SetOne()

@@ -141,6 +141,9 @@ func layerGruenEvalAsm(l1Lo, l1Hi, r1Lo, r1Hi, l2Lo, l2Hi, r2Lo, r2Hi, eq *fr.El
 func layerGruenEvalIFMAAsm(l1Lo, l1Hi, r1Lo, r1Hi, l2Lo, l2Hi, r2Lo, r2Hi, eq *fr.Element, n int, sum1, sumInf *fr.Element)
 
 //go:noescape
+func layerGruenEval12IFMAAsm(l1Lo, l1Hi, r1Lo, r1Hi, l2Lo, l2Hi, r2Lo, r2Hi, eq *fr.Element, n int, sum1, sum2 *fr.Element)
+
+//go:noescape
 func logUpLayerGruenEvalAsm(pLLo, pLHi, pRLo, pRHi, qLLo, qLHi, qRLo, qRHi, eq, lambda *fr.Element, n int, sum1, sumInf *fr.Element)
 
 //go:noescape
@@ -310,6 +313,29 @@ func layerGruenEvalRangeKernel(tL1, tR1, tL2, tR2, eqRem []fr.Element, start, en
 	)
 
 	return sum1, sumInf
+}
+
+func layerGruenEval12RangeKernel(tL1, tR1, tL2, tR2, eqRem []fr.Element, start, end, half int) (sum1, sum2 fr.Element) {
+	n := end - start
+	if hasAVX512IFMA && n >= 8 {
+		n8 := n &^ 7
+		layerGruenEval12IFMAAsm(
+			&tL1[start], &tL1[start+half],
+			&tR1[start], &tR1[start+half],
+			&tL2[start], &tL2[start+half],
+			&tR2[start], &tR2[start+half],
+			&eqRem[start], n8, &sum1, &sum2,
+		)
+		if n > n8 {
+			t1, t2 := layerGruenEval12RangeGeneric(tL1, tR1, tL2, tR2, eqRem, start+n8, end, half)
+			sum1.Add(&sum1, &t1)
+			sum2.Add(&sum2, &t2)
+		}
+
+		return sum1, sum2
+	}
+
+	return layerGruenEval12RangeGeneric(tL1, tR1, tL2, tR2, eqRem, start, end, half)
 }
 
 func logUpLayerGruenEvalRangeKernel(pL, pR, qL, qR, eqRem []fr.Element, lambda fr.Element, start, end, half int) (sum1, sumInf fr.Element) {

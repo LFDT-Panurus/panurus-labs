@@ -45,6 +45,7 @@ const (
 	versionV8  = 8
 	versionV9  = 9
 	versionV10 = 10
+	versionV11 = 11
 )
 
 var (
@@ -220,6 +221,7 @@ func (d *ProofDecoder) Reset() {
 	d.piop.BOOD = nil
 	d.piop.QcpEvals = nil
 	d.piop.BEvals = nil
+	d.piop.PairedGateEvals = nil
 	d.piop.Lookup = nil
 	clear(d.lookup.QueryLayers)
 	d.lookup.QueryLayers = d.lookup.QueryLayers[:0]
@@ -348,17 +350,18 @@ func (a *proofArena) allocQueries(n int) []whir.Query {
 // calls. A ProofDecoder is not safe for concurrent use, and the returned *Proof
 // shares memory with the decoder until the next Decode call.
 type ProofDecoder struct {
-	proof         Proof
-	piop          piop.Proof
-	lookup        piop.LookupProof
-	opening       whir.Proof
-	wCommit       [len(whir.Digest{})]byte
-	bCommits      [piop.MaxCommitments][len(whir.Digest{})]byte
-	bCommitSlices [piop.MaxCommitments][]byte
-	bOOD          [piop.MaxCommitments]fr.Element
-	qcpEvals      [piop.MaxCommitments]fr.Element
-	bEvals        [piop.MaxCommitments]fr.Element
-	arena         proofArena
+	proof           Proof
+	piop            piop.Proof
+	lookup          piop.LookupProof
+	opening         whir.Proof
+	wCommit         [len(whir.Digest{})]byte
+	bCommits        [piop.MaxCommitments][len(whir.Digest{})]byte
+	bCommitSlices   [piop.MaxCommitments][]byte
+	bOOD            [piop.MaxCommitments]fr.Element
+	qcpEvals        [piop.MaxCommitments]fr.Element
+	bEvals          [piop.MaxCommitments]fr.Element
+	pairedGateEvals [8]fr.Element
+	arena           proofArena
 }
 
 const (
@@ -622,7 +625,7 @@ func (r *reader) rounds() [][]fr.Element {
 
 func (r *reader) header(magic [4]byte) byte {
 	r.bytes(r.buf[:5])
-	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV9)) {
+	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV9 && r.buf[4] != versionV11)) {
 		r.fail("wrong magic or version")
 
 		return 0
@@ -633,7 +636,7 @@ func (r *reader) header(magic [4]byte) byte {
 
 func (r *reader) headerKey(magic [4]byte) byte {
 	r.bytes(r.buf[:5])
-	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV8 && r.buf[4] != versionV9 && r.buf[4] != versionV10)) {
+	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV8 && r.buf[4] != versionV9 && r.buf[4] != versionV10 && r.buf[4] != versionV11)) {
 		r.fail("wrong magic or version")
 
 		return 0
@@ -649,10 +652,10 @@ func (vk *VerifyingKey) write(w *writer, ver byte) {
 	w.u32(vk.NumVars)
 	w.u32(vk.NbPublic)
 	w.u32(int(vk.Regime))
-	if ver == versionV8 || ver == versionV9 || ver == versionV10 {
+	if ver == versionV8 || ver == versionV9 || ver == versionV10 || ver == versionV11 {
 		w.u32(vk.EffectiveLogInvRate())
 	}
-	if ver == versionV9 || ver == versionV10 {
+	if ver == versionV9 || ver == versionV10 || ver == versionV11 {
 		w.u32(vk.MaxFinalVars)
 	}
 	w.bytes(vk.Circuit[:])
@@ -665,13 +668,13 @@ func (vk *VerifyingKey) write(w *writer, ver byte) {
 		}
 	case versionV7:
 		w.u32(vk.LookupTableVars)
-	case versionV8, versionV9, versionV10:
+	case versionV8, versionV9, versionV10, versionV11:
 		switch {
 		case vk.LookupTableVars > 0:
 			w.u32(2)
 			w.u32(vk.LookupTableVars)
-			if ver == versionV10 {
-				w.u32(vk.LookupQueryVars)
+			if ver == versionV10 || ver == versionV11 {
+				w.u32(vk.EffectiveLookupQueryVars())
 			}
 		case len(vk.CommitmentConstraintIndexes) > 0:
 			w.u32(1)
@@ -689,7 +692,8 @@ func (vk *VerifyingKey) read(r *reader, ver byte) {
 	vk.NumVars = r.u32(MaxLogSize)
 	vk.NbPublic = r.u32(1 << MaxLogSize)
 	vk.Regime = Regime(r.u32(int(Capacity)))
-	if ver == versionV8 || ver == versionV9 || ver == versionV10 {
+	vk.PairedGate = ver == versionV11
+	if ver == versionV8 || ver == versionV9 || ver == versionV10 || ver == versionV11 {
 		vk.LogInvRate = r.u32(MaxLogInvRate)
 		if r.err == nil && vk.LogInvRate < MinLogInvRate {
 			r.fail("v%d LogInvRate out of range [%d, %d]", ver, MinLogInvRate, MaxLogInvRate)
@@ -700,7 +704,7 @@ func (vk *VerifyingKey) read(r *reader, ver byte) {
 	} else {
 		vk.LogInvRate = DefaultLogInvRate
 	}
-	if ver == versionV9 || ver == versionV10 {
+	if ver == versionV9 || ver == versionV10 || ver == versionV11 {
 		vk.MaxFinalVars = r.u32(whir.MaxFinalVars)
 		if r.err == nil && ver == versionV9 && vk.MaxFinalVars < 1 {
 			r.fail("v9 MaxFinalVars out of range [1, %d]", whir.MaxFinalVars)
@@ -715,7 +719,7 @@ func (vk *VerifyingKey) read(r *reader, ver byte) {
 	}
 	readComms := ver == versionV6
 	readLookups := ver == versionV7
-	if (ver == versionV8 || ver == versionV9 || ver == versionV10) && r.err == nil {
+	if (ver == versionV8 || ver == versionV9 || ver == versionV10 || ver == versionV11) && r.err == nil {
 		mode := r.u32(2)
 		readComms = mode == 1
 		readLookups = mode == 2
@@ -747,10 +751,13 @@ func (vk *VerifyingKey) read(r *reader, ver byte) {
 		if r.err == nil && (vk.LookupTableVars < 1 || vk.LookupTableVars > vk.NumVars-2) {
 			r.fail("LookupTableVars out of range [1, NumVars-2]")
 		}
-		if ver == versionV10 && r.err == nil {
+		if (ver == versionV10 || ver == versionV11) && r.err == nil {
 			vk.LookupQueryVars = r.u32(MaxLogSize)
-			if r.err == nil && (vk.LookupQueryVars < 1 || vk.LookupQueryVars >= vk.NumVars) {
+			if r.err == nil && ver == versionV10 && (vk.LookupQueryVars < 1 || vk.LookupQueryVars >= vk.NumVars) {
 				r.fail("v10 LookupQueryVars out of range [1, NumVars-1]")
+			}
+			if r.err == nil && ver == versionV11 && (vk.LookupQueryVars < 1 || vk.LookupQueryVars > vk.NumVars) {
+				r.fail("v11 LookupQueryVars out of range [1, NumVars]")
 			}
 		} else {
 			vk.LookupQueryVars = vk.NumVars
@@ -759,8 +766,8 @@ func (vk *VerifyingKey) read(r *reader, ver byte) {
 			r.fail("lookup table too small for CBIP pad")
 		}
 	} else if r.err == nil {
-		if ver == versionV10 {
-			r.fail("v10 verifying key must enable native lookups")
+		if ver == versionV10 || ver == versionV11 {
+			r.fail("v%d verifying key must enable native lookups", ver)
 		}
 		if r.err == nil && (vk.NumVars < 1 || (1<<vk.NumVars) < piop.PadSize(vk.NumVars)+piop.MinHidingSlots) {
 			r.fail("NumVars %d too small for CBIP pad", vk.NumVars)
@@ -790,6 +797,8 @@ func (vk *VerifyingKey) WriteTo(out io.Writer) (int64, error) {
 	subQuery := vk.LookupTableVars > 0 && vk.LookupQueryVars > 0 && vk.LookupQueryVars < vk.NumVars
 	ver := byte(version)
 	switch {
+	case vk.PairedGate:
+		ver = versionV11
 	case subQuery:
 		ver = versionV10
 	case vk.MaxFinalVars > 0:
@@ -855,15 +864,25 @@ func (pk *ProvingKey) WriteTo(out io.Writer) (int64, error) {
 	if hasLookups {
 		n := 1 << idx.NumVars
 		nT := 1 << idx.LookupTableVars
-		if idx.NbLookupQueries == 0 || len(idx.LookupSrc) != idx.NbLookupQueries ||
+		if idx.NbLookupQueries == 0 ||
 			len(idx.QLuSel) != n || len(idx.QLuTID) != n ||
 			len(idx.TableID) != nT || len(idx.TableKey) != nT || len(idx.TableVal) != nT {
+			return 0, ErrInvalidKey
+		}
+		if idx.PairedGate {
+			if len(idx.QLA) != n || len(idx.QRB) != n || len(idx.QOC) != n || len(idx.QD) != n ||
+				len(idx.SlotVar) != 4*n || len(idx.LookupRows) != idx.NbLookupQueries {
+				return 0, ErrInvalidKey
+			}
+		} else if len(idx.LookupSrc) != idx.NbLookupQueries {
 			return 0, ErrInvalidKey
 		}
 	}
 	subQuery := pk.Vk.LookupTableVars > 0 && pk.Vk.LookupQueryVars > 0 && pk.Vk.LookupQueryVars < pk.Vk.NumVars
 	ver := byte(version)
 	switch {
+	case pk.Vk.PairedGate:
+		ver = versionV11
 	case subQuery:
 		ver = versionV10
 	case pk.Vk.MaxFinalVars > 0:
@@ -892,7 +911,7 @@ func (pk *ProvingKey) WriteTo(out io.Writer) (int64, error) {
 		}
 	}
 	if hasLookups {
-		if ver == versionV10 {
+		if ver == versionV10 || ver == versionV11 {
 			w.u32(idx.SCSUsed())
 		}
 		w.u32(idx.NbLookupQueries)
@@ -901,11 +920,36 @@ func (pk *ProvingKey) WriteTo(out io.Writer) (int64, error) {
 				w.elem(&t[i])
 			}
 		}
-		for _, src := range idx.LookupSrc {
-			w.u32(int(src[0] >> 30))
-			w.u32(int(src[0] & 0x3fffffff))
-			w.u32(int(src[1] >> 30))
-			w.u32(int(src[1] & 0x3fffffff))
+		if ver == versionV11 {
+			for _, t := range []polynomial.MultiLin{idx.QLA, idx.QRB, idx.QOC, idx.QD} {
+				for i := range t {
+					w.elem(&t[i])
+				}
+			}
+			w.u32(idx.NbOrigWires)
+			for _, sv := range idx.SlotVar {
+				w.u32(int(sv + 1)) // 0 encodes -1 (unwired)
+			}
+			w.u32(len(idx.SynthOps))
+			for i := range idx.SynthOps {
+				op := &idx.SynthOps[i]
+				w.u32(int(op.Dst))
+				w.u32(len(op.Srcs))
+				for k := range op.Srcs {
+					w.u32(int(op.Srcs[k]))
+					w.elem(&op.Coefs[k])
+				}
+			}
+			for _, lr := range idx.LookupRows {
+				w.u32(int(lr))
+			}
+		} else {
+			for _, src := range idx.LookupSrc {
+				w.u32(int(src[0] >> 30))
+				w.u32(int(src[0] & 0x3fffffff))
+				w.u32(int(src[1] >> 30))
+				w.u32(int(src[1] & 0x3fffffff))
+			}
 		}
 	}
 	w.flush()
@@ -958,7 +1002,14 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 	}
 	if hasLookups && r.err == nil {
 		var scsUsed, nbQueries int
-		if ver == versionV10 {
+		switch ver {
+		case versionV11:
+			scsUsed = r.u32(1 << MaxLogSize)
+			nbQueries = r.u32(n)
+			if r.err == nil && nbQueries == 0 {
+				r.fail("v11 proving key must have at least one lookup query")
+			}
+		case versionV10:
 			qOff := n - (1 << vk.LookupQueryVars)
 			scsUsed = r.u32(qOff)
 			nbQueries = r.u32((1 << vk.LookupQueryVars) - piop.MinLookupRandomRows)
@@ -971,7 +1022,7 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 			if r.err == nil && idx.Used != qOff+nbQueries {
 				r.fail("v10 proving key Used=%d does not match qOff+nbQueries=%d", idx.Used, qOff+nbQueries)
 			}
-		} else {
+		default:
 			nbQueries = r.u32(idx.Used - vk.NbPublic)
 			if r.err == nil && nbQueries == 0 {
 				r.fail("v7 proving key must have at least one lookup query")
@@ -984,6 +1035,7 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 		if r.err == nil {
 			idx.LookupTableVars = vk.LookupTableVars
 			idx.LookupQueryVars = vk.EffectiveLookupQueryVars()
+			idx.PairedGate = vk.PairedGate
 			idx.NbSCSRows = scsUsed
 			idx.NbLookupQueries = nbQueries
 			nT := 1 << vk.LookupTableVars
@@ -992,7 +1044,40 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 			idx.TableID = r.elemsN(nT)
 			idx.TableKey = r.elemsN(nT)
 			idx.TableVal = r.elemsN(nT)
-			if r.err == nil {
+			if ver == versionV11 && r.err == nil {
+				idx.QLA = r.elemsN(n)
+				idx.QRB = r.elemsN(n)
+				idx.QOC = r.elemsN(n)
+				idx.QD = r.elemsN(n)
+				idx.NbOrigWires = r.u32(1 << MaxLogSize)
+				slotVar := make([]int32, 4*n)
+				maxWire := 1 << MaxLogSize
+				for i := 0; i < 4*n && r.err == nil; i++ {
+					slotVar[i] = int32(r.u32(maxWire)) - 1 //nolint:gosec // bounded by maxWire
+				}
+				idx.SlotVar = slotVar
+				nbOps := r.u32(4 * n)
+				if r.err == nil && nbOps > 0 {
+					ops := make([]piop.SynthLinearOp, nbOps)
+					for i := 0; i < nbOps && r.err == nil; i++ {
+						dst := int32(r.u32(maxWire)) //nolint:gosec // bounded by maxWire
+						nbSrc := r.u32(16)
+						srcs := make([]int32, nbSrc)
+						coefs := make([]fr.Element, nbSrc)
+						for k := 0; k < nbSrc && r.err == nil; k++ {
+							srcs[k] = int32(r.u32(maxWire)) //nolint:gosec // bounded by maxWire
+							r.elem(&coefs[k])
+						}
+						ops[i] = piop.SynthLinearOp{Dst: dst, Srcs: srcs, Coefs: coefs}
+					}
+					idx.SynthOps = ops
+				}
+				luRows := make([]int32, nbQueries)
+				for i := 0; i < nbQueries && r.err == nil; i++ {
+					luRows[i] = int32(r.u32(n - 1)) //nolint:gosec // bounded by n-1
+				}
+				idx.LookupRows = luRows
+			} else if r.err == nil {
 				idx.LookupSrc = make([][2]uint32, nbQueries)
 				for i := 0; i < nbQueries && r.err == nil; i++ {
 					kCol := r.u32(2)
@@ -1458,8 +1543,11 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	}
 	hasComms := numComms > 0
 	hasLookups := p.Lookup != nil
+	hasPaired := p.PairedGateEvals != nil
 	ver := byte(version)
 	switch {
+	case hasPaired:
+		ver = versionV11
 	case hasOctopus:
 		ver = versionV9
 	case hasLookups:
@@ -1469,7 +1557,19 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	}
 	w := &writer{w: out}
 	w.bytes(append(magicProof[:], ver))
-	if ver == versionV9 {
+	switch ver {
+	case versionV11:
+		flags := 0
+		if hasLookups {
+			flags |= 2
+		} else if hasComms {
+			flags |= 1
+		}
+		if hasOctopus {
+			flags |= 4
+		}
+		w.u32(flags)
+	case versionV9:
 		switch {
 		case hasLookups:
 			w.u32(2)
@@ -1494,6 +1594,11 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	w.rounds(p.Gate)
 	for i := range p.GateEvals {
 		w.elem(&p.GateEvals[i])
+	}
+	if hasPaired {
+		for i := range p.PairedGateEvals {
+			w.elem(&p.PairedGateEvals[i])
+		}
 	}
 	if hasComms {
 		for d := range numComms {
@@ -1598,6 +1703,7 @@ func (d *ProofDecoder) decode(raw []byte, stdLeaves bool) (*Proof, int64, error)
 	d.piop.BOOD = nil
 	d.piop.QcpEvals = nil
 	d.piop.BEvals = nil
+	d.piop.PairedGateEvals = nil
 	d.piop.Lookup = nil
 	d.lookup.QueryLayers = d.lookup.QueryLayers[:0]
 	d.lookup.TableLayers = d.lookup.TableLayers[:0]
@@ -1654,9 +1760,16 @@ func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *Proof
 	ver := r.header(magicProof)
 
 	isOctopus := ver == versionV9
+	hasPaired := ver == versionV11
 	hasComms := ver == versionV6
 	hasLookups := ver == versionV7
-	if isOctopus && r.err == nil {
+	if hasPaired && r.err == nil {
+		flags := r.u32(7)
+		mode := flags & 3
+		hasComms = mode == 1
+		hasLookups = mode == 2
+		isOctopus = (flags & 4) != 0
+	} else if isOctopus && r.err == nil {
 		mode := r.u32(2)
 		hasComms = mode == 1
 		hasLookups = mode == 2
@@ -1701,6 +1814,18 @@ func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *Proof
 	p.Gate = r.rounds()
 	for i := range p.GateEvals {
 		r.elem(&p.GateEvals[i])
+	}
+	if hasPaired && r.err == nil {
+		if dec != nil {
+			p.PairedGateEvals = &dec.pairedGateEvals
+		} else {
+			p.PairedGateEvals = new([8]fr.Element)
+		}
+		for i := range p.PairedGateEvals {
+			r.elem(&p.PairedGateEvals[i])
+		}
+	} else {
+		p.PairedGateEvals = nil
 	}
 	if hasComms && r.err == nil {
 		if dec != nil {

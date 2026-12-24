@@ -97,7 +97,19 @@ type Index struct {
 	TableID         polynomial.MultiLin // 2^k_T: preprocessed flat table IDs
 	TableKey        polynomial.MultiLin // 2^k_T: preprocessed flat table keys
 	TableVal        polynomial.MultiLin // 2^k_T: preprocessed flat table values
-	LookupSrc       [][2]uint32         // NbLookupQueries entries: packed (col<<30)|row for [Key, Val]
+	LookupSrc       [][2]uint32         // NbLookupQueries entries: packed (col<<30)|row for [Key, Val] (unpacked mode)
+
+	// PairedGate (M2+M3) extended gate selectors and prover-only witness scatter plan
+	// (populated iff PairedGate == true).
+	PairedGate  bool                // true when M2 (x ⊕ 1) + M3 (d = col3) gate is active
+	QLA         polynomial.MultiLin // 2^μ: coefficient on a(x ⊕ 1)
+	QRB         polynomial.MultiLin // 2^μ: coefficient on b(x ⊕ 1)
+	QOC         polynomial.MultiLin // 2^μ: coefficient on c(x ⊕ 1)
+	QD          polynomial.MultiLin // 2^μ: coefficient on d(x) = col3(x)
+	NbOrigWires int                 // number of original SparseR1CS wires before SynthOps
+	SlotVar     []int32             // 4*n: variable ID (>= 0) or -1 (unwired/random)
+	SynthOps    []SynthLinearOp     // topological synthetic linear accumulator wires
+	LookupRows  []int32             // NbLookupQueries: row index of each lookup query in PairedGate mode
 
 	// O(1) lookup helpers derived from (TableID, TableKey, TableVal) via InitLookupTables.
 	tableOffsets []int    // 1-based by TableID
@@ -184,6 +196,17 @@ func NewIndexWithLookups(spr *cs.SparseR1CS, spec *nativelookup.Spec, minRows in
 			used = qOff + nbQueries
 		} else {
 			qOff = scsUsed
+		}
+
+		// Try M2+M3 paired-row packing to shrink NumVars by 1 (e.g., μ = 16 -> 15),
+		// never shrinking below the caller's minRows contract.
+		unpackedMu := bits.TrailingZeros(uint(n))
+		if unpackedMu >= 14 && (1<<(unpackedMu-1)) >= minRows {
+			if packedIdx, ok, perr := tryPackPairedIndex(spr, spec, unpackedMu-1, kT); perr != nil {
+				return nil, perr
+			} else if ok {
+				return packedIdx, nil
+			}
 		}
 	}
 
@@ -563,6 +586,33 @@ func (idx *Index) PadSlots() []int {
 // unwired/random rows of a, b, c and the remaining rows of the fourth column.
 func (idx *Index) RandomSlots() []int {
 	n := 1 << idx.NumVars
+	occupied := make([]bool, n)
+	for _, r := range PadRowsWithLookupsAndQuery(idx.NumVars, idx.LookupTableVars, idx.EffectiveLookupQueryVars()) {
+		occupied[r] = true
+	}
+	if idx.LookupTableVars > 0 {
+		nT := 1 << idx.LookupTableVars
+		for j := range nT {
+			occupied[MultRow(idx.NumVars, idx.LookupTableVars, j)] = true
+		}
+	}
+	if idx.PairedGate {
+		var out []int
+		for col := range 3 {
+			for i := range n {
+				if idx.SlotVar[col*n+i] < 0 {
+					out = append(out, col*n+i)
+				}
+			}
+		}
+		for i := range n {
+			if !occupied[i] && idx.SlotVar[3*n+i] < 0 {
+				out = append(out, 3*n+i)
+			}
+		}
+
+		return out
+	}
 	scsUsed := idx.SCSUsed()
 	qOff := idx.LookupQueryOffset()
 	var out []int
@@ -574,16 +624,6 @@ func (idx *Index) RandomSlots() []int {
 		}
 		for i := idx.Used; i < n; i++ {
 			out = append(out, col*n+i)
-		}
-	}
-	occupied := make([]bool, n)
-	for _, r := range PadRowsWithLookupsAndQuery(idx.NumVars, idx.LookupTableVars, idx.EffectiveLookupQueryVars()) {
-		occupied[r] = true
-	}
-	if idx.LookupTableVars > 0 {
-		nT := 1 << idx.LookupTableVars
-		for j := range nT {
-			occupied[MultRow(idx.NumVars, idx.LookupTableVars, j)] = true
 		}
 	}
 	for i := range n {
@@ -610,7 +650,11 @@ func (idx *Index) InitLookupTables() error {
 	if len(idx.TableID) != nT || len(idx.TableKey) != nT || len(idx.TableVal) != nT {
 		return errors.New("hyperplonk: lookup flat tables have wrong length")
 	}
-	if len(idx.LookupSrc) != idx.NbLookupQueries {
+	if idx.PairedGate {
+		if len(idx.LookupRows) != idx.NbLookupQueries {
+			return errors.New("hyperplonk: paired lookup row count mismatch")
+		}
+	} else if len(idx.LookupSrc) != idx.NbLookupQueries {
 		return errors.New("hyperplonk: lookup source count mismatch")
 	}
 
@@ -661,31 +705,61 @@ func (idx *Index) InitLookupTables() error {
 		}
 	}
 
-	qOff := idx.LookupQueryOffset()
-	for row := range qOff {
-		if !idx.QLuSel[row].IsZero() {
-			return errors.Errorf("hyperplonk: non-lookup row %d has non-zero QLuSel", row)
-		}
-	}
-	for row := qOff + idx.NbLookupQueries; row < len(idx.QLuSel); row++ {
-		if !idx.QLuSel[row].IsZero() {
-			return errors.Errorf("hyperplonk: padding row %d has non-zero QLuSel", row)
-		}
-	}
 	queryTIDs := make([]uint32, idx.NbLookupQueries)
-	for i := range idx.NbLookupQueries {
-		row := qOff + i
-		if !idx.QLuSel[row].IsOne() {
-			return errors.Errorf("hyperplonk: lookup query row %d does not have QLuSel == 1", row)
+	if idx.PairedGate {
+		isLuRow := make([]bool, n)
+		for i, r32 := range idx.LookupRows {
+			row := int(r32)
+			if row < 0 || row >= n {
+				return errors.Errorf("hyperplonk: paired lookup row %d out of range", row)
+			}
+			if isLuRow[row] {
+				return errors.Errorf("hyperplonk: duplicate paired lookup row %d", row)
+			}
+			isLuRow[row] = true
+			if !idx.QLuSel[row].IsOne() {
+				return errors.Errorf("hyperplonk: lookup query row %d does not have QLuSel == 1", row)
+			}
+			if !idx.QLuTID[row].IsUint64() {
+				return errors.Errorf("hyperplonk: lookup query row %d has invalid QLuTID", row)
+			}
+			tid := idx.QLuTID[row].Uint64()
+			if tid == 0 || tid >= uint64(len(tableOffsets)) {
+				return errors.Errorf("hyperplonk: lookup query row %d references unknown table ID %d", row, tid)
+			}
+			queryTIDs[i] = uint32(tid) //nolint:gosec // bounded by len(tableOffsets) <= nT
 		}
-		if !idx.QLuTID[row].IsUint64() {
-			return errors.Errorf("hyperplonk: lookup query row %d has invalid QLuTID", row)
+		for row := range n {
+			if !isLuRow[row] && !idx.QLuSel[row].IsZero() {
+				return errors.Errorf("hyperplonk: non-lookup row %d has non-zero QLuSel", row)
+			}
 		}
-		tid := idx.QLuTID[row].Uint64()
-		if tid == 0 || tid >= uint64(len(tableOffsets)) {
-			return errors.Errorf("hyperplonk: lookup query row %d references unknown table ID %d", row, tid)
+	} else {
+		qOff := idx.LookupQueryOffset()
+		for row := range qOff {
+			if !idx.QLuSel[row].IsZero() {
+				return errors.Errorf("hyperplonk: non-lookup row %d has non-zero QLuSel", row)
+			}
 		}
-		queryTIDs[i] = uint32(tid) //nolint:gosec // bounded by len(tableOffsets) <= nT
+		for row := qOff + idx.NbLookupQueries; row < len(idx.QLuSel); row++ {
+			if !idx.QLuSel[row].IsZero() {
+				return errors.Errorf("hyperplonk: padding row %d has non-zero QLuSel", row)
+			}
+		}
+		for i := range idx.NbLookupQueries {
+			row := qOff + i
+			if !idx.QLuSel[row].IsOne() {
+				return errors.Errorf("hyperplonk: lookup query row %d does not have QLuSel == 1", row)
+			}
+			if !idx.QLuTID[row].IsUint64() {
+				return errors.Errorf("hyperplonk: lookup query row %d has invalid QLuTID", row)
+			}
+			tid := idx.QLuTID[row].Uint64()
+			if tid == 0 || tid >= uint64(len(tableOffsets)) {
+				return errors.Errorf("hyperplonk: lookup query row %d references unknown table ID %d", row, tid)
+			}
+			queryTIDs[i] = uint32(tid) //nolint:gosec // bounded by len(tableOffsets) <= nT
+		}
 	}
 
 	idx.tableOffsets = tableOffsets
@@ -1083,6 +1157,15 @@ func (idx *Index) ComputeDigest() [sha256.Size]byte {
 			h.Write(u64[:])
 		}
 		for _, t := range []polynomial.MultiLin{idx.QLuSel, idx.QLuTID, idx.TableID, idx.TableKey, idx.TableVal} {
+			for i := range t {
+				b := t[i].Bytes()
+				h.Write(b[:])
+			}
+		}
+	}
+	if idx.PairedGate {
+		h.Write([]byte("gnark/hyperplonk/bn254/index/paired/v1"))
+		for _, t := range []polynomial.MultiLin{idx.QLA, idx.QRB, idx.QOC, idx.QD} {
 			for i := range t {
 				b := t[i].Bytes()
 				h.Write(b[:])

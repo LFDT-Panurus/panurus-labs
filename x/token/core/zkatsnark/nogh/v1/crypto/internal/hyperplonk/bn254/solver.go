@@ -213,19 +213,19 @@ func canFastSolve(spr *cs.SparseR1CS) bool {
 	return true
 }
 
-// fastSolveSparseR1CS solves spr into pooled scratch buffers (l, r, o) of
-// length scsUsed = len(spr.Public) + spr.GetNbConstraints(), avoiding gnark's
-// per-call ~12.5 MB allocations and goroutine/channel dispatch overhead.
-// Caller MUST call release(lroCleared) after copying l, r, o into wSlab.
-func fastSolveSparseR1CS(spr *cs.SparseR1CS, idx *piop.Index, witness fr.Vector, scsUsed int) (l, r, o []fr.Element, release func(lroCleared bool), err error) {
+// fastSolveSparseR1CSWithValues solves spr into pooled scratch buffers
+// (values, l, r, o), avoiding gnark's per-call ~12.5 MB allocations and
+// goroutine/channel dispatch overhead. Caller MUST call release(lroCleared)
+// after copying the wire values into wSlab.
+func fastSolveSparseR1CSWithValues(spr *cs.SparseR1CS, idx *piop.Index, witness fr.Vector, scsUsed int) (values, l, r, o []fr.Element, release func(lroCleared bool), err error) {
 	nbPub := len(spr.Public)
 	nbWires := nbPub + len(spr.Secret) + spr.NbInternalVariables
 	expectedWitness := nbPub + len(spr.Secret)
 	if len(witness) != expectedWitness {
-		return nil, nil, nil, nil, errors.Errorf("hyperplonk: invalid witness size, got %d, expected %d", len(witness), expectedWitness)
+		return nil, nil, nil, nil, nil, errors.Errorf("hyperplonk: invalid witness size, got %d, expected %d", len(witness), expectedWitness)
 	}
 	if scsUsed < nbPub+spr.GetNbConstraints() {
-		return nil, nil, nil, nil, errors.New("hyperplonk: scsUsed smaller than constraint system")
+		return nil, nil, nil, nil, nil, errors.New("hyperplonk: scsUsed smaller than constraint system")
 	}
 
 	var hintFuncs map[csolver.HintID]csolver.Hint
@@ -253,12 +253,12 @@ func fastSolveSparseR1CS(spr *cs.SparseR1CS, idx *piop.Index, witness fr.Vector,
 		if hintFuncs == nil {
 			cfg, cerr := csolver.NewConfig()
 			if cerr != nil {
-				return nil, nil, nil, nil, cerr
+				return nil, nil, nil, nil, nil, cerr
 			}
 			hintFuncs = cfg.HintFunctions
 		}
 		if _, ok := hintFuncs[hID]; !ok {
-			return nil, nil, nil, nil, errors.Errorf("hyperplonk: solver missing hint %s", hName)
+			return nil, nil, nil, nil, nil, errors.Errorf("hyperplonk: solver missing hint %s", hName)
 		}
 	}
 
@@ -288,8 +288,13 @@ func fastSolveSparseR1CS(spr *cs.SparseR1CS, idx *piop.Index, witness fr.Vector,
 		}
 	}
 
-	sc := getSCSScratch(nbWires, scsUsed)
-	values := sc.values
+	skipLRO := idx != nil && idx.PairedGate
+	lroLen := scsUsed
+	if skipLRO {
+		lroLen = 0
+	}
+	sc := getSCSScratch(nbWires, lroLen)
+	values = sc.values
 	solved := sc.solved
 	lOut, rOut, oOut := sc.l, sc.r, sc.o
 
@@ -298,14 +303,16 @@ func fastSolveSparseR1CS(spr *cs.SparseR1CS, idx *piop.Index, witness fr.Vector,
 		solved[i] = true
 	}
 
-	var s0 fr.Element
-	if len(values) > 0 {
-		s0 = values[0]
-	}
-	for i := range nbPub {
-		lOut[i] = values[i]
-		rOut[i] = s0
-		oOut[i] = s0
+	if !skipLRO {
+		var s0 fr.Element
+		if len(values) > 0 {
+			s0 = values[0]
+		}
+		for i := range nbPub {
+			lOut[i] = values[i]
+			rOut[i] = s0
+			oOut[i] = s0
+		}
 	}
 
 	coeffs := spr.Coefficients
@@ -390,8 +397,10 @@ func fastSolveSparseR1CS(spr *cs.SparseR1CS, idx *piop.Index, witness fr.Vector,
 			}
 			values[xc] = a
 			solved[xc] = true
-			row := nbPub + int(cID)
-			lOut[row], rOut[row], oOut[row] = values[xa], values[xb], values[xc]
+			if !skipLRO {
+				row := nbPub + int(cID)
+				lOut[row], rOut[row], oOut[row] = values[xa], values[xb], values[xc]
+			}
 
 		case bpKindMul:
 			xa, xb, xc := cd[0], cd[1], cd[2]
@@ -399,8 +408,10 @@ func fastSolveSparseR1CS(spr *cs.SparseR1CS, idx *piop.Index, witness fr.Vector,
 			m.Mul(&m, &values[xb])
 			values[xc] = m
 			solved[xc] = true
-			row := nbPub + int(cID)
-			lOut[row], rOut[row], oOut[row] = values[xa], values[xb], values[xc]
+			if !skipLRO {
+				row := nbPub + int(cID)
+				lOut[row], rOut[row], oOut[row] = values[xa], values[xb], values[xc]
+			}
 
 		case bpKindBool:
 			xa := cd[0]
@@ -411,8 +422,10 @@ func fastSolveSparseR1CS(spr *cs.SparseR1CS, idx *piop.Index, witness fr.Vector,
 			if !v.IsZero() {
 				return errors.Errorf("hyperplonk: boolean constraint %d failed", cID)
 			}
-			row := nbPub + int(cID)
-			lOut[row], rOut[row], oOut[row] = values[xa], values[xa], values[0]
+			if !skipLRO {
+				row := nbPub + int(cID)
+				lOut[row], rOut[row], oOut[row] = values[xa], values[xa], values[0]
+			}
 
 		case bpKindGeneric:
 			xa, xb, xc := cd[0], cd[1], cd[2]
@@ -469,8 +482,10 @@ func fastSolveSparseR1CS(spr *cs.SparseR1CS, idx *piop.Index, witness fr.Vector,
 					}
 				}
 			}
-			row := nbPub + int(cID)
-			lOut[row], rOut[row], oOut[row] = values[xa], values[xb], values[xc]
+			if !skipLRO {
+				row := nbPub + int(cID)
+				lOut[row], rOut[row], oOut[row] = values[xa], values[xb], values[xc]
+			}
 
 		case bpKindBatchInv:
 			n := int(cd[1])
@@ -751,7 +766,7 @@ func fastSolveSparseR1CS(spr *cs.SparseR1CS, idx *piop.Index, witness fr.Vector,
 			if firstErr != nil {
 				putSCSScratch(sc, false)
 
-				return nil, nil, nil, nil, firstErr
+				return nil, nil, nil, nil, nil, firstErr
 			}
 
 			continue
@@ -760,12 +775,38 @@ func fastSolveSparseR1CS(spr *cs.SparseR1CS, idx *piop.Index, witness fr.Vector,
 			if ierr := execInstr(iID, serialWS); ierr != nil {
 				putSCSScratch(sc, false)
 
-				return nil, nil, nil, nil, ierr
+				return nil, nil, nil, nil, nil, ierr
 			}
 		}
 	}
 
-	return lOut, rOut, oOut, func(lroCleared bool) { putSCSScratch(sc, lroCleared) }, nil
+	return values, lOut, rOut, oOut, func(lroCleared bool) { putSCSScratch(sc, lroCleared) }, nil
+}
+
+// extractWireValuesFromSolution reconstructs the flat wire-value slice from a
+// gnark SparseR1CSSolution (L, R, O) when the generic fallback solver is used
+// on a PairedGate index.
+func extractWireValuesFromSolution(spr *cs.SparseR1CS, full fr.Vector, sol *cs.SparseR1CSSolution) []fr.Element {
+	nbPub := len(spr.Public)
+	nbWires := max(nbPub+len(spr.Secret)+spr.NbInternalVariables, 1)
+	vals := make([]fr.Element, nbWires)
+	copy(vals, full)
+	j := nbPub
+	it := spr.GetSparseR1CIterator()
+	for c := it.Next(); c != nil; c = it.Next() {
+		if int(c.XA) < nbWires {
+			vals[c.XA] = sol.L[j]
+		}
+		if int(c.XB) < nbWires {
+			vals[c.XB] = sol.R[j]
+		}
+		if int(c.XC) < nbWires {
+			vals[c.XC] = sol.O[j]
+		}
+		j++
+	}
+
+	return vals
 }
 
 const mathMaxUint32 = ^uint32(0)

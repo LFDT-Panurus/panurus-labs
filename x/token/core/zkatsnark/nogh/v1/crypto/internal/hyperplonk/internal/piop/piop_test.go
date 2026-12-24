@@ -8,6 +8,7 @@ package piop
 import (
 	"bytes"
 	"crypto/sha256"
+	"math/bits"
 	"sort"
 	"testing"
 
@@ -607,6 +608,181 @@ func TestOpenedValuesAreUniform(t *testing.T) {
 		}
 		t.Logf("%d constraints, 2^%d rows, %d random rows: %d opened values of w, rank %d", nb, idx.NumVars, n-idx.Used, len(rows), len(rows))
 	}
+}
+
+type pairedLinearLookupCircuit struct {
+	N         int
+	Q         int
+	Inputs    []frontend.Variable
+	Out       frontend.Variable `gnark:",public"`
+	collector *nativelookup.Collector
+}
+
+func (c *pairedLinearLookupCircuit) Define(api frontend.API) error {
+	nativelookup.AttachToAPI(api, c.collector)
+	vals := make([]uint64, 2048)
+	for i := range 2048 {
+		vals[i] = uint64((i*7 + 3) & 0xFF)
+	}
+	tbl := c.collector.RegisterTable("test_t11", vals)
+
+	acc := frontend.Variable(0)
+	// Linear chain of N additions over Inputs (creates linear constraints that
+	// collapse / pack cleanly via M2+M3 paired rows).
+	for i := range c.N {
+		a := c.Inputs[i%len(c.Inputs)]
+		b := c.Inputs[(i+1)%len(c.Inputs)]
+		d := c.Inputs[(i+2)%len(c.Inputs)]
+		s := api.Add(api.Mul(a, 2), api.Mul(b, 3), d)
+		acc = api.Add(acc, s)
+	}
+	// Q native lookup queries.
+	for i := range c.Q {
+		k := c.Inputs[i%len(c.Inputs)]
+		v := tbl.Lookup(api, k)
+		acc = api.Add(acc, v)
+	}
+	api.AssertIsEqual(acc, c.Out)
+
+	return nil
+}
+
+// TestOpenedValuesAreUniform_PairedGate checks that a PairedGate (M2+M3) index
+// with native lookups has full rank on its random slots (both all random slots
+// and the minimal MinPairedRandomRows + uniform col3 tail configuration),
+// ensuring all opened evaluations of W (including the 3 rFlip evaluations) are
+// jointly uniform and hide the witness.
+func TestOpenedValuesAreUniform_PairedGate(t *testing.T) {
+	const (
+		nIn = 16
+		N   = 9000 // ~9000+ linear SCS constraints -> unpackedMu = 14 -> packed mu = 13
+		Q   = 200
+	)
+	col := nativelookup.NewCollector()
+	circ := &pairedLinearLookupCircuit{
+		N:         N,
+		Q:         Q,
+		Inputs:    make([]frontend.Variable, nIn),
+		collector: col,
+	}
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, circ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := col.Spec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spr := ccs.(*cs.SparseR1CS)
+	idx, err := NewIndexWithLookups(spr, spec, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !idx.PairedGate {
+		t.Fatalf("expected PairedGate=true, got false (numVars=%d, used=%d)", idx.NumVars, idx.Used)
+	}
+	n := 1 << idx.NumVars
+	if n-idx.Used < MinPairedRandomRows {
+		t.Fatalf("only %d random rows (< %d)", n-idx.Used, MinPairedRandomRows)
+	}
+
+	assign := &pairedLinearLookupCircuit{
+		N:      N,
+		Q:      Q,
+		Inputs: make([]frontend.Variable, nIn),
+	}
+	var acc fr.Element
+	inVals := make([]fr.Element, nIn)
+	for i := range nIn {
+		inVals[i].SetUint64(uint64((i*11 + 5) & 0xFF))
+		assign.Inputs[i] = inVals[i]
+	}
+	var c2, c3 fr.Element
+	c2.SetUint64(2)
+	c3.SetUint64(3)
+	for i := range N {
+		var t0, t1 fr.Element
+		t0.Mul(&inVals[i%nIn], &c2)
+		t1.Mul(&inVals[(i+1)%nIn], &c3)
+		t0.Add(&t0, &t1)
+		t0.Add(&t0, &inVals[(i+2)%nIn])
+		acc.Add(&acc, &t0)
+	}
+	for i := range Q {
+		k := inVals[i%nIn].Uint64()
+		var v fr.Element
+		v.SetUint64((k*7 + 3) & 0xFF)
+		acc.Add(&acc, &v)
+	}
+	assign.Out = acc
+
+	w, err := frontend.NewWitness(assign, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, err := w.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, tables, _, err := Prove(spr, idx, w, hashCommit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, _, _, err := Verify(idx, pw.Vector().(fr.Vector), proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var rows [][]fr.Element
+	nT := 1 << idx.LookupTableVars
+	for _, c := range claims {
+		if c.Oracle != OracleW {
+			continue
+		}
+		// Skip the LogUp-GKR multiplicity sub-cube claim M(qT) (supported strictly
+		// on MultRow, disjoint from witness random slots; hidden by WHIR masking).
+		if !c.OOD && len(c.Point) == idx.LookupTableVars {
+			continue
+		}
+		row := make(polynomial.MultiLin, len(tables.W))
+		row[0].SetOne()
+		if c.OOD {
+			row.Eq(powers(c.Z, len(tables.W)))
+		} else {
+			row.Eq(c.Point)
+		}
+		rows = append(rows, row)
+	}
+	restrict := func(slots []int) [][]fr.Element {
+		out := make([][]fr.Element, len(rows))
+		for i, row := range rows {
+			for _, s := range slots {
+				out[i] = append(out[i], row[s])
+			}
+		}
+
+		return out
+	}
+
+	all := idx.RandomSlots()
+	if got := rank(restrict(all)); got != len(rows) {
+		t.Fatalf("PairedGate: %d opened values of w, rank %d on %d random slots", len(rows), got, len(all))
+	}
+
+	// Minimal random configuration: MinPairedRandomRows in a, b, c + uniform col3 tail.
+	var least []int
+	for col := range 3 {
+		for i := n - MinPairedRandomRows; i < n; i++ {
+			least = append(least, col*n+i)
+		}
+	}
+	for e := n/2 + nT; e < n; e++ {
+		least = append(least, 3*n+int(bits.Reverse(uint(e))>>(bits.UintSize-idx.NumVars)))
+	}
+	if got := rank(restrict(least)); got != len(rows) {
+		t.Fatalf("PairedGate minimal: rank %d of %d", got, len(rows))
+	}
+	t.Logf("PairedGate: 2^%d rows, %d random rows, %d opened values of w, full rank %d", idx.NumVars, n-idx.Used, len(rows), len(rows))
 }
 
 type chainCircuit struct {

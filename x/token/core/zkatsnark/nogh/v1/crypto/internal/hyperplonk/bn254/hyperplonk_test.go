@@ -1080,7 +1080,7 @@ func TestNativeLookupHVZKRank(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	forms, _, err := statementWithScratch(nil, claims, linear, tr.Challenge("constraints"), vk.NumVars, 0, vk.LookupTableVars, vk.EffectiveLookupQueryVars())
+	forms, _, err := statementWithScratch(nil, claims, linear, tr.Challenge("constraints"), vk.NumVars, 0, vk.LookupTableVars, vk.EffectiveLookupQueryVars(), vk.PairedGate)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1187,7 +1187,7 @@ func TestNativeLookupHVZKRank_LogInvRate1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	forms, _, err := statementWithScratch(nil, claims, linear, tr.Challenge("constraints"), vk.NumVars, 0, vk.LookupTableVars, vk.EffectiveLookupQueryVars())
+	forms, _, err := statementWithScratch(nil, claims, linear, tr.Challenge("constraints"), vk.NumVars, 0, vk.LookupTableVars, vk.EffectiveLookupQueryVars(), vk.PairedGate)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1513,4 +1513,191 @@ func TestMaxFinalVarsEndToEnd(t *testing.T) {
 			t.Fatalf("expected ~119 KiB proof size drop, got %.1f KiB", float64(drop)/1024)
 		}
 	})
+}
+
+type pairedLookupTestCircuit struct {
+	N         int
+	Q         int
+	Inputs    []frontend.Variable
+	Out       frontend.Variable `gnark:",public"`
+	collector *nativelookup.Collector
+}
+
+func (c *pairedLookupTestCircuit) Define(api frontend.API) error {
+	nativelookup.AttachToAPI(api, c.collector)
+	vals := make([]uint64, 2048)
+	for i := range 2048 {
+		vals[i] = uint64((i*7 + 3) & 0xFF)
+	}
+	tbl := c.collector.RegisterTable("test_t11_bn254", vals)
+
+	acc := frontend.Variable(0)
+	for i := range c.N {
+		a := c.Inputs[i%len(c.Inputs)]
+		b := c.Inputs[(i+1)%len(c.Inputs)]
+		d := c.Inputs[(i+2)%len(c.Inputs)]
+		s := api.Add(api.Mul(a, 2), api.Mul(b, 3), d)
+		acc = api.Add(acc, s)
+	}
+	for i := range c.Q {
+		k := c.Inputs[i%len(c.Inputs)]
+		v := tbl.Lookup(api, k)
+		acc = api.Add(acc, v)
+	}
+	api.AssertIsEqual(acc, c.Out)
+
+	return nil
+}
+
+// TestPairedGateRoundTripAndTamperRejection exercises the full BN254 HyperPlonk
+// lifecycle for a PairedGate (M2+M3) circuit: setup, prove, verify, versionV11
+// VK/PK/Proof serialization round-trip, and rejection of tampered PairedGateEvals
+// and tampered VK digest/root.
+func TestPairedGateRoundTripAndTamperRejection(t *testing.T) {
+	const (
+		nIn = 16
+		N   = 18000 // unpackedMu = 15 -> packed mu = 14 (uniformTail = 7168 >> WHIR blinding need)
+		Q   = 200
+	)
+	col := nativelookup.NewCollector()
+	circ := &pairedLookupTestCircuit{
+		N:         N,
+		Q:         Q,
+		Inputs:    make([]frontend.Variable, nIn),
+		collector: col,
+	}
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, circ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := col.Spec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spr := ccs.(*cs.SparseR1CS)
+
+	pk, vk, err := SetupWithOptions(spr, spec, SetupOptions{Regime: Johnson, LogInvRate: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !vk.PairedGate || !pk.index.PairedGate {
+		t.Fatalf("expected PairedGate=true, got vk=%v pk=%v (numVars=%d)", vk.PairedGate, pk.index.PairedGate, vk.NumVars)
+	}
+	if vk.NumVars != 14 {
+		t.Fatalf("expected packed NumVars=14, got %d", vk.NumVars)
+	}
+
+	assign := &pairedLookupTestCircuit{
+		N:      N,
+		Q:      Q,
+		Inputs: make([]frontend.Variable, nIn),
+	}
+	var acc fr.Element
+	inVals := make([]fr.Element, nIn)
+	for i := range nIn {
+		inVals[i].SetUint64(uint64((i*11 + 5) & 0xFF))
+		assign.Inputs[i] = inVals[i]
+	}
+	var c2, c3 fr.Element
+	c2.SetUint64(2)
+	c3.SetUint64(3)
+	for i := range N {
+		var t0, t1 fr.Element
+		t0.Mul(&inVals[i%nIn], &c2)
+		t1.Mul(&inVals[(i+1)%nIn], &c3)
+		t0.Add(&t0, &t1)
+		t0.Add(&t0, &inVals[(i+2)%nIn])
+		acc.Add(&acc, &t0)
+	}
+	for i := range Q {
+		k := inVals[i%nIn].Uint64()
+		var v fr.Element
+		v.SetUint64((k*7 + 3) & 0xFF)
+		acc.Add(&acc, &v)
+	}
+	assign.Out = acc
+
+	w, err := frontend.NewWitness(assign, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, err := w.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := pw.Vector().(fr.Vector)
+
+	proof, err := Prove(spr, pk, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(proof, vk, pub); err != nil {
+		t.Fatalf("verify fresh proof: %v", err)
+	}
+
+	// Round-trip VK, PK, and Proof through versionV11 serialization.
+	var vkBuf, pkBuf, proofBuf bytes.Buffer
+	if _, err := vk.WriteTo(&vkBuf); err != nil {
+		t.Fatalf("vk WriteTo: %v", err)
+	}
+	if _, err := pk.WriteTo(&pkBuf); err != nil {
+		t.Fatalf("pk WriteTo: %v", err)
+	}
+	if _, err := proof.WriteTo(&proofBuf); err != nil {
+		t.Fatalf("proof WriteTo: %v", err)
+	}
+
+	var vk2 VerifyingKey
+	if _, err := vk2.ReadFrom(&vkBuf); err != nil {
+		t.Fatalf("vk ReadFrom: %v", err)
+	}
+	var pk2 ProvingKey
+	if _, err := pk2.ReadFrom(&pkBuf); err != nil {
+		t.Fatalf("pk ReadFrom: %v", err)
+	}
+	var proof2 Proof
+	if _, err := proof2.ReadFrom(&proofBuf); err != nil {
+		t.Fatalf("proof ReadFrom: %v", err)
+	}
+	if !vk2.PairedGate || !pk2.index.PairedGate {
+		t.Fatalf("PairedGate lost after round-trip: vk=%v pk=%v", vk2.PairedGate, pk2.index.PairedGate)
+	}
+	if err := Verify(&proof2, &vk2, pub); err != nil {
+		t.Fatalf("verify round-tripped proof: %v", err)
+	}
+	proofFromPK2, err := Prove(spr, &pk2, w)
+	if err != nil {
+		t.Fatalf("prove with round-tripped pk: %v", err)
+	}
+	if err := Verify(proofFromPK2, &vk2, pub); err != nil {
+		t.Fatalf("verify proof from round-tripped pk: %v", err)
+	}
+
+	// Tamper rejection: every one of the 8 PairedGateEvals must be checked.
+	if proof2.PIOP.PairedGateEvals == nil {
+		t.Fatal("expected non-nil PairedGateEvals")
+	}
+	for i := range 8 {
+		bad := proof2
+		evals := *proof2.PIOP.PairedGateEvals
+		var one fr.Element
+		one.SetOne()
+		evals[i].Add(&evals[i], &one)
+		bad.PIOP.PairedGateEvals = &evals
+		if err := Verify(&bad, &vk2, pub); err == nil {
+			t.Fatalf("tampered PairedGateEvals[%d] was accepted", i)
+		}
+	}
+
+	// Tamper rejection: flipping VK.PairedGate or VK.Root must fail.
+	badVK := vk2
+	badVK.Root[0] ^= 0xFF
+	if err := Verify(&proof2, &badVK, pub); err == nil {
+		t.Fatal("tampered VK.Root was accepted")
+	}
+	badVK2 := vk2
+	badVK2.PairedGate = false
+	if err := Verify(&proof2, &badVK2, pub); err == nil {
+		t.Fatal("tampered VK.PairedGate=false was accepted")
+	}
 }
