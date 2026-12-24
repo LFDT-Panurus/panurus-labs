@@ -80,6 +80,14 @@ func halvesScaledKernel(l, r, v []fr.Element, scale *fr.Element) {
 	halvesScaledGeneric(l, r, v, scale)
 }
 
+func deinterleaveKernel(l, r, v []fr.Element) {
+	deinterleaveGeneric(l, r, v)
+}
+
+func addScaledKernel(dst, src []fr.Element, scale *fr.Element) {
+	addScaledGeneric(dst, src, scale)
+}
+
 func eqLevelSplitKernel(dst, prev []fr.Element, pt *fr.Element) {
 	eqLevelSplitGeneric(dst, prev, pt)
 }

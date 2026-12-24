@@ -277,6 +277,36 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
   `rate=2` reached **`69.52 ms`** (`14.32 ops/s`) at `W=1`, **`73.69 ms`** (`26.87 ops/s`) at `W=2`, and
   **`418.80 ms`** (**`75.51 ops/s`**, **+7.1%** vs. `r13`) at `W=32`; `BenchmarkProve16Johnson-32` dropped to
   **`60.47 ms`** (vs. `64.1 ms` in `r11`).
+  In **`r15`** (deferred 10-limb `SCHOOLBOOK_5X5_ACC` `* eq` + zero redundant `LOAD8_TO_52` + 2-way interleaved
+  `X=1`/`X=2` CIOS in `layerGruenEvalIFMAAsm` and `gateGruenEvalIFMAAsm`, algebraic `λ` elimination of
+  `logUpLayerGruenEvalIFMAAsm` via `pL' = pL + λ·qL`, `addScaledIFMAAsm` + 2-way `eqLevelSplitIFMAAsm`, L2-tiled
+  (`1024`/`2048`) `Fold+Eval` & `Halves+Eval` fusion across GrandProd, LogUp-GKR, Gate, and WHIR sumcheck,
+  single-barrier L2-tiled `buildEqSuffixes`, 2D-factorized `evalMultiLin4` (`nLo = 1024`) with `ToSOA52` in
+  `runLookup`, single-barrier L2-resident subtree builders in `evWiringStart` / `grandprod` / `logupgkr`, sparse
+  `qcPatches` eliminating the 4 MiB `idx.QC` copy, 2D tensor-product `eqFactored` (`mLo = 10`, `nLo = 1024`) across
+  WHIR's `evaluationsWithMask` / `OpenBatchWithMaskValuesAndWeights` / `combineCachedForms` / `evalMultiLin`, and
+  fused `k=2` coset+Stage-0 radix-4 with cached `tw52`), **every single `(rate, W)` point set a new record with zero
+  regressions**: `rate=1` dropped **-16.0%** at `W=1` to **`54.46 ms`** (`18.25 ops/s`, **18.5×** vs. `0a1c9fa`),
+  **`56.29 ms`** (`35.33 ops/s`, `-14.4%`) at `W=2`, **`66.72 ms`** (`59.54 ops/s`, `-13.2%`) at `W=4`, **`158.94 ms`**
+  (`99.52 ops/s`, `+12.7%`) at `W=16`, and **`279.61 ms`** (**`113.72 ops/s`**, `8.79 ms/op`, **+7.4%** vs. `r14`, CV
+  `2.41%`) at `W=32`; `rate=2` dropped **-14.7%** at `W=1` to **`59.34 ms`** (`16.70 ops/s`, **18.0×** vs. `0a1c9fa`),
+  **`216.23 ms`** (`72.15 ops/s`, `+9.5%`) at `W=16`, and **`398.26 ms`** (**`79.70 ops/s`**, `12.55 ms/op`, **+5.6%**
+  vs. `r14`, CV `2.33%`) at `W=32`; `BenchmarkProve16-32` dropped to **`51.25 ms`**.
+
+#### How to Read the Scaling Plots
+
+Each prover scaling figure contains four panels measured across concurrent worker counts $W \in \{1, 2, 4, 8, 16, 24, 32\}$:
+
+- **Real Throughput (ops/s) vs. $W$ (higher is better):** Observed wall-clock transfer proofs completed per second across all $W$ concurrent workers.
+- **P50 & P95 Latency (ms, log scale) vs. $W$ (lower is better):** Per-transfer wall-clock response time (median and 95th percentile). At $W=1$, a single transfer uses all available cores via internal parallelism (`par.Range`); as $W$ increases, each proof receives fewer internal cores so individual latency rises while aggregate throughput climbs.
+- **Effective Amortized Time / Transfer (ms/op, log scale) vs. $W$ (lower is better):** The inverse of Real Throughput:
+  $$\text{Effective Time (ms/op)} = \frac{1000}{\text{Real Throughput (ops/s)}} \approx \frac{\text{Mean Latency (ms)}}{W}$$
+  It measures the average wall-clock time the machine spends per completed transfer when $W$ proofs run concurrently:
+  - At **$W=1$**, it equals single-transfer latency (one proof occupying the whole machine).
+  - As **$W$ grows toward the vCPU count ($W=32$)**, intra-proof synchronization and Amdahl overhead disappear because each worker runs mostly single-threaded on its own proof, driving effective time per transfer down to its minimum (e.g., $\sim 9\text{ ms/op}$ at $110\text{ ops/s}$).
+  - Plotting `ms/op` on a **log scale** complements linear throughput: a uniform percentage speedup shifts the curve downward by the same vertical distance at every $W$ (making both $W=1$ and $W=32$ improvements equally legible) and allows direct comparison against a per-transfer budget (the dotted `50 ms target` line).
+  - **Capacity-planning rule of thumb:** Use **P50/P95 at $W=1$** for single-user interactive latency SLAs, and multiply **Effective Amortized Time at $W=32$** by batch size to estimate server cost or batch clearing time (e.g., $1{,}000\text{ transfers} \times 9\text{ ms/op} \approx 9\text{ s}$ on one 32-vCPU node).
+- **Latency Coefficient of Variation CV (%) vs. $W$ (lower is better):** $\text{stddev}/\text{mean}$ of per-transfer latency, measuring predictability and tail stability (green shaded band marks the `< 10%` stability target).
 
 ![Prover rate=1 scaling vs. W across optimization phases](images/zkatsnark-amd64-prover-rate1-w-scaling.png)
 
@@ -284,17 +314,11 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
 
 ![Verifier rate=2 scaling vs. W across optimization phases](images/zkatsnark-amd64-verifier-rate2-w-scaling.png)
 
-- **Remaining `amd64` opportunities (post-`r13` targets for `< 30 ms` at `W = 1` + higher `W = 8..32` throughput):**
-  1. **WHIR L1D/L2 cache fusion & SIMD (`r14`):** Hoist `soa` wipe out of worker loop (`-41 MiB/proof`), raise SOA to
-     `16,384` (L2-resident) with depth-first L1D recursion + fused 256-elem L1D leaf hashing (`-32 MiB/proof`),
-     pre-convert `w`/`eq` to 5×52 (`innerProdEq52IFMAAsm`), batch dense forms, add 2-way `addScaledVecIFMAAsm`, and
-     vectorize `subVec4` (`AVX-512`) while lifting `runBottom`'s 8-core cap.
-  2. **PIOP / Gruen / Sumcheck kernel & barrier fusion (`r15`):** Deferred `SCHOOLBOOK_5X5_ACC` + 2-way IFMA52 in
-     `layerGruenEval` & `gateGruenEval`, algebraic `lambda` elimination of `logUpLayerGruenEval`, L1D-tiled `Fold+Eval`
-     fusion, and single-barrier L2-tiled `buildEqSuffixes`.
-  3. **Zero-security-impact protocol dimensions (`r16`–`r17`):** Sub-domain LogUp-GKR (`k_Q = 14`, `k_T = 13`) +
-     `MaxFinalVars = 6`, followed by M2+M3 (`x ⊕ 1` + `d`) post-compilation row packing (`mu = 16 -> 15`, halving `W`
-     from `2^18 -> 2^17` with zero gnark fork).
+- **Remaining `amd64` opportunities (post-`r15` targets for `< 30 ms` at `W = 1` + higher `W = 8..32` throughput):**
+  1. **Zero-security-impact protocol dimensions (`r16`):** Sub-domain LogUp-GKR (`k_Q = 14`, `k_T = 13`) +
+     `MaxFinalVars = 6` (skips WHIR Round 3) + optional `MaskPool = 4`.
+  2. **M2+M3 (`x ⊕ 1` + `d`) post-compilation row packing (`r17`):** Shrinks `mu = 16 -> 15` (`W: 2^18 -> 2^17`)
+     without forking gnark, halving `fastSolve`, `piop.run`, and `WHIR` together.
 
 ---
 

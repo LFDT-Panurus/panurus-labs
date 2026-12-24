@@ -896,6 +896,67 @@ func TestInnerProdEq52(t *testing.T) {
 	}
 }
 
+func TestDeinterleaveAddScaledAndGruenMultiTile(t *testing.T) {
+	var zero, one, qMinusOne fr.Element
+	one.SetOne()
+	qMinusOne.Sub(&zero, &one)
+
+	// Exercise tile boundaries (1, 7, 8, 9, 15, 16, 24, 63, 64, 65, 137) for
+	// Deinterleave, AddScaled, EqLevelSplitRange, LayerGruenEval, GateGruenEval.
+	for _, n := range []int{1, 4, 7, 8, 9, 15, 16, 24, 63, 64, 65, 137} {
+		// Deinterleave
+		v := randElems(t, 2*n)
+		gotL, gotR := make([]fr.Element, n), make([]fr.Element, n)
+		wantL, wantR := make([]fr.Element, n), make([]fr.Element, n)
+		Deinterleave(gotL, gotR, v)
+		deinterleaveGeneric(wantL, wantR, v)
+		require.Equal(t, wantL, gotL, "Deinterleave L n=%d", n)
+		require.Equal(t, wantR, gotR, "Deinterleave R n=%d", n)
+
+		// AddScaled (with boundary values)
+		dst := randElems(t, n)
+		src := randElems(t, n)
+		dst[0], src[0] = qMinusOne, qMinusOne
+		for _, scale := range []fr.Element{zero, one, qMinusOne, randElems(t, 1)[0]} {
+			got := append([]fr.Element(nil), dst...)
+			want := append([]fr.Element(nil), dst...)
+			AddScaled(got, src, &scale)
+			addScaledGeneric(want, src, &scale)
+			require.Equal(t, want, got, "AddScaled n=%d", n)
+		}
+
+		// EqLevelSplitRange (exercises 2-way 16-elem loop + 8-elem tail + scalar tail)
+		prev := randElems(t, n)
+		prev[0] = qMinusOne
+		pt := randElems(t, 1)[0]
+		gotLo, gotHi := make([]fr.Element, n), make([]fr.Element, n)
+		EqLevelSplitRange(gotLo, gotHi, prev, &pt)
+		wantSplit := make([]fr.Element, 2*n)
+		eqLevelSplitGeneric(wantSplit, prev, &pt)
+		require.Equal(t, wantSplit[:n], gotLo, "EqLevelSplitRange lo n=%d", n)
+		require.Equal(t, wantSplit[n:], gotHi, "EqLevelSplitRange hi n=%d", n)
+
+		// LayerGruenEval (multi-tile deferred schoolbook)
+		l1, r1, l2, r2 := randElems(t, 2*n), randElems(t, 2*n), randElems(t, 2*n), randElems(t, 2*n)
+		eq := randElems(t, n)
+		l1[0], l1[n], r1[0], r1[n], eq[0] = qMinusOne, zero, qMinusOne, qMinusOne, qMinusOne
+		g1, gInf := LayerGruenEval(l1, r1, l2, r2, eq, n)
+		w1, wInf := layerGruenEvalRangeGeneric(l1, r1, l2, r2, eq, 0, n, n)
+		require.Equal(t, w1, g1, "LayerGruenEval sum1 n=%d", n)
+		require.Equal(t, wInf, gInf, "LayerGruenEval sumInf n=%d", n)
+
+		// GateGruenEval (multi-tile deferred schoolbook + 2-way interleaved CIOS)
+		ql, qr, qm, qo, qcpi := randElems(t, 2*n), randElems(t, 2*n), randElems(t, 2*n), randElems(t, 2*n), randElems(t, 2*n)
+		a, b, c := randElems(t, 2*n), randElems(t, 2*n), randElems(t, 2*n)
+		ql[0], qm[n], a[n], b[0], c[n] = qMinusOne, qMinusOne, qMinusOne, qMinusOne, zero
+		gg1, gg2, ggInf := GateGruenEvalRange(ql, qr, qm, qo, qcpi, a, b, c, eq, 0, n, n)
+		wg1, wg2, wgInf := gateGruenEvalRangeGeneric(ql, qr, qm, qo, qcpi, a, b, c, eq, 0, n, n)
+		require.Equal(t, wg1, gg1, "GateGruenEval sum1 n=%d", n)
+		require.Equal(t, wg2, gg2, "GateGruenEval sum2 n=%d", n)
+		require.Equal(t, wgInf, ggInf, "GateGruenEval sumInf n=%d", n)
+	}
+}
+
 func BenchmarkInnerProdMaskedCols(b *testing.B) {
 	const n = 1024
 	tab := make([]fr.Element, 4*n)

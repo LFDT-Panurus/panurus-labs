@@ -231,6 +231,14 @@ func halvesScaledKernel(l, r, v []fr.Element, scale *fr.Element) {
 	halvesScaledAsm(&l[0], &r[0], &v[0], scale, len(l))
 }
 
+func deinterleaveKernel(l, r, v []fr.Element) {
+	deinterleaveGeneric(l, r, v)
+}
+
+func addScaledKernel(dst, src []fr.Element, scale *fr.Element) {
+	addScaledGeneric(dst, src, scale)
+}
+
 func eqLevelSplitKernel(dst, prev []fr.Element, pt *fr.Element) {
 	eqLevelSplitAsm(&dst[0], &prev[0], pt, len(prev))
 }

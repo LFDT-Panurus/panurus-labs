@@ -286,6 +286,23 @@ func HalvesScaled(l, r, v []fr.Element, scale *fr.Element) {
 	}
 }
 
+// Deinterleave splits v into l[i] = v[2*i] and r[i] = v[2*i+1] for 0 <= i < len(l).
+func Deinterleave(l, r, v []fr.Element) {
+	if len(l) > 0 {
+		_ = r[len(l)-1]
+		_ = v[2*len(l)-1]
+		deinterleaveKernel(l, r, v)
+	}
+}
+
+// AddScaled computes dst[i] += (*scale) * src[i] mod q for 0 <= i < len(dst).
+func AddScaled(dst, src []fr.Element, scale *fr.Element) {
+	if len(dst) > 0 {
+		_ = src[len(dst)-1]
+		addScaledKernel(dst, src, scale)
+	}
+}
+
 // EqLevelSplit expands prev[0..m-1] into dst[0..2*m-1] in split-halves layout:
 // dst[x] = prev[x] * (1 - *pt) and dst[x+m] = prev[x] * (*pt).
 func EqLevelSplit(dst, prev []fr.Element, pt *fr.Element) {

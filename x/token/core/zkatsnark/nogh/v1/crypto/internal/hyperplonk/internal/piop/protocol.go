@@ -362,19 +362,28 @@ type proverSide struct {
 	layerEvalsBuf  []fr.Element
 	layerEvalsOff  int
 
-	beta, gamma fr.Element
-	trees       [2][]polynomial.MultiLin
-	layer       int
-	z           []fr.Element // point of the current layer claim
-	vals        [6]fr.Element
-	mult        [3][]fr.Element // factor values of the products: l, r, l·r
-	layerBuf    []fr.Element    // reusable scratch for [eq, l1, r1, l2, r2] across layers
-	l2Scaled    bool
-	lambdaInv   fr.Element
-	root2Val    fr.Element
-	hasRoot2    bool
+	beta, gamma  fr.Element
+	trees        [2][]polynomial.MultiLin
+	layer        int
+	z            []fr.Element // point of the current layer claim
+	vals         [6]fr.Element
+	mult         [3][]fr.Element // factor values of the products: l, r, l·r
+	layerBuf     []fr.Element    // reusable scratch for [eq, l1, r1, l2, r2] across layers
+	l2Scaled     bool
+	layerScale   fr.Element
+	layerHalvesP bool
+	lambdaInv    fr.Element
+	root2Val     fr.Element
+	hasRoot2     bool
+	qcPatches    []qcPatch
+	qcPatchesBuf [16]qcPatch
 
 	cheat cheat // tests only
+}
+
+type qcPatch struct {
+	row   int
+	delta fr.Element
 }
 
 // cheat selects a deviation of the prover, for tests. Each one targets a
@@ -409,6 +418,8 @@ var twoInvFr = func() fr.Element {
 
 // buildEqSuffixes fills buf[:(1<<k)-1] with suffix equality tables for z[0..k-1]:
 // out[j] has length 1<<(k-1-j) and equals eq(z[j+1:], ·).
+// For large k it builds up to length B = 2048 serially and then expands all
+// remaining levels in a single L2-resident par.Range barrier.
 func buildEqSuffixes(out [][]fr.Element, buf []fr.Element, z []fr.Element) {
 	k := len(z)
 	if k == 0 {
@@ -417,18 +428,26 @@ func buildEqSuffixes(out [][]fr.Element, buf []fr.Element, z []fr.Element) {
 	buf[0].SetOne()
 	out[k-1] = buf[0:1:1]
 	off := 1
-	var t fr.Element
 	for j := k - 2; j >= 0; j-- {
+		sz := 1 << (k - 1 - j)
+		out[j] = buf[off : off+sz : off+sz]
+		off += sz
+	}
+
+	const baseLog = 11 // B = 2048 elements (64 KiB)
+	const baseLen = 1 << baseLog
+	jBase := 0
+	if k > baseLog+1 && par.Workers() > 1 {
+		jBase = k - 1 - baseLog
+	}
+
+	var t fr.Element
+	for j := k - 2; j >= jBase; j-- {
 		prev := out[j+1]
+		cur := out[j]
 		m := len(prev)
-		cur := buf[off : off+2*m : off+2*m]
-		off += 2 * m
 		zi := &z[j+1]
-		if m >= 2048 && par.Workers() > 1 {
-			par.Range(m, 1024, func(start, end int) {
-				frvec.EqLevelSplitRange(cur[start:end], cur[m+start:m+end], prev[start:end], zi)
-			})
-		} else if m >= 8 {
+		if m >= 8 {
 			frvec.EqLevelSplit(cur, prev, zi)
 		} else {
 			for x := range m {
@@ -437,8 +456,27 @@ func buildEqSuffixes(out [][]fr.Element, buf []fr.Element, z []fr.Element) {
 				cur[x+m] = t
 			}
 		}
-		out[j] = cur
 	}
+	if jBase == 0 {
+		return
+	}
+
+	// Expand levels jBase-1 down to 0 in a single barrier: every [start, end)
+	// slice of each baseLen-sized block is independent across workers and stays
+	// L2-resident (max 128 KiB per worker at k=18).
+	par.Range(baseLen, 64, func(start, end int) {
+		for j := jBase - 1; j >= 0; j-- {
+			prev := out[j+1]
+			cur := out[j]
+			m := len(prev)
+			zi := &z[j+1]
+			for blkOff := 0; blkOff < m; blkOff += baseLen {
+				s := blkOff + start
+				e := blkOff + end
+				frvec.EqLevelSplitRange(cur[s:e], cur[m+s:m+e], prev[s:e], zi)
+			}
+		}
+	})
 }
 
 func (p *proverSide) sumcheck(tr sumcheck.Challenger, tape *cbip.Tape, ph phase, k int, rounds *[][]fr.Element) ([]fr.Element, error) {
@@ -659,6 +697,9 @@ func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k i
 	tQCPi, tA, tB, tC := p.tables[4], p.tables[5], p.tables[6], p.tables[7]
 	tQcp, tBd := p.tQcp, p.tB
 
+	var prefSum1, prefSum2, prefSumInf fr.Element
+	hasPref := false
+
 	for j := range k {
 		half := len(tQL) / 2
 		eqRem := suffixes[j]
@@ -668,7 +709,10 @@ func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k i
 		needSum0 := oneMinusZ.IsZero()
 
 		var sum0, sum1, sum2, sumInf fr.Element
-		if numComms == 0 && !needSum0 {
+		if hasPref {
+			sum1, sum2, sumInf = prefSum1, prefSum2, prefSumInf
+			hasPref = false
+		} else if numComms == 0 && !needSum0 {
 			if half < 1024 || par.Workers() <= 1 {
 				sum1, sum2, sumInf = frvec.GateGruenEvalRange(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem, 0, half, half)
 			} else {
@@ -678,6 +722,24 @@ func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k i
 			sum0, sum1, sum2, sumInf = evalGateGruenSlow(
 				tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, tQcp, tBd, eqRem, half, needSum0,
 			)
+		}
+		// Apply sparse public-input / BSB22 patches to round-0 sums (avoids 4 MiB copy of idx.QC).
+		if j == 0 && len(p.qcPatches) > 0 {
+			for _, pt := range p.qcPatches {
+				var t fr.Element
+				if pt.row < half {
+					t.Mul(&pt.delta, &eqRem[pt.row])
+					if needSum0 {
+						sum0.Add(&sum0, &t)
+					}
+					sum2.Sub(&sum2, &t)
+				} else {
+					t.Mul(&pt.delta, &eqRem[pt.row-half])
+					sum1.Add(&sum1, &t)
+					t.Double(&t)
+					sum2.Add(&sum2, &t)
+				}
+			}
 		}
 
 		var h0, h1, h2, hInf fr.Element
@@ -747,6 +809,13 @@ func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k i
 		claim.Mul(&eqR, &hr)
 		eqScale.Mul(&eqScale, &eqR)
 
+		canFuseNext := false
+		if j < k-1 && numComms == 0 {
+			var omzNext fr.Element
+			omzNext.Sub(&one, &p.gateTau[j+1])
+			canFuseNext = !omzNext.IsZero()
+		}
+
 		if j == 0 {
 			// Round 0 reads from immutable index/wire tables and folds
 			// out-of-place into half-size slices at p.buf[0:foldedEnd].
@@ -759,45 +828,72 @@ func (p *proverSide) proveGateGruen(tr sumcheck.Challenger, tape *cbip.Tape, k i
 			dA := polynomial.MultiLin(b[5*half : 6*half : 6*half])
 			dB := polynomial.MultiLin(b[6*half : 7*half : 7*half])
 			dC := polynomial.MultiLin(b[7*half : 8*half : 8*half])
-			if half < 1024 || par.Workers() <= 1 {
-				foldPublicInto(dQL, tQL, rj)
-				foldPublicInto(dQR, tQR, rj)
-				foldPublicInto(dQM, tQM, rj)
-				foldPublicInto(dQO, tQO, rj)
-				foldPublicInto(dQCPi, tQCPi, rj)
-				foldSecretInto(dA, tA, rj)
-				foldSecretInto(dB, tB, rj)
-				foldSecretInto(dC, tC, rj)
-				for d := range numComms {
-					dQcp := polynomial.MultiLin(b[(8+2*d)*half : (9+2*d)*half : (9+2*d)*half])
-					dBd := polynomial.MultiLin(b[(9+2*d)*half : (10+2*d)*half : (10+2*d)*half])
-					foldPublicInto(dQcp, tQcp[d], rj)
-					foldSecretInto(dBd, tBd[d], rj)
-					tQcp[d] = dQcp
-					tBd[d] = dBd
-				}
+			var oneMinusR fr.Element
+			oneMinusR.Sub(&one, &rj)
+			if canFuseNext {
+				dst8 := [8]polynomial.MultiLin{dQL, dQR, dQM, dQO, dQCPi, dA, dB, dC}
+				src8 := [8]polynomial.MultiLin{tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC}
+				prefSum1, prefSum2, prefSumInf = foldGateOutOfPlaceAndEvalPar(
+					dst8, src8, rj, oneMinusR, p.qcPatches, suffixes[1],
+				)
+				hasPref = true
 			} else {
-				var dstBuf, srcBuf [8 + 2*MaxCommitments]polynomial.MultiLin
-				dsts := dstBuf[:8+2*numComms]
-				srcs := srcBuf[:8+2*numComms]
-				dsts[0], dsts[1], dsts[2], dsts[3] = dQL, dQR, dQM, dQO
-				dsts[4], dsts[5], dsts[6], dsts[7] = dQCPi, dA, dB, dC
-				srcs[0], srcs[1], srcs[2], srcs[3] = tQL, tQR, tQM, tQO
-				srcs[4], srcs[5], srcs[6], srcs[7] = tQCPi, tA, tB, tC
-				for d := range numComms {
-					dsts[8+2*d] = polynomial.MultiLin(b[(8+2*d)*half : (9+2*d)*half : (9+2*d)*half])
-					dsts[8+2*d+1] = polynomial.MultiLin(b[(9+2*d)*half : (10+2*d)*half : (10+2*d)*half])
-					srcs[8+2*d] = tQcp[d]
-					srcs[8+2*d+1] = tBd[d]
+				if half < 1024 || par.Workers() <= 1 {
+					foldPublicInto(dQL, tQL, rj)
+					foldPublicInto(dQR, tQR, rj)
+					foldPublicInto(dQM, tQM, rj)
+					foldPublicInto(dQO, tQO, rj)
+					foldPublicInto(dQCPi, tQCPi, rj)
+					foldSecretInto(dA, tA, rj)
+					foldSecretInto(dB, tB, rj)
+					foldSecretInto(dC, tC, rj)
+					for d := range numComms {
+						dQcp := polynomial.MultiLin(b[(8+2*d)*half : (9+2*d)*half : (9+2*d)*half])
+						dBd := polynomial.MultiLin(b[(9+2*d)*half : (10+2*d)*half : (10+2*d)*half])
+						foldPublicInto(dQcp, tQcp[d], rj)
+						foldSecretInto(dBd, tBd[d], rj)
+						tQcp[d] = dQcp
+						tBd[d] = dBd
+					}
+				} else {
+					var dstBuf, srcBuf [8 + 2*MaxCommitments]polynomial.MultiLin
+					dsts := dstBuf[:8+2*numComms]
+					srcs := srcBuf[:8+2*numComms]
+					dsts[0], dsts[1], dsts[2], dsts[3] = dQL, dQR, dQM, dQO
+					dsts[4], dsts[5], dsts[6], dsts[7] = dQCPi, dA, dB, dC
+					srcs[0], srcs[1], srcs[2], srcs[3] = tQL, tQR, tQM, tQO
+					srcs[4], srcs[5], srcs[6], srcs[7] = tQCPi, tA, tB, tC
+					for d := range numComms {
+						dsts[8+2*d] = polynomial.MultiLin(b[(8+2*d)*half : (9+2*d)*half : (9+2*d)*half])
+						dsts[8+2*d+1] = polynomial.MultiLin(b[(9+2*d)*half : (10+2*d)*half : (10+2*d)*half])
+						srcs[8+2*d] = tQcp[d]
+						srcs[8+2*d+1] = tBd[d]
+					}
+					foldGateOutOfPlacePar(dsts, srcs, rj)
+					for d := range numComms {
+						tQcp[d] = dsts[8+2*d]
+						tBd[d] = dsts[8+2*d+1]
+					}
 				}
-				foldGateOutOfPlacePar(dsts, srcs, rj)
-				for d := range numComms {
-					tQcp[d] = dsts[8+2*d]
-					tBd[d] = dsts[8+2*d+1]
+				for _, pt := range p.qcPatches {
+					var t fr.Element
+					if pt.row < half {
+						t.Mul(&oneMinusR, &pt.delta)
+						dQCPi[pt.row].Add(&dQCPi[pt.row], &t)
+					} else {
+						t.Mul(&rj, &pt.delta)
+						dQCPi[pt.row-half].Add(&dQCPi[pt.row-half], &t)
+					}
 				}
 			}
 			tQL, tQR, tQM, tQO = dQL, dQR, dQM, dQO
 			tQCPi, tA, tB, tC = dQCPi, dA, dB, dC
+		} else if canFuseNext {
+			ts8 := [8]polynomial.MultiLin{tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC}
+			prefSum1, prefSum2, prefSumInf = foldGateInPlaceAndEvalPar(&ts8, rj, suffixes[j+1])
+			tQL, tQR, tQM, tQO = ts8[0], ts8[1], ts8[2], ts8[3]
+			tQCPi, tA, tB, tC = ts8[4], ts8[5], ts8[6], ts8[7]
+			hasPref = true
 		} else if half < 1024 || par.Workers() <= 1 {
 			tQL = frvec.FoldPublic(tQL, rj)
 			tQR = frvec.FoldPublic(tQR, rj)
@@ -915,6 +1011,200 @@ func foldGateSlicePar(ts []polynomial.MultiLin, rj fr.Element) {
 	}
 }
 
+func foldGateOutOfPlaceAndEvalPar(
+	dsts, srcs [8]polynomial.MultiLin,
+	rj, oneMinusR fr.Element,
+	qcPatches []qcPatch,
+	eqNext []fr.Element,
+) (sum1, sum2, sumInf fr.Element) {
+	half := len(dsts[0])
+	nextHalf := half / 2
+	runRange := func(start, end int) (l1, l2, lInf fr.Element) {
+		for off := start; off < end; off += 1024 {
+			tEnd := min(off+1024, end)
+			for idx := range 8 {
+				d, s := dsts[idx], srcs[idx]
+				copy(d[off:tEnd], s[off:tEnd])
+				copy(d[nextHalf+off:nextHalf+tEnd], s[nextHalf+off:nextHalf+tEnd])
+				if idx < 5 {
+					frvec.FoldPublicRange(d[off:tEnd], s[half+off:half+tEnd], rj)
+					frvec.FoldPublicRange(d[nextHalf+off:nextHalf+tEnd], s[half+nextHalf+off:half+nextHalf+tEnd], rj)
+				} else {
+					frvec.FoldRange(d[off:tEnd], s[half+off:half+tEnd], rj)
+					frvec.FoldRange(d[nextHalf+off:nextHalf+tEnd], s[half+nextHalf+off:half+nextHalf+tEnd], rj)
+				}
+			}
+			for _, pt := range qcPatches {
+				b := pt.row
+				isHi := false
+				if b >= half {
+					b -= half
+					isHi = true
+				}
+				if (b >= off && b < tEnd) || (b >= nextHalf+off && b < nextHalf+tEnd) {
+					var t fr.Element
+					if isHi {
+						t.Mul(&rj, &pt.delta)
+					} else {
+						t.Mul(&oneMinusR, &pt.delta)
+					}
+					dsts[4][b].Add(&dsts[4][b], &t)
+				}
+			}
+			p1, p2, pInf := frvec.GateGruenEvalRange(
+				dsts[0], dsts[1], dsts[2], dsts[3], dsts[4], dsts[5], dsts[6], dsts[7],
+				eqNext, off, tEnd, nextHalf,
+			)
+			l1.Add(&l1, &p1)
+			l2.Add(&l2, &p2)
+			lInf.Add(&lInf, &pInf)
+		}
+
+		return l1, l2, lInf
+	}
+	if nextHalf < 1024 || par.Workers() <= 1 {
+		return runRange(0, nextHalf)
+	}
+	var mu sync.Mutex
+	par.Range(nextHalf, 512, func(start, end int) {
+		l1, l2, lInf := runRange(start, end)
+		mu.Lock()
+		sum1.Add(&sum1, &l1)
+		sum2.Add(&sum2, &l2)
+		sumInf.Add(&sumInf, &lInf)
+		mu.Unlock()
+	})
+
+	return sum1, sum2, sumInf
+}
+
+func foldGateInPlaceAndEvalPar(
+	ts *[8]polynomial.MultiLin,
+	rj fr.Element,
+	eqNext []fr.Element,
+) (sum1, sum2, sumInf fr.Element) {
+	half := len(ts[0]) / 2
+	nextHalf := half / 2
+	runRange := func(start, end int) (l1, l2, lInf fr.Element) {
+		for off := start; off < end; off += 1024 {
+			tEnd := min(off+1024, end)
+			for idx := range 8 {
+				t := ts[idx]
+				if idx < 5 {
+					frvec.FoldPublicRange(t[off:tEnd], t[half+off:half+tEnd], rj)
+					frvec.FoldPublicRange(t[nextHalf+off:nextHalf+tEnd], t[half+nextHalf+off:half+nextHalf+tEnd], rj)
+				} else {
+					frvec.FoldRange(t[off:tEnd], t[half+off:half+tEnd], rj)
+					frvec.FoldRange(t[nextHalf+off:nextHalf+tEnd], t[half+nextHalf+off:half+nextHalf+tEnd], rj)
+				}
+			}
+			p1, p2, pInf := frvec.GateGruenEvalRange(
+				ts[0], ts[1], ts[2], ts[3], ts[4], ts[5], ts[6], ts[7],
+				eqNext, off, tEnd, nextHalf,
+			)
+			l1.Add(&l1, &p1)
+			l2.Add(&l2, &p2)
+			lInf.Add(&lInf, &pInf)
+		}
+
+		return l1, l2, lInf
+	}
+	if nextHalf < 1024 || par.Workers() <= 1 {
+		sum1, sum2, sumInf = runRange(0, nextHalf)
+	} else {
+		var mu sync.Mutex
+		par.Range(nextHalf, 512, func(start, end int) {
+			l1, l2, lInf := runRange(start, end)
+			mu.Lock()
+			sum1.Add(&sum1, &l1)
+			sum2.Add(&sum2, &l2)
+			sumInf.Add(&sumInf, &lInf)
+			mu.Unlock()
+		})
+	}
+	for idx := range 8 {
+		ts[idx] = ts[idx][:half]
+	}
+
+	return sum1, sum2, sumInf
+}
+
+func fold4AndLayerGruenEvalPar(
+	tL1, tR1, tL2, tR2 []fr.Element,
+	rj fr.Element,
+	eqNext []fr.Element,
+) (l1Out, r1Out, l2Out, r2Out []fr.Element, sum1, sumInf fr.Element) {
+	half := len(tL1) / 2
+	nextHalf := half / 2
+	runRange := func(start, end int) (s1, sInf fr.Element) {
+		for off := start; off < end; off += 2048 {
+			tEnd := min(off+2048, end)
+			frvec.FoldRange(tL1[off:tEnd], tL1[half+off:half+tEnd], rj)
+			frvec.FoldRange(tL1[nextHalf+off:nextHalf+tEnd], tL1[half+nextHalf+off:half+nextHalf+tEnd], rj)
+			frvec.FoldRange(tR1[off:tEnd], tR1[half+off:half+tEnd], rj)
+			frvec.FoldRange(tR1[nextHalf+off:nextHalf+tEnd], tR1[half+nextHalf+off:half+nextHalf+tEnd], rj)
+			frvec.FoldRange(tL2[off:tEnd], tL2[half+off:half+tEnd], rj)
+			frvec.FoldRange(tL2[nextHalf+off:nextHalf+tEnd], tL2[half+nextHalf+off:half+nextHalf+tEnd], rj)
+			frvec.FoldRange(tR2[off:tEnd], tR2[half+off:half+tEnd], rj)
+			frvec.FoldRange(tR2[nextHalf+off:nextHalf+tEnd], tR2[half+nextHalf+off:half+nextHalf+tEnd], rj)
+			p1, pInf := frvec.LayerGruenEvalRange(tL1, tR1, tL2, tR2, eqNext, off, tEnd, nextHalf)
+			s1.Add(&s1, &p1)
+			sInf.Add(&sInf, &pInf)
+		}
+
+		return s1, sInf
+	}
+	if nextHalf < 1024 || par.Workers() <= 1 {
+		sum1, sumInf = runRange(0, nextHalf)
+	} else {
+		var mu sync.Mutex
+		par.Range(nextHalf, 512, func(start, end int) {
+			s1, sInf := runRange(start, end)
+			mu.Lock()
+			sum1.Add(&sum1, &s1)
+			sumInf.Add(&sumInf, &sInf)
+			mu.Unlock()
+		})
+	}
+
+	return tL1[:half], tR1[:half], tL2[:half], tR2[:half], sum1, sumInf
+}
+
+func halvesAndLayerGruenEvalPar(
+	l1, r1, l2, r2, src1, src2 []fr.Element,
+	scale fr.Element,
+	eqRem []fr.Element,
+) (sum1, sumInf fr.Element) {
+	half := len(l1) / 2
+	runRange := func(start, end int) (s1, sInf fr.Element) {
+		for off := start; off < end; off += 2048 {
+			tEnd := min(off+2048, end)
+			frvec.Deinterleave(l1[off:tEnd], r1[off:tEnd], src1[2*off:2*tEnd])
+			frvec.Deinterleave(l1[half+off:half+tEnd], r1[half+off:half+tEnd], src1[2*(half+off):2*(half+tEnd)])
+			frvec.HalvesScaled(l2[off:tEnd], r2[off:tEnd], src2[2*off:2*tEnd], &scale)
+			frvec.HalvesScaled(l2[half+off:half+tEnd], r2[half+off:half+tEnd], src2[2*(half+off):2*(half+tEnd)], &scale)
+			p1, pInf := frvec.LayerGruenEvalRange(l1, r1, l2, r2, eqRem, off, tEnd, half)
+			s1.Add(&s1, &p1)
+			sInf.Add(&sInf, &pInf)
+		}
+
+		return s1, sInf
+	}
+	if half < 1024 || par.Workers() <= 1 {
+		return runRange(0, half)
+	}
+	var mu sync.Mutex
+	par.Range(half, 512, func(start, end int) {
+		s1, sInf := runRange(start, end)
+		mu.Lock()
+		sum1.Add(&sum1, &s1)
+		sumInf.Add(&sumInf, &sInf)
+		mu.Unlock()
+	})
+
+	return sum1, sumInf
+}
+
 func gateGruenEvalPar(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem []fr.Element, half int) (sum1, sum2, sumInf fr.Element) {
 	if half < 2048 || par.Workers() <= 1 {
 		return frvec.GateGruenEvalRange(tQL, tQR, tQM, tQO, tQCPi, tA, tB, tC, eqRem, 0, half, half)
@@ -989,6 +1279,24 @@ func (p *proverSide) proveLayerGruen(tr sumcheck.Challenger, tape *cbip.Tape, k 
 
 	tL1, tR1, tL2, tR2 := p.tables[0], p.tables[1], p.tables[2], p.tables[3]
 
+	var prefSum1, prefSumInf fr.Element
+	hasPref := false
+	if p.layerHalvesP {
+		p.layerHalvesP = false
+		i := p.layer
+		var omz0 fr.Element
+		omz0.Sub(&one, &p.z[0])
+		if !omz0.IsZero() && p.trees[0][i+1] != nil {
+			prefSum1, prefSumInf = halvesAndLayerGruenEvalPar(
+				tL1, tR1, tL2, tR2, p.trees[0][i+1], p.trees[1][i+1], p.layerScale, suffixes[0],
+			)
+			hasPref = true
+		} else {
+			grandprod.HalvesInto(tL1, tR1, p.trees[0][i+1])
+			grandprod.HalvesScaledInto(tL2, tR2, p.trees[1][i+1], p.layerScale)
+		}
+	}
+
 	for j := range k {
 		half := len(tL1) / 2
 		eqRem := suffixes[j]
@@ -998,7 +1306,10 @@ func (p *proverSide) proveLayerGruen(tr sumcheck.Challenger, tape *cbip.Tape, k 
 		needSum0 := oneMinusZ.IsZero()
 
 		var sum0, sum1, sumInf fr.Element
-		if !needSum0 {
+		if hasPref {
+			sum1, sumInf = prefSum1, prefSumInf
+			hasPref = false
+		} else if !needSum0 {
 			if half < 1024 || par.Workers() <= 1 {
 				sum1, sumInf = frvec.LayerGruenEval(tL1, tR1, tL2, tR2, eqRem, half)
 			} else {
@@ -1086,7 +1397,16 @@ func (p *proverSide) proveLayerGruen(tr sumcheck.Challenger, tape *cbip.Tape, k 
 		claim.Mul(&eqR, &hr)
 		eqScale.Mul(&eqScale, &eqR)
 
-		if half < 1024 || par.Workers() <= 1 {
+		canFuseNext := false
+		if j < k-1 {
+			var omzNext fr.Element
+			omzNext.Sub(&one, &p.z[j+1])
+			canFuseNext = !omzNext.IsZero()
+		}
+		if canFuseNext {
+			tL1, tR1, tL2, tR2, prefSum1, prefSumInf = fold4AndLayerGruenEvalPar(tL1, tR1, tL2, tR2, rj, suffixes[j+1])
+			hasPref = true
+		} else if half < 1024 || par.Workers() <= 1 {
 			tL1 = frvec.Fold(tL1, rj)
 			tR1 = frvec.Fold(tR1, rj)
 			tL2 = frvec.Fold(tL2, rj)
@@ -1159,10 +1479,14 @@ func evalMultiLin2(t1, t2 polynomial.MultiLin, point []fr.Element) (fr.Element, 
 		return t1[0], t2[0]
 	}
 	mLo := m / 2
+	if m >= 12 {
+		mLo = 10 // 1024 elems = exact 128-iter deferred-schoolbook chunk
+	}
 	mHi := m - mLo
 	nLo := 1 << mLo
 	nHi := 1 << mHi
-	var eqLoBuf, eqHiBuf [512]fr.Element
+	var eqLoBuf [1024]fr.Element
+	var eqHiBuf [512]fr.Element
 	var eqLo, eqHi polynomial.MultiLin
 	if nLo <= len(eqLoBuf) {
 		eqLo = eqLoBuf[:nLo]
@@ -1179,6 +1503,18 @@ func evalMultiLin2(t1, t2 polynomial.MultiLin, point []fr.Element) (fr.Element, 
 	eqHi[0].SetOne()
 	frvec.Eq(eqHi, point[:mHi])
 
+	var eqLo52Buf [5 * 1024]uint64
+	var eqLo52 []uint64
+	if frvec.HasPreconvEq52() && nLo >= 8 {
+		need52 := 5 * (nLo &^ 7)
+		if need52 <= len(eqLo52Buf) {
+			eqLo52 = eqLo52Buf[:need52]
+		} else {
+			eqLo52 = make([]uint64, need52)
+		}
+		frvec.ToSOA52(eqLo52, eqLo)
+	}
+
 	if len(t1) >= 1<<13 && par.Workers() > 1 {
 		var mu sync.Mutex
 		var res1, res2 fr.Element
@@ -1186,10 +1522,10 @@ func evalMultiLin2(t1, t2 polynomial.MultiLin, point []fr.Element) (fr.Element, 
 			var l1, l2, acc, tmp fr.Element
 			for hi := start; hi < end; hi++ {
 				lo, hiEnd := hi*nLo, (hi+1)*nLo
-				acc = frvec.InnerProd(t1[lo:hiEnd], eqLo)
+				acc = frvec.InnerProdEq52(t1[lo:hiEnd], eqLo52, eqLo)
 				tmp.Mul(&acc, &eqHi[hi])
 				l1.Add(&l1, &tmp)
-				acc = frvec.InnerProd(t2[lo:hiEnd], eqLo)
+				acc = frvec.InnerProdEq52(t2[lo:hiEnd], eqLo52, eqLo)
 				tmp.Mul(&acc, &eqHi[hi])
 				l2.Add(&l2, &tmp)
 			}
@@ -1204,10 +1540,10 @@ func evalMultiLin2(t1, t2 polynomial.MultiLin, point []fr.Element) (fr.Element, 
 	var res1, res2, acc, tmp fr.Element
 	for hi := range nHi {
 		lo, hiEnd := hi*nLo, (hi+1)*nLo
-		acc = frvec.InnerProd(t1[lo:hiEnd], eqLo)
+		acc = frvec.InnerProdEq52(t1[lo:hiEnd], eqLo52, eqLo)
 		tmp.Mul(&acc, &eqHi[hi])
 		res1.Add(&res1, &tmp)
-		acc = frvec.InnerProd(t2[lo:hiEnd], eqLo)
+		acc = frvec.InnerProdEq52(t2[lo:hiEnd], eqLo52, eqLo)
 		tmp.Mul(&acc, &eqHi[hi])
 		res2.Add(&res2, &tmp)
 	}
@@ -1265,20 +1601,20 @@ func (p *proverSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.El
 		}
 		// Round 0 of proveGateGruen reads directly from the immutable index
 		// selectors and wire columns, folding out-of-place into p.buf[0:(4+numComms)*n].
-		// Only QC needs a scratch copy when public inputs or BSB22 challenges patch it;
-		// place it past the folded output and the length-n eq-suffix buffer.
-		qcPi := p.idx.QC
-		if len(p.public) > 0 || len(p.idx.CommitmentIndexes) > 0 {
-			qcOff := (5 + numComms) * n
-			qcPi = polynomial.MultiLin(p.buf[qcOff : qcOff+n : qcOff+n])
-			copy(qcPi, p.idx.QC)
-			for i := range p.public {
-				qcPi[i].Add(&qcPi[i], &p.public[i])
-			}
-			for d, ci := range p.idx.CommitmentIndexes {
-				qcPi[p.idx.NbPublic+ci].Add(&qcPi[p.idx.NbPublic+ci], &p.bChals[d])
+		// Public inputs and BSB22 challenges are applied as sparse qcPatches in
+		// round 0 rather than copying the full 2 MiB idx.QC table.
+		p.qcPatches = p.qcPatchesBuf[:0]
+		for i := range p.public {
+			if !p.public[i].IsZero() {
+				p.qcPatches = append(p.qcPatches, qcPatch{row: i, delta: p.public[i]})
 			}
 		}
+		for d, ci := range p.idx.CommitmentIndexes {
+			if !p.bChals[d].IsZero() {
+				p.qcPatches = append(p.qcPatches, qcPatch{row: p.idx.NbPublic + ci, delta: p.bChals[d]})
+			}
+		}
+		qcPi := p.idx.QC
 		p.tQcp = p.tQcpBuf[:numComms]
 		p.tB = p.tBBuf[:numComms]
 		for d := range numComms {
@@ -1297,42 +1633,79 @@ func (p *proverSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.El
 		d := p.idx.NumVars + 2
 		b := p.buf
 		if p.cheat == 0 && m >= 2 {
-			// Fused WiringLeaves + bottom layer of grandprod.TreeInto:
-			// write num/den in L1D-sized chunks and immediately multiply
-			// adjacent pairs into layer d-1 of each tree slab while hot in
-			// L1D cache (eliminating the 16 MiB DRAM re-read of num/den in
-			// TreeInto while avoiding recomputing WiringLeaves at layer d-1).
+			// Single-barrier fused WiringLeaves + L2-resident product tree construction:
+			// each subtree streams WiringLeaves + MulPairs in L1D chunks and then
+			// reduces all internal levels down to topLevel while hot in L2 cache.
 			num := polynomial.MultiLin(b[0:m:m])
 			den := polynomial.MultiLin(b[m : 2*m : 2*m])
 			tree1Slab := b[2*m : 3*m : 3*m]
 			tree2Slab := b[3*m : 4*m : 4*m]
-			half := m / 2
-			layer1 := polynomial.MultiLin(tree1Slab[half-1 : m-1 : m-1])
-			layer2 := polynomial.MultiLin(tree2Slab[half-1 : m-1 : m-1])
 			beta, gamma := p.beta, p.gamma
 			w, sigma := p.w, p.idx.Sigma
-			runFused := func(pStart, pEnd int) {
-				for pOff := pStart; pOff < pEnd; pOff += 256 {
-					pTake := min(256, pEnd-pOff)
-					off := 2 * pOff
-					take := 2 * pTake
-					var id fr.Element
-					id.SetUint64(uint64(off)) //nolint:gosec // off >= 0
-					frvec.WiringLeaves(num[off:off+take], den[off:off+take], w[off:off+take], sigma[off:off+take], &beta, &gamma, &id)
-					frvec.MulPairs(layer1[pOff:pOff+pTake], num[off:off+take])
-					frvec.MulPairs(layer2[pOff:pOff+pTake], den[off:off+take])
+			if d >= 13 && par.Workers() > 1 {
+				t1 := make([]polynomial.MultiLin, d+1)
+				t2 := make([]polynomial.MultiLin, d+1)
+				t1[d], t2[d] = num, den
+				off := m - 1
+				for i := d - 1; i >= 0; i-- {
+					sz := 1 << i
+					off -= sz
+					t1[i] = polynomial.MultiLin(tree1Slab[off : off+sz : off+sz])
+					t2[i] = polynomial.MultiLin(tree2Slab[off : off+sz : off+sz])
 				}
-			}
-			if half < 2*2048 || par.Workers() <= 1 {
-				runFused(0, half)
+				topLevel := 5
+				if d >= 16 {
+					topLevel = 6
+				}
+				numSub := 1 << topLevel
+				subPairs := (m / 2) / numSub
+				par.Range(numSub, 1, func(start, end int) {
+					for s := start; s < end; s++ {
+						pStart := s * subPairs
+						pEnd := pStart + subPairs
+						for pOff := pStart; pOff < pEnd; pOff += 256 {
+							pTake := min(256, pEnd-pOff)
+							lOff := 2 * pOff
+							lTake := 2 * pTake
+							var id fr.Element
+							id.SetUint64(uint64(lOff)) //nolint:gosec // lOff >= 0
+							frvec.WiringLeaves(num[lOff:lOff+lTake], den[lOff:lOff+lTake], w[lOff:lOff+lTake], sigma[lOff:lOff+lTake], &beta, &gamma, &id)
+							frvec.MulPairs(t1[d-1][pOff:pOff+pTake], num[lOff:lOff+lTake])
+							frvec.MulPairs(t2[d-1][pOff:pOff+pTake], den[lOff:lOff+lTake])
+						}
+						for i := d - 2; i >= topLevel; i-- {
+							sz := 1 << (i - topLevel)
+							dstStart := s * sz
+							frvec.MulPairs(t1[i][dstStart:dstStart+sz], t1[i+1][2*dstStart:2*(dstStart+sz)])
+							frvec.MulPairs(t2[i][dstStart:dstStart+sz], t2[i+1][2*dstStart:2*(dstStart+sz)])
+						}
+					}
+				})
+				for i := topLevel - 1; i >= 0; i-- {
+					frvec.MulPairs(t1[i], t1[i+1])
+					frvec.MulPairs(t2[i], t2[i+1])
+				}
+				p.trees = [2][]polynomial.MultiLin{t1, t2}
 			} else {
-				par.Range(half, 2048, runFused)
+				half := m / 2
+				layer1 := polynomial.MultiLin(tree1Slab[half-1 : m-1 : m-1])
+				layer2 := polynomial.MultiLin(tree2Slab[half-1 : m-1 : m-1])
+				for pOff := 0; pOff < half; pOff += 256 {
+					pTake := min(256, half-pOff)
+					lOff := 2 * pOff
+					lTake := 2 * pTake
+					var id fr.Element
+					id.SetUint64(uint64(lOff))
+					frvec.WiringLeaves(num[lOff:lOff+lTake], den[lOff:lOff+lTake], w[lOff:lOff+lTake], sigma[lOff:lOff+lTake], &beta, &gamma, &id)
+					frvec.MulPairs(layer1[pOff:pOff+pTake], num[lOff:lOff+lTake])
+					frvec.MulPairs(layer2[pOff:pOff+pTake], den[lOff:lOff+lTake])
+				}
+				t1 := grandprod.TreeIntoFromLayer(tree1Slab, layer1, d)
+				t2 := grandprod.TreeIntoFromLayer(tree2Slab, layer2, d)
+				t1[d] = num
+				t2[d] = den
+				p.trees = [2][]polynomial.MultiLin{t1, t2}
 			}
-			t1 := grandprod.TreeIntoFromLayer(tree1Slab, layer1, d)
-			t2 := grandprod.TreeIntoFromLayer(tree2Slab, layer2, d)
-			t1[d] = num
-			t2[d] = den
-			p.trees = [2][]polynomial.MultiLin{t1, t2}
 			p.layerBuf = b[4*m : 4*m+5*(m/2)]
 		} else {
 			num := polynomial.MultiLin(b[0:m:m])
@@ -1415,13 +1788,16 @@ func (p *proverSide) step(_ sumcheck.Challenger, _ *cbip.Tape, id event, x fr.El
 			} else {
 				par.Range(half, 2048, runHalves)
 			}
+			p.layerHalvesP = false
+		} else if scaled {
+			// Defer HalvesInto + HalvesScaledInto to proveLayerGruen so they
+			// fuse with Round 0's LayerGruenEval in a single L1D-tiled barrier.
+			p.layerScale = x
+			p.layerHalvesP = true
 		} else {
 			grandprod.HalvesInto(l1, r1, p.trees[0][i+1])
-			if scaled {
-				grandprod.HalvesScaledInto(l2, r2, p.trees[1][i+1], x)
-			} else {
-				grandprod.HalvesInto(l2, r2, p.trees[1][i+1])
-			}
+			grandprod.HalvesInto(l2, r2, p.trees[1][i+1])
+			p.layerHalvesP = false
 		}
 		if scaled {
 			p.l2Scaled = true

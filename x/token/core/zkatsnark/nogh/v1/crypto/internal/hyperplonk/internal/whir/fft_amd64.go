@@ -50,6 +50,9 @@ func mulVecLazyAsm(dst, src, tw *fr.Element, n int)
 func mulVecLazyIFMAAsm(dst, src, tw *fr.Element, n int)
 
 //go:noescape
+func mulVecLazyTw52IFMAAsm(dst, src *fr.Element, tw52 *uint64, n int)
+
+//go:noescape
 func fromMontLazyAsm(a *fr.Element, n int)
 
 //go:noescape
@@ -154,6 +157,31 @@ func getTwiddles52(twiddles [][]fr.Element) [][]uint64 {
 	}
 
 	return e.tw
+}
+
+func buildTwiddlePrefix52(tw []fr.Element) []uint64 {
+	if !hasAVX512IFMA || len(tw) < 8 || (len(tw)&7) != 0 {
+		return nil
+	}
+	buf := make([]uint64, len(tw)*5)
+	aosToSOA52Scaled16Asm(&buf[0], &tw[0], len(tw))
+
+	return buf
+}
+
+func mulVecLazyTw52(dst, src, tw []fr.Element, tw52 []uint64) {
+	n := len(dst)
+	if n > 0 && hasAVX512IFMA && len(tw52) >= 5*(n&^7) && n >= 8 {
+		_ = src[n-1]
+		n8 := n &^ 7
+		mulVecLazyTw52IFMAAsm(&dst[0], &src[0], &tw52[0], n8)
+		if n > n8 {
+			mulVecLazyAsm(&dst[n8], &src[n8], &tw[n8], n-n8)
+		}
+
+		return
+	}
+	mulVecLazy(dst, src, tw)
 }
 
 func mulVecLazy(dst, src, tw []fr.Element) {

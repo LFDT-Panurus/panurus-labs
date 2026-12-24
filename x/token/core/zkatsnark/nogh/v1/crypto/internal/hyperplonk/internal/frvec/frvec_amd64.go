@@ -108,6 +108,9 @@ func halvesScaledAsm(l, r, v, scale *fr.Element, n int)
 func halvesScaledIFMAAsm(l, r, v, scale *fr.Element, n int)
 
 //go:noescape
+func addScaledIFMAAsm(dst, src, scale *fr.Element, n int)
+
+//go:noescape
 func eqLevelSplitAsm(dst, prev, pt *fr.Element, m int)
 
 //go:noescape
@@ -570,6 +573,24 @@ func halvesScaledKernel(l, r, v []fr.Element, scale *fr.Element) {
 		return
 	}
 	halvesScaledAsm(&l[0], &r[0], &v[0], scale, n)
+}
+
+func deinterleaveKernel(l, r, v []fr.Element) {
+	deinterleaveGeneric(l, r, v)
+}
+
+func addScaledKernel(dst, src []fr.Element, scale *fr.Element) {
+	n := len(dst)
+	if hasAVX512IFMA && n >= 8 {
+		n8 := n &^ 7
+		addScaledIFMAAsm(&dst[0], &src[0], scale, n8)
+		if n > n8 {
+			addScaledGeneric(dst[n8:], src[n8:], scale)
+		}
+
+		return
+	}
+	addScaledGeneric(dst, src, scale)
 }
 
 func eqLevelSplitRangeKernel(dstLo, dstHi, prev []fr.Element, pt *fr.Element) {
