@@ -462,7 +462,7 @@ func (r *reader) u32(max int) int {
 		}
 		v = binary.BigEndian.Uint32(r.buf[:4])
 	}
-	if uint64(v) > uint64(max) { //nolint:gosec // non-negative and bounded by the circuit size
+	if max < 0 || uint64(v) > uint64(max) {
 		r.fail("length %d exceeds the bound %d", v, max)
 
 		return 0
@@ -756,11 +756,11 @@ func (vk *VerifyingKey) read(r *reader, ver byte) {
 		}
 		if (ver == versionV10 || ver == versionV11) && r.err == nil {
 			vk.LookupQueryVars = r.u32(MaxLogSize)
-			if r.err == nil && ver == versionV10 && (vk.LookupQueryVars < 1 || vk.LookupQueryVars >= vk.NumVars) {
-				r.fail("v10 LookupQueryVars out of range [1, NumVars-1]")
+			if r.err == nil && ver == versionV10 && (vk.LookupQueryVars < 2 || vk.LookupQueryVars >= vk.NumVars) {
+				r.fail("v10 LookupQueryVars out of range [2, NumVars-1]")
 			}
-			if r.err == nil && ver == versionV11 && (vk.LookupQueryVars < 1 || vk.LookupQueryVars > vk.NumVars) {
-				r.fail("v11 LookupQueryVars out of range [1, NumVars]")
+			if r.err == nil && ver == versionV11 && (vk.LookupQueryVars < 3 || vk.LookupQueryVars > vk.NumVars) {
+				r.fail("v11 LookupQueryVars out of range [3, NumVars]")
 			}
 		} else {
 			vk.LookupQueryVars = vk.NumVars
@@ -1056,6 +1056,9 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 				idx.QD = r.elemsN(n)
 				maxWire := 2 << MaxLogSize
 				idx.NbOrigWires = r.u32(maxWire)
+				if r.err == nil && idx.NbOrigWires < vk.NbPublic {
+					r.fail("v11 NbOrigWires %d < NbPublic %d", idx.NbOrigWires, vk.NbPublic)
+				}
 				slotVar := make([]int32, 4*n)
 				for i := 0; i < 4*n && r.err == nil; i++ {
 					slotVar[i] = int32(r.u32(maxWire)) - 1 //nolint:gosec // bounded by maxWire
@@ -1074,6 +1077,11 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 							break
 						}
 						nbSrc := r.u32(16)
+						if r.err == nil && nbSrc > 0 && expectedDst == 0 {
+							r.fail("v11 synth op %d has %d sources with expectedDst=0", i, nbSrc)
+
+							break
+						}
 						srcs := make([]int32, nbSrc)
 						coefs := make([]fr.Element, nbSrc)
 						for k := 0; k < nbSrc && r.err == nil; k++ {

@@ -502,7 +502,7 @@ func proveWiresInPlaceWithCommitments(sc *VerifierScratch, idx *Index, public []
 	if wantClaims {
 		ch = &rec
 	}
-	if err := run(ch, tape, idx.NumVars, proof, &proverSide{
+	psSide := &proverSide{
 		idx:    idx,
 		w:      w,
 		public: public,
@@ -510,7 +510,19 @@ func proveWiresInPlaceWithCommitments(sc *VerifierScratch, idx *Index, public []
 		bChals: bChals,
 		buf:    ps.buf[:need],
 		cheat:  testCheat,
-	}); err != nil {
+	}
+	defer func() {
+		for k := range psSide.mult {
+			if cap(psSide.mult[k]) > 0 {
+				frvec.Clear(psSide.mult[k][:cap(psSide.mult[k])])
+			}
+		}
+		clear(psSide.vals[:])
+		psSide.v1Claim.SetZero()
+		psSide.v2Claim.SetZero()
+		psSide.layerClaim.SetZero()
+	}()
+	if err := run(ch, tape, idx.NumVars, proof, psSide); err != nil {
 		return nil, nil, nil, nil, err
 	}
 	if !wantClaims {
@@ -558,7 +570,7 @@ func VerifyWithScratch(sc *VerifierScratch, idx *Index, public []fr.Element, pro
 	if numComms > MaxCommitments {
 		return nil, nil, nil, ErrCommitmentsUnsupported
 	}
-	if idx.LookupTableVars > 0 && numComms > 0 {
+	if (idx.LookupTableVars > 0 || idx.PairedGate) && numComms > 0 {
 		return nil, nil, nil, ErrLookupsAndCommitmentsUnsupported
 	}
 	if (idx.LookupTableVars > 0) != (proof.Lookup != nil) {

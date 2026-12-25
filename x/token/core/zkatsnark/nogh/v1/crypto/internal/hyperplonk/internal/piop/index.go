@@ -463,6 +463,9 @@ func (idx *Index) LookupQueryOffset() int {
 	if kQ < idx.NumVars {
 		return (1 << idx.NumVars) - (1 << kQ)
 	}
+	if idx.PairedGate {
+		return 0
+	}
 
 	return idx.Used - idx.NbLookupQueries
 }

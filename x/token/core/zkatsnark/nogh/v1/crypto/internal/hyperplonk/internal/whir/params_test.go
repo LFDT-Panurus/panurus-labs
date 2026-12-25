@@ -157,3 +157,39 @@ func TestNewParamsRejectsExceedingMaxLogDomain(t *testing.T) {
 		t.Fatal("expected NewParams(26, 3, ...) to fail because LogDomain=29 > maxLogDomain=28")
 	}
 }
+
+func TestParamsCheckHardening(t *testing.T) {
+	// Empty rounds must fail without panicking.
+	if err := (Params{NumVars: 8, SecurityBits: 128}).Check(); err == nil {
+		t.Fatal("expected empty Rounds to fail Check")
+	}
+
+	base, err := NewParams(12, 3, 4, 128, UniqueDecoding)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-zero PoWBits on round i > 0 must be rejected.
+	badPoW := base
+	badPoW.Rounds = append([]Round(nil), base.Rounds...)
+	badPoW.Rounds[1].PoWBits = 8
+	if err := badPoW.Check(); err == nil {
+		t.Fatal("expected PoWBits > 0 on round 1 to fail Check")
+	}
+
+	// Non-squaring LogDomain on round i > 0 must be rejected.
+	badDom := base
+	badDom.Rounds = append([]Round(nil), base.Rounds...)
+	badDom.Rounds[1].LogDomain = badDom.Rounds[0].LogDomain
+	if err := badDom.Check(); err == nil {
+		t.Fatal("expected non-decrementing LogDomain to fail Check")
+	}
+
+	// Zero queries must be rejected.
+	badQ := base
+	badQ.Rounds = append([]Round(nil), base.Rounds...)
+	badQ.Rounds[0].Queries = 0
+	if err := badQ.Check(); err == nil {
+		t.Fatal("expected Queries == 0 to fail Check")
+	}
+}
