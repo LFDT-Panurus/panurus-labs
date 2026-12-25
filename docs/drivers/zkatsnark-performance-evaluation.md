@@ -312,6 +312,8 @@ export MILESTONE="amd64-ifma52-r13-sapphire-rapids"
    - `docs/drivers/images/zkatsnark-amd64-prover-rate1-w-scaling.png`
    - `docs/drivers/images/zkatsnark-amd64-prover-rate2-w-scaling.png`
    - `docs/drivers/images/zkatsnark-amd64-verifier-rate2-w-scaling.png`
+   - When `sha256-full-f5fdbb9-sapphire-rapids/` is present, also regenerates the full `sha256` vs. `sha256-compact`
+     comparison plots (`zkatsnark-amd64-sha256-full-{prover-rate1,prover-rate2,verifier-rate2}-w-scaling.png`).
 
 5. **Validate documentation build (strict mode):**
    ```bash

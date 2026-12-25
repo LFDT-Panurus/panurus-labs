@@ -406,6 +406,286 @@ def plot_verifier(data_dir: str, out_dir: str, filename: str) -> None:
     print(f"Wrote {out_path}")
 
 
+SHA256_FULL_FOLDER = "sha256-full-f5fdbb9-sapphire-rapids"
+SHA256_COMPACT_REF_FOLDER = "amd64-ifma52-r20-sapphire-rapids"
+
+
+def plot_sha256_full_prover(data_dir: str, out_dir: str, rate: int, filename: str) -> None:
+    full_log = os.path.join(data_dir, SHA256_FULL_FOLDER, f"prover_sha256_johnson_rate{rate}.txt")
+    compact_log = os.path.join(data_dir, SHA256_COMPACT_REF_FOLDER, f"prover_sha256-compact_johnson_rate{rate}.txt")
+    if not (os.path.isfile(full_log) and os.path.isfile(compact_log)):
+        return
+
+    d_full = parse_log(full_log)
+    d_comp = parse_log(compact_log)
+    series = [
+        (d_full, "Full sha256 (f5fdbb9)", "#d62728", "o", "-", 2.6),
+        (d_comp, "sha256-compact (r20 reference)", "#1f77b4", "s", "--", 2.0),
+    ]
+
+    fig, axes = plt.subplots(2, 2, figsize=(14.5, 10.2), dpi=180)
+    fig.suptitle(
+        f"ZKAT-SNARK HyperPlonk+WHIR Prover: Full sha256 vs. sha256-compact (whir_log_inv_rate={rate})\n"
+        "Intel Xeon Sapphire Rapids (32 vCPUs / 16 cores, linux/amd64) | 2-in / 2-out Transfer, 64-bit, BN254, idemixnym\n"
+        "proof_system=hyperplonk-johnson, native_lookups=true, duration=30s/step (unprofiled)",
+        fontsize=11.5,
+        fontweight="bold",
+        y=0.985,
+    )
+
+    ax_tput, ax_lat = axes[0]
+    ax_eff, ax_cv = axes[1]
+
+    for d, label, color, marker, ls, lw in series:
+        ws = [w for w in WORKERS if w in d and "tput" in d[w]]
+        tputs = [d[w]["tput"] for w in ws]
+        p50s = [d[w]["p50"] for w in ws]
+        p95s = [d[w]["p95"] for w in ws]
+        cvs = [d[w]["cv"] for w in ws]
+        effs = [1000.0 / t for t in tputs]
+
+        ax_tput.plot(ws, tputs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=6.0)
+        ax_eff.plot(ws, effs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=6.0)
+        ax_cv.plot(ws, cvs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=6.0)
+
+        ax_lat.plot(ws, p50s, label=f"{label} P50", color=color, marker=marker, linestyle="-", linewidth=lw, markersize=6.0)
+        ax_lat.plot(
+            ws,
+            p95s,
+            label=f"{label} P95",
+            color=color,
+            marker=marker,
+            linestyle="--",
+            linewidth=max(1.3, lw - 0.7),
+            markersize=4.5,
+            alpha=0.8,
+        )
+
+    t32_full, t32_comp = d_full[32]["tput"], d_comp[32]["tput"]
+    ax_tput.annotate(
+        f"Full sha256 W=32: {t32_full:.1f} ops/s",
+        xy=(32, t32_full),
+        xytext=(19.5, t32_full + (t32_comp - t32_full) * 0.16),
+        arrowprops={"arrowstyle": "->", "color": "#d62728", "lw": 1.1},
+        color="#d62728",
+        fontweight="bold",
+        fontsize=9.5,
+    )
+    ax_tput.annotate(
+        f"Compact W=32: {t32_comp:.1f} ops/s",
+        xy=(32, t32_comp),
+        xytext=(12.5, t32_comp * 0.95),
+        arrowprops={"arrowstyle": "->", "color": "#1f77b4", "lw": 1.1},
+        color="#1f77b4",
+        fontweight="bold",
+        fontsize=9.5,
+    )
+
+    p50_1_full = d_full[1]["p50"]
+    ax_lat.annotate(
+        f"Full sha256 W=1: {p50_1_full:.1f} ms",
+        xy=(1, p50_1_full),
+        xytext=(1.8, p50_1_full * 4.8),
+        arrowprops={"arrowstyle": "->", "color": "#d62728", "lw": 1.1},
+        color="#d62728",
+        fontweight="bold",
+        fontsize=9.5,
+    )
+
+    eff32_full, eff32_comp = 1000.0 / t32_full, 1000.0 / t32_comp
+    ax_eff.annotate(
+        f"Full sha256: {eff32_full:.1f} ms/op",
+        xy=(32, eff32_full),
+        xytext=(18.5, eff32_full * 1.45),
+        arrowprops={"arrowstyle": "->", "color": "#d62728", "lw": 1.1},
+        color="#d62728",
+        fontweight="bold",
+        fontsize=9.5,
+    )
+    ax_eff.annotate(
+        f"Compact: {eff32_comp:.1f} ms/op",
+        xy=(32, eff32_comp),
+        xytext=(20.0, eff32_comp * 1.45),
+        arrowprops={"arrowstyle": "->", "color": "#1f77b4", "lw": 1.1},
+        color="#1f77b4",
+        fontweight="bold",
+        fontsize=9.5,
+    )
+
+    ax_tput.set_title("Real Throughput (ops/s) vs. W (higher is better)", fontweight="bold", fontsize=11)
+    ax_tput.set_xlabel("Concurrent Workers (W)")
+    ax_tput.set_ylabel("Throughput (ops/s)")
+    ax_tput.set_xticks(WORKERS)
+    ax_tput.set_ylim(bottom=0)
+    ax_tput.grid(True, which="major", linestyle="--", alpha=0.4)
+
+    log_ticks_lat = [30, 40, 50, 75, 100, 150, 200, 300, 500, 750, 1000, 1500]
+    ax_lat.set_title("P50 & P95 Latency (ms) vs. W (lower is better)", fontweight="bold", fontsize=11)
+    ax_lat.set_xlabel("Concurrent Workers (W)")
+    ax_lat.set_ylabel("Latency (ms, log scale)")
+    ax_lat.set_yscale("log")
+    lo, hi = ax_lat.get_ylim()
+    ax_lat.set_ylim(lo * 0.78, hi * 1.12)
+    lo, hi = ax_lat.get_ylim()
+    ax_lat.yaxis.set_major_locator(ticker.FixedLocator([v for v in log_ticks_lat if lo * 0.95 <= v <= hi * 1.05]))
+    ax_lat.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{int(y)}"))
+    ax_lat.yaxis.set_minor_formatter(ticker.NullFormatter())
+    ax_lat.set_xticks(WORKERS)
+    ax_lat.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_lat.legend(
+        handles=[
+            Line2D([0], [0], color="#222222", linestyle="-", linewidth=2.0, label="Solid: P50 (Median)"),
+            Line2D([0], [0], color="#222222", linestyle="--", linewidth=1.4, label="Dashed: P95"),
+        ],
+        loc="lower right",
+        fontsize=8.5,
+        framealpha=0.92,
+    )
+
+    log_ticks_eff = [5, 7.5, 10, 15, 20, 30, 50, 75, 100]
+    ax_eff.set_title("Effective Amortized Time / Transfer (ms) vs. W (lower is better)", fontweight="bold", fontsize=11)
+    ax_eff.set_xlabel("Concurrent Workers (W)")
+    ax_eff.set_ylabel("Effective Time (ms/op, log scale)")
+    ax_eff.set_yscale("log")
+    lo, hi = ax_eff.get_ylim()
+    ax_eff.set_ylim(lo * 0.85, hi * 1.15)
+    lo, hi = ax_eff.get_ylim()
+    ax_eff.yaxis.set_major_locator(ticker.FixedLocator([v for v in log_ticks_eff if lo * 0.95 <= v <= hi * 1.05]))
+    ax_eff.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{int(y)}" if y == int(y) else f"{y:g}"))
+    ax_eff.yaxis.set_minor_formatter(ticker.NullFormatter())
+    target50 = ax_eff.axhline(50.0, color="#333333", linestyle=":", linewidth=1.3, label="50 ms target")
+    ax_eff.set_xticks(WORKERS)
+    ax_eff.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_eff.legend(handles=[target50], loc="upper right", fontsize=8.5, framealpha=0.92)
+
+    ax_cv.set_title("Latency Coefficient of Variation CV (%) vs. W (lower is better)", fontweight="bold", fontsize=11)
+    ax_cv.set_xlabel("Concurrent Workers (W)")
+    ax_cv.set_ylabel("CV (%)")
+    target10 = ax_cv.axhline(10.0, color="#a02020", linestyle="--", linewidth=1.3, label="10% target ceiling")
+    ax_cv.axhspan(0, 10.0, color="#2ca02c", alpha=0.07)
+    ax_cv.set_ylim(bottom=0, top=max(14.0, max(d_full[w]["cv"] for w in WORKERS) * 1.25))
+    ax_cv.set_xticks(WORKERS)
+    ax_cv.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_cv.legend(handles=[target10], loc="upper right", fontsize=8.5, framealpha=0.92)
+
+    handles, labels = ax_tput.get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.015), ncol=2, fontsize=10, frameon=True)
+    fig.tight_layout(rect=[0, 0.06, 1, 0.905])
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, filename)
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
+def plot_sha256_full_verifier(data_dir: str, out_dir: str, filename: str) -> None:
+    full_log = os.path.join(data_dir, SHA256_FULL_FOLDER, "verifier_sha256_johnson_rate2.txt")
+    compact_log = os.path.join(data_dir, SHA256_COMPACT_REF_FOLDER, "verifier_sha256-compact_johnson_rate2.txt")
+    if not (os.path.isfile(full_log) and os.path.isfile(compact_log)):
+        return
+
+    d_full = parse_log(full_log)
+    d_comp = parse_log(compact_log)
+    series = [
+        (d_full, "Full sha256 (f5fdbb9)", "#d62728", "o", "-", 2.6),
+        (d_comp, "sha256-compact (r20 reference)", "#1f77b4", "s", "--", 2.0),
+    ]
+
+    fig, axes = plt.subplots(1, 3, figsize=(16.0, 6.2), dpi=180)
+    fig.suptitle(
+        "ZKAT-SNARK HyperPlonk+WHIR Verifier: Full sha256 vs. sha256-compact (whir_log_inv_rate=2)\n"
+        "Intel Xeon Sapphire Rapids (32 vCPUs / 16 cores, linux/amd64) | 2-in / 2-out Transfer, 64-bit, BN254, idemixnym\n"
+        "proof_system=hyperplonk-johnson, native_lookups=true, duration=30s/step (unprofiled)",
+        fontsize=11.5,
+        fontweight="bold",
+        y=0.98,
+    )
+
+    ax_tput, ax_lat, ax_cv = axes
+    for d, label, color, marker, ls, lw in series:
+        ws = [w for w in WORKERS if w in d and "tput" in d[w]]
+        tputs = [d[w]["tput"] for w in ws]
+        p50s = [d[w]["p50"] for w in ws]
+        p95s = [d[w]["p95"] for w in ws]
+        cvs = [d[w]["cv"] for w in ws]
+
+        ax_tput.plot(ws, tputs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=6.0)
+        ax_cv.plot(ws, cvs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=6.0)
+        ax_lat.plot(ws, p50s, label=f"{label} P50", color=color, marker=marker, linestyle="-", linewidth=lw, markersize=6.0)
+        ax_lat.plot(
+            ws,
+            p95s,
+            label=f"{label} P95",
+            color=color,
+            marker=marker,
+            linestyle="--",
+            linewidth=max(1.3, lw - 0.7),
+            markersize=4.5,
+            alpha=0.8,
+        )
+
+    ax_tput.annotate(
+        f"Full sha256: {d_full[32]['tput']:.0f} ops/s",
+        xy=(32, d_full[32]["tput"]),
+        xytext=(18.0, d_full[32]["tput"] * 0.52),
+        arrowprops={"arrowstyle": "->", "color": "#d62728", "lw": 1.1},
+        color="#d62728",
+        fontweight="bold",
+        fontsize=9.5,
+    )
+    ax_tput.annotate(
+        f"Compact: {d_comp[32]['tput']:.0f} ops/s",
+        xy=(32, d_comp[32]["tput"]),
+        xytext=(14.5, d_comp[32]["tput"] * 0.96),
+        arrowprops={"arrowstyle": "->", "color": "#1f77b4", "lw": 1.1},
+        color="#1f77b4",
+        fontweight="bold",
+        fontsize=9.5,
+    )
+
+    ax_tput.set_title("Verifier Throughput (ops/s) vs. W", fontweight="bold", fontsize=11)
+    ax_tput.set_xlabel("Concurrent Workers (W)")
+    ax_tput.set_ylabel("Throughput (ops/s)")
+    ax_tput.set_xticks(WORKERS)
+    ax_tput.set_ylim(bottom=0)
+    ax_tput.grid(True, which="major", linestyle="--", alpha=0.4)
+
+    ax_lat.set_title("Verifier P50 & P95 Latency (ms) vs. W", fontweight="bold", fontsize=11)
+    ax_lat.set_xlabel("Concurrent Workers (W)")
+    ax_lat.set_ylabel("Latency (ms)")
+    ax_lat.set_xticks(WORKERS)
+    ax_lat.set_ylim(bottom=6.5, top=10.5)
+    ax_lat.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_lat.legend(
+        handles=[
+            Line2D([0], [0], color="#222222", linestyle="-", linewidth=2.0, label="Solid: P50 (Median)"),
+            Line2D([0], [0], color="#222222", linestyle="--", linewidth=1.4, label="Dashed: P95"),
+        ],
+        loc="upper left",
+        fontsize=8.5,
+        framealpha=0.92,
+    )
+
+    ax_cv.set_title("Verifier Latency CV (%) vs. W", fontweight="bold", fontsize=11)
+    ax_cv.set_xlabel("Concurrent Workers (W)")
+    ax_cv.set_ylabel("CV (%)")
+    v_target10 = ax_cv.axhline(10.0, color="#a02020", linestyle="--", linewidth=1.3, label="10% target ceiling")
+    ax_cv.axhspan(0, 10.0, color="#2ca02c", alpha=0.07)
+    ax_cv.set_ylim(bottom=0)
+    ax_cv.set_xticks(WORKERS)
+    ax_cv.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_cv.legend(handles=[v_target10], loc="upper left", fontsize=8.5, framealpha=0.92)
+
+    handles, labels = ax_tput.get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.015), ncol=2, fontsize=10, frameon=True)
+    fig.tight_layout(rect=[0, 0.09, 1, 0.84])
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, filename)
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
 def main() -> int:
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", ".."))
     parser = argparse.ArgumentParser(description="Regenerate ZKAT-SNARK amd64 W-scaling plots.")
@@ -424,6 +704,9 @@ def main() -> int:
     plot_prover(args.data_dir, args.out_dir, 1, "zkatsnark-amd64-prover-rate1-w-scaling.png")
     plot_prover(args.data_dir, args.out_dir, 2, "zkatsnark-amd64-prover-rate2-w-scaling.png")
     plot_verifier(args.data_dir, args.out_dir, "zkatsnark-amd64-verifier-rate2-w-scaling.png")
+    plot_sha256_full_prover(args.data_dir, args.out_dir, 1, "zkatsnark-amd64-sha256-full-prover-rate1-w-scaling.png")
+    plot_sha256_full_prover(args.data_dir, args.out_dir, 2, "zkatsnark-amd64-sha256-full-prover-rate2-w-scaling.png")
+    plot_sha256_full_verifier(args.data_dir, args.out_dir, "zkatsnark-amd64-sha256-full-verifier-rate2-w-scaling.png")
     return 0
 
 
