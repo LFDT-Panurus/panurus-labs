@@ -656,7 +656,7 @@ func encodeBitRevAndHashCPUSaltOrderMode(table polynomial.MultiLin, logDomain, f
 						b1 := coeffs[n+s : n+e]
 						b2 := coeffs[2*n+s : 2*n+e]
 						b3 := coeffs[3*n+s : 3*n+e]
-						if len(tw0_52) > 0 {
+						if len(tw0_52) > 0 && s&7 == 0 {
 							mulVecLazyTw52(b2, b0, tw0[s:e], tw0_52[5*s:5*e])
 							mulVecLazyTw52(b1, b0, tw1[s:e], tw1_52[5*s:5*e])
 							mulVecLazyTw52(b3, b2, tw1[s:e], tw1_52[5*s:5*e])

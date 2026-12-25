@@ -309,6 +309,12 @@ func Range(n, minChunk int, f func(start, end int)) {
 	} else if n >= 2*workers*minChunk {
 		taskSize = max(minChunk, n/(2*workers))
 	}
+	// Preserve 8-element alignment whenever the caller specifies an 8-aligned
+	// minChunk so AoSoA-8 SIMD kernels (e.g., 5x52 IFMA52 twiddle/eq tables)
+	// never receive an unaligned chunk start when workers is not a power of 2.
+	if minChunk >= 8 && minChunk&7 == 0 {
+		taskSize &^= 7
+	}
 
 	job := jobPool.Get().(*rangeJob)
 	job.f = f

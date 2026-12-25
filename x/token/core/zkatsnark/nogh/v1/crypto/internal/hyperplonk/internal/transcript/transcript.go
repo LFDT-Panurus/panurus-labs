@@ -27,6 +27,8 @@ import (
 	"hash"
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/internal/fastsha256"
 )
 
 // Domain-separation tags: the first hashed byte tells the three uses of the
@@ -129,7 +131,7 @@ func (t *Transcript) Reset(protocol string) {
 		buf[0] = tagInit
 		binary.BigEndian.PutUint64(buf[1:9], uint64(len(protocol)))
 		copy(buf[9:], protocol)
-		t.state = sha256.Sum256(buf)
+		t.state = fastsha256.Sum256(buf)
 
 		return
 	}
@@ -158,7 +160,7 @@ func (t *Transcript) Append(label string, data []byte) {
 		binary.BigEndian.PutUint64(buf[off:off+8], uint64(len(data)))
 		off += 8
 		copy(buf[off:], data)
-		t.state = sha256.Sum256(buf)
+		t.state = fastsha256.Sum256(buf)
 
 		return
 	}
@@ -191,7 +193,7 @@ func (t *Transcript) AppendElements(label string, xs ...fr.Element) {
 			copy(buf[off:off+fr.Bytes], b[:])
 			off += fr.Bytes
 		}
-		t.state = sha256.Sum256(buf)
+		t.state = fastsha256.Sum256(buf)
 
 		return
 	}
@@ -234,7 +236,7 @@ func (t *Transcript) appendOne(label string, x fr.Element) {
 		off += 8
 		b := x.Bytes()
 		copy(buf[off:off+fr.Bytes], b[:])
-		t.state = sha256.Sum256(buf)
+		t.state = fastsha256.Sum256(buf)
 
 		return
 	}
@@ -259,9 +261,17 @@ func (t *Transcript) Challenge(label string) fr.Element {
 	off += 8
 	off += copy(buf[off:], label)
 	buf[off] = 0
-	s0 := sha256.Sum256(buf)
-	buf[off] = 1
-	s1 := sha256.Sum256(buf)
+	var s0, s1 [sha256.Size]byte
+	if need <= 247 {
+		var buf1 [256]byte
+		copy(buf1[:need], buf)
+		buf1[off] = 1
+		s0, s1 = fastsha256.Sum256Pair(buf, buf1[:need])
+	} else {
+		s0 = fastsha256.Sum256(buf)
+		buf[off] = 1
+		s1 = fastsha256.Sum256(buf)
+	}
 
 	hi := reduce32(s0)
 	lo := reduce32(s1)

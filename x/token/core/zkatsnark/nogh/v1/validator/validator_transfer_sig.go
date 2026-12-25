@@ -67,6 +67,8 @@ func TransferSignatureValidate(c context.Context, ctx *Context) error {
 	var inputTokens []*snarktoken.Input
 	seenIDs := make(map[token2.ID]struct{}, len(inputIDs))
 	var nymCache map[string]driver.Verifier
+	var nymBatch any
+	var nymBatchFlusher interface{ Flush() error }
 	if len(inputIDs) > 1 {
 		nymCache = make(map[string]driver.Verifier, len(inputIDs))
 	}
@@ -123,7 +125,13 @@ func TransferSignatureValidate(c context.Context, ctx *Context) error {
 			ctx.Logger.Debugf("signature verification [%d][%s]", i, uniqueID)
 		}
 		if nymCache != nil {
-			if dv, ok := verifier.(nymCacheVerifier); ok {
+			if bv, ok := verifier.(nymBatchVerifier); ok {
+				if nymBatch == nil {
+					nymBatch = bv.NewNymBatch()
+					nymBatchFlusher, _ = nymBatch.(interface{ Flush() error })
+				}
+				verifier = &txBatchedNymVerifier{inner: bv, cache: nymCache, batch: nymBatch}
+			} else if dv, ok := verifier.(nymCacheVerifier); ok {
 				verifier = &txCachedNymVerifier{inner: dv, cache: nymCache}
 			}
 		}
@@ -132,6 +140,11 @@ func TransferSignatureValidate(c context.Context, ctx *Context) error {
 			return errors.Wrapf(err, "failed signature verification [%d][%s]", i, uniqueID)
 		}
 		signatures = append(signatures, sigma)
+	}
+	if nymBatchFlusher != nil {
+		if err := nymBatchFlusher.Flush(); err != nil {
+			return errors.Wrapf(err, "failed batched signature verification")
+		}
 	}
 
 	ctx.InputTokens = inputTokens
@@ -253,6 +266,11 @@ type nymCacheVerifier interface {
 	VerifyWithNymCache(message, sigma []byte, cache map[string]driver.Verifier) error
 }
 
+type nymBatchVerifier interface {
+	NewNymBatch() any
+	VerifyWithNymCacheAndBatch(message, sigma []byte, cache map[string]driver.Verifier, batch any) error
+}
+
 type txCachedNymVerifier struct {
 	inner nymCacheVerifier
 	cache map[string]driver.Verifier
@@ -260,4 +278,14 @@ type txCachedNymVerifier struct {
 
 func (v *txCachedNymVerifier) Verify(message, sigma []byte) error {
 	return v.inner.VerifyWithNymCache(message, sigma, v.cache)
+}
+
+type txBatchedNymVerifier struct {
+	inner nymBatchVerifier
+	cache map[string]driver.Verifier
+	batch any
+}
+
+func (v *txBatchedNymVerifier) Verify(message, sigma []byte) error {
+	return v.inner.VerifyWithNymCacheAndBatch(message, sigma, v.cache, v.batch)
 }

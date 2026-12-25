@@ -2868,7 +2868,6 @@ func combineAndFoldQuery(combined []fr.Element, o oracle, size int, firstOne boo
 	if !firstOne {
 		clear(combined)
 	}
-	var t fr.Element
 	poly := 0
 	for tree := range o.roots {
 		leaf := q.Leaves[tree]
@@ -2876,13 +2875,7 @@ func combineAndFoldQuery(combined []fr.Element, o oracle, size int, firstOne boo
 			if poly == 0 && firstOne {
 				copy(combined, leaf[w*size:(w+1)*size])
 			} else {
-				c := &o.coefs[poly]
-				src := leaf[w*size : (w+1)*size]
-				_ = combined[size-1]
-				for i := range size {
-					t.Mul(c, &src[i])
-					combined[i].Add(&combined[i], &t)
-				}
+				frvec.AddScaled(combined, leaf[w*size:(w+1)*size], &o.coefs[poly])
 			}
 			poly++
 		}
@@ -3087,6 +3080,32 @@ func checkQueriesRange(sc *verifyScratch, vals, ys []fr.Element, root0Cache *Roo
 
 	if singleOne {
 		for j := 0; j < len(idx); {
+			if seen == nil && j+16 <= len(idx) {
+				shapeOK := true
+				for k := range 16 {
+					if !validateQueryShape(queries[j+k], o, size) {
+						shapeOK = false
+
+						break
+					}
+				}
+				if shapeOK {
+					if handled, ok := verifyPaths16Fast(nil, o.roots[0], nbLeaves, idx[j:j+16], queries[j:j+16], 0, o.salted[0]); handled {
+						if !ok {
+							return ErrMerkle
+						}
+						for k := range 16 {
+							qk := queries[j+k]
+							copy(combined, qk.Leaves[0])
+							vals[j+k] = foldLeafInPlace(combined, alphas, r.LogDomain, idx[j+k], qk.StdLeaves)
+							ys[j+k] = domainElement(r.LogDomain-r.Fold, idx[j+k])
+						}
+						j += 16
+
+						continue
+					}
+				}
+			}
 			ix := idx[j]
 			q := queries[j]
 			if seen != nil {
@@ -3148,6 +3167,43 @@ func checkQueriesRange(sc *verifyScratch, vals, ys []fr.Element, root0Cache *Roo
 	}
 
 	for j := 0; j < len(idx); {
+		if seen == nil && j+16 <= len(idx) {
+			shapeOK := true
+			for k := range 16 {
+				if !validateQueryShape(queries[j+k], o, size) {
+					shapeOK = false
+
+					break
+				}
+			}
+			if shapeOK {
+				allHandled := true
+				for tree := range o.roots {
+					var rc *RootCache
+					if tree == 0 {
+						rc = root0Cache
+					}
+					handled, ok := verifyPaths16Fast(rc, o.roots[tree], nbLeaves, idx[j:j+16], queries[j:j+16], tree, o.salted[tree])
+					if !handled {
+						allHandled = false
+
+						break
+					}
+					if !ok {
+						return ErrMerkle
+					}
+				}
+				if allHandled {
+					for k := range 16 {
+						vals[j+k] = combineAndFoldQuery(combined, o, size, firstOne, queries[j+k], alphas, r.LogDomain, idx[j+k])
+						ys[j+k] = domainElement(r.LogDomain-r.Fold, idx[j+k])
+					}
+					j += 16
+
+					continue
+				}
+			}
+		}
 		ix := idx[j]
 		q := queries[j]
 		if seen != nil {

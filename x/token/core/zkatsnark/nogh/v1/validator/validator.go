@@ -7,7 +7,6 @@ package validator
 
 import (
 	"context"
-	"runtime"
 	"sync/atomic"
 
 	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
@@ -22,9 +21,25 @@ import (
 )
 
 var (
-	logger         = logging.MustGetLogger()
-	activeRequests atomic.Int64
+	logger                 = logging.MustGetLogger()
+	parallelTransferVerify atomic.Bool
 )
+
+// SetParallelTransferVerify toggles running TransferSignatureValidate and
+// TransferZKValidate concurrently inside a single transfer verification.
+// Disabled by default so latency and throughput scale smoothly without a
+// concurrency-threshold step or goroutine oversubscription at high worker
+// counts; enable only for low-concurrency deployments optimizing single-request
+// latency.
+func SetParallelTransferVerify(enabled bool) {
+	parallelTransferVerify.Store(enabled)
+}
+
+// ParallelTransferVerify reports whether intra-request Sig || ZK overlap is
+// enabled.
+func ParallelTransferVerify() bool {
+	return parallelTransferVerify.Load()
+}
 
 // ValidateTransferFunc is a function that validates a transfer action.
 type ValidateTransferFunc = common.ValidateTransferFunc[*pp.PublicParams, *snarktoken.Input, *snarktoken.TransferAction, *snarktoken.IssueAction, driver.Deserializer]
@@ -96,28 +111,18 @@ func NewValidator(p *prepared.Verifier, deserializer driver.Deserializer, limits
 	return v, nil
 }
 
-// VerifyTokenRequestFromRaw tracks true in-flight request concurrency before
-// delegating to CommonValidator.VerifyTokenRequestFromRaw so intra-request
-// parallelism stays unimodal (low CV) and never oversubscribes at high W.
+// VerifyTokenRequestFromRaw delegates to CommonValidator.VerifyTokenRequestFromRaw.
 func (v *Validator) VerifyTokenRequestFromRaw(ctx context.Context, getState driver.GetStateFnc, anchor driver.TokenRequestAnchor, raw []byte) ([]any, driver.ValidationAttributes, error) {
-	activeRequests.Add(1)
-	defer activeRequests.Add(-1)
-
 	return v.CommonValidator.VerifyTokenRequestFromRaw(ctx, getState, anchor, raw)
 }
 
 // TransferSigAndZKValidate runs TransferSignatureValidate and TransferZKValidate.
-// When true in-flight request concurrency is low (W <= GOMAXPROCS/4) and the
-// action verifying key is already cached, all requests run Sig || ZK
-// concurrently (unimodal ~4.9 ms latency); at higher concurrency all requests
-// run sequentially so throughput scales monotonically with low CV and zero
-// goroutine oversubscription.
+// By default both run sequentially so latency stays flat, throughput scales
+// monotonically without a threshold cliff, and CV stays minimal across all
+// worker counts. When SetParallelTransferVerify(true) is active and the action
+// verifying key is already cached, Sig and ZK run concurrently.
 func (v *Validator) TransferSigAndZKValidate(c context.Context, ctx *Context) error {
-	reqCount := activeRequests.Load()
-	if reqCount == 0 {
-		reqCount = 1
-	}
-	if reqCount*4 <= int64(runtime.GOMAXPROCS(0)) && ctx != nil && ctx.TransferAction != nil && v.hasCachedTransferVK(ctx.TransferAction) {
+	if parallelTransferVerify.Load() && ctx != nil && ctx.TransferAction != nil && v.hasCachedTransferVK(ctx.TransferAction) {
 		zkErrCh := make(chan error, 1)
 		go func() {
 			zkErrCh <- v.TransferZKValidate(c, ctx)
