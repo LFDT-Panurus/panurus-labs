@@ -372,6 +372,33 @@ Each prover scaling figure contains four panels measured across concurrent worke
 
 ![Verifier rate=2 scaling vs. W across optimization phases](images/zkatsnark-amd64-verifier-rate2-w-scaling.png)
 
+#### Full SHA-256 Commitment Scheme (`-commitment_scheme=sha256`) vs. `sha256-compact`
+
+Authoritative sequential unprofiled `30s`/step sweeps (`-workers=1,2,4,8,16,24,32`) on the same Intel Xeon Sapphire
+Rapids host (`angelo-perf`, 32 vCPUs / 16 cores, Go `1.27.5`, commit `f5fdbb9`) for the full 32-byte field-element
+SHA-256 commitment scheme (`-commitment_scheme=sha256`, `hyperplonk-johnson`, `-native_lookups`, `bits=64`, `BN254`,
+`2-in/2-out`, `Error Rate = 0.0000%`):
+
+| Workload | `sha256-compact` (`W=1` / Peak `W=32`) | Full `sha256` (`W=1` / Peak `W=32`) | Full `sha256` `W=1` P50 / `W=32` $T_{\text{eff}}$ | Ratio (Full vs. Compact) |
+|---|---:|---:|---:|---:|
+| **Prover `rate=1`** | 21.77 / 210.86 ops/s | 12.52 / 51.29 ops/s | 79.11 ms / 19.50 ms | **0.58×** at `W=1`, **0.24×** at `W=32` |
+| **Prover `rate=2`** | 21.32 / 158.08 ops/s | 11.11 / 35.62 ops/s | 89.12 ms / 28.07 ms | **0.52×** at `W=1`, **0.23×** at `W=32` |
+| **Verifier `rate=2`** | 132.35 / 4,082.62 ops/s | 125.73 / 3,728.38 ops/s | 7.90 ms / 0.27 ms | **0.95×** at `W=1`, **0.91×** at `W=32` |
+
+- **Prover scaling (`sha256`):** Peak throughput is reached at `W=32` (**51.29 ops/s** at `rate=1`, **35.62 ops/s** at
+  `rate=2`, both with `CV < 4.5%`), while `W=16` is the latency-balanced sweet spot (**47.23 ops/s** at 333.6 ms P50
+  for `rate=1`; **34.21 ops/s** at 449.7 ms P50 for `rate=2`). Hashing full 32-byte field elements requires multiple
+  SHA-256 compression blocks per commitment (vs. 1-block `sha256-compact`), enlarging the HyperPlonk witness/domain and
+  hitting DRAM bandwidth earlier above `W=8`.
+- **Verifier scaling (`sha256`):** Verification remains ~91–95% as fast as `sha256-compact`, scaling linearly through
+  `W=16` (**2,021.38 ops/s**, 100.5% efficiency, 7.84 ms P50, `CV = 5.36%`) and reaching **3,728.38 ops/s** at `W=32`.
+
+![Prover rate=1 scaling vs. W: full sha256 vs. sha256-compact](images/zkatsnark-amd64-sha256-full-prover-rate1-w-scaling.png)
+
+![Prover rate=2 scaling vs. W: full sha256 vs. sha256-compact](images/zkatsnark-amd64-sha256-full-prover-rate2-w-scaling.png)
+
+![Verifier rate=2 scaling vs. W: full sha256 vs. sha256-compact](images/zkatsnark-amd64-sha256-full-verifier-rate2-w-scaling.png)
+
 - **Remaining `amd64` opportunities (post-`r17` targets):**
   1. **Prover `W=1` below `30 ms`:** `fastSolveSparseR1CSWithValues` (~12 ms serial on `47,640` SCS constraints) +
      `WiresFromValuesRotated` (~3.5 ms) now dominate `W=1` (~34% of `46.0 ms`); pre-compiling witness-evaluation
@@ -539,7 +566,7 @@ Each prover scaling figure contains four panels measured across concurrent worke
 
 | Direction | Potential | Constraints & Trade-Offs for `zkatsnark` |
 |---|---|---|
-| **Small-field WHIR (`KoalaBear` $\mathbb{F}_p^5 / \mathbb{F}_p^7$ or `Goldilocks` $\mathbb{F}_p^4$)** | **5–15× faster** Round-0 FFTs, **~2.1–3.4× smaller** Round-0 proofs (128-bit `UniqueDecoding` on `KoalaBear` $\mathbb{F}_p^5$, 128-bit `Johnson` on `KoalaBear` $\mathbb{F}_p^7$ / `Goldilocks` $\mathbb{F}_p^4$). | **Breaks 64-bit value conservation** (both $p < 2^{64}$ wrap mod $p$, enabling trivial inflation without multi-limb arithmetic + carry checks); breaks 248-bit `TokenType`, 128-bit `ActionHashHi/Lo`, bit-251 domain packing, and gnark's `scs` frontend; scales CBIP `PadSize` and `MinRandomRows` by $e\times$ ($4\times$ for `Goldilocks` $\mathbb{F}_p^4$, $5\times\text{–}7\times$ for `KoalaBear` $\mathbb{F}_p^5/\mathbb{F}_p^7$). |
+| **Small-field WHIR (`KoalaBear` $\mathbb{F}_p^6 / \mathbb{F}_p^7$ or `Goldilocks` $\mathbb{F}_p^4$)** | **4–10× faster** prover, **~2.1–4× smaller** Round-0 proofs (128-bit `UniqueDecoding` on `KoalaBear` $\mathbb{F}_p^6$, 128-bit `Johnson` on `KoalaBear` $\mathbb{F}_p^7$ / `Goldilocks` $\mathbb{F}_p^4$). | **Breaks single-wire BN254 `ActionCircuit`** (both $p < 2^{64}$ wrap mod $p$, requiring multi-limb 64-bit conservation + carry checks, multi-limb `TokenType`/`ActionHash`, and small-field commitment gadgets); scales CBIP `PadSize` and `MinRandomRows` by $e\times$. **No `gnark` fork needed:** `gnark v0.16.5` already ships `frontend.CompileU32`/`CompileU64W1` and `constraint/koalabear.SparseR1CS`. |
 | **Linear-time / binary-field PCS: Blaze ([BCFZ24]) / FRI-Binius ([DP24])** | Removes $O(N \log N)$ RS FFT wall at $\mu \ge 20$; **FRI-Binius** excels for bit-oriented hashes (`sha256`/`sha3`/`keccak256`). | Full PCS + PIOP backend rewrite. |
 | **One-hot / decomposable lookups: Lasso ([STW23]) / Shout ([ST25])** | Avoids large lookup tables for $2^{32}/2^{64}$ ops. | Under BN254 WHIR, extra one-hot witness commitments add expensive RS FFTs; Native LogUp-GKR wins until paired with a small-field or linear-time PCS. |
 | **CCS folding: HyperNova ([KS23]) / ProtoGalaxy / Neo** | Folds $N$ instances via one sumcheck with **zero per-instance WHIR FFTs**, emitting one decider proof. | Ideal for multi-action `TokenRequest`s, multi-input `MigrationCircuit`s, or block-level aggregation ($N\times$ on-chain proof size reduction). |
@@ -598,6 +625,144 @@ Under high concurrency (`W = 8..32`), per-transfer latency follows Little's Law 
 - **Proof Size & Evaluation Tooling (Priority 10):**
   - [x] **Round-0-only PQ-budgeted PoW grinding (`whir/params.go`, `whir/whir.go`, §3.4):** Opt-in `NewParamsWithOptions(..., round0PoWBits)` with Grover-safe `w/2` PQ soundness budget, parallel `grindPoW`, and `ErrPoW` verification.
   - [ ] **Adopt upstream benchmark suite metrics (`LFDT-Panurus/panurus#3100`, once upstream review fixes land in `panurus`):** Current `go.mod` pins `panurus v0.28.1-0.20261204154123-22ea89e5bc8c`; adopt `WorkerMaxOps/WorkerMinOps`, `Sched Wait P99`, `Mutex Wait`, and `GCPauseMax`/`GCCPUFraction` once merged upstream.
+
+---
+
+## Post-`r20` Investigation: Doubling Prover & Verifier Throughput (2× Study)
+
+This section records an epistemically honest feasibility study for **doubling** the `r20` Intel Xeon Sapphire Rapids
+(32 vCPU) transfer generation and verification throughput while keeping `W=1` latency low and `CV < 10%`.
+
+### Baseline (`r20`) vs. 2× Targets
+
+| Workload (`sha256-compact`, `hyperplonk-johnson`, `native_lookups`, 2×2 64-bit BN254, $\mu = 15$) | `r20` `W=1` P50 | `r20` `W=32` Tput (Eff. Time / CV) | **2× Target (`W=32`)** |
+|---|---:|---:|---:|
+| **Prover `rate=1`** | 45.56 ms | **210.86 ops/s** (4.74 ms/op, CV ~2.9%) | **~422 ops/s** (2.37 ms/op) |
+| **Prover `rate=2`** | 46.61 ms | **158.08 ops/s** (6.33 ms/op, CV 3.00%) | **~316 ops/s** (3.16 ms/op) |
+| **Verifier `rate=2`** | 7.51 ms | **4,082.62 ops/s** (7.59 ms P50, CV 14.59%, 9.77 GB/s alloc) | **~8,165 ops/s** (< 4 ms P50, CV < 10%) |
+
+### Amdahl's Law Reality Check (Empirical `r20` Breakdown)
+
+Diagnostic CPU & memory profiles of `TestParallelBenchmarkTransferServiceTransfer` and
+`TestParallelBenchmarkValidatorTransfer` (`rate=2`, `W=1`, measured locally on Apple Silicon ARM64 CPU; exact kernel
+percentages shift slightly on Sapphire Rapids AVX-512 IFMA52, but the structural split holds) expose two hard walls:
+
+1. **Prover (CPU-only BN254 `sha256-compact` cannot reach 2×):**
+   - **~81%** of total prover CPU-seconds is spent in **WHIR Round-0 RS encoding + Merkle leaf hashing** across **two**
+     full-size $2^{m+\log_2(1/\rho)}$ codewords (`W` and the `[CFW26]` ZK mask `M`).
+   - **~11%** is WHIR opening/evaluations (`EvaluationsWithMaskAndWeights`, `OpenBatchWithMaskValuesAndWeights`).
+   - **~5%** is HyperPlonk PIOP (gate, wiring, LogUp-GKR, CBIP).
+   - **~2–10%** is witness solving (`fastSolveSparseR1CSWithValues` + `WiresFromValuesRotated`; larger share of serial
+     `W=1` latency, ~12–15 ms on Sapphire Rapids).
+   - Incremental BN254 CPU-only engineering has **~10–25% steady-state headroom**, not 100%. Reaching 2× requires
+     changing at least one boundary condition: **CUDA GPU offload**, **commitment scheme (`poseidon2`)**, **field/PCS
+     (Small-Field WHIR or FRI-Binius)**, or **proof amortization (CCS folding)**.
+
+2. **Verifier (2× IS achievable on 32-vCPU CPU, but NOT from HyperPlonk+WHIR alone):**
+   - **~46.5%** in `TransferSignatureValidate`: **~30.8%** in `idemix.DeserializeAgainstNymEID` → `Identity.Validate` →
+     `idemix.Signature.ver` (BN254 credential proof / pairing check) + **~15.6%** in `fastBN254NymVerifier` (2× G1
+     scalar mults + 2-way SHA-256 over the ~1 MB request).
+   - **~43.7%** in `TransferZKValidate` (`bn254.Verify`): **~26.0%** in `whir.verifyBatch` (`checkQueriesWithScratch`
+     ~47%, **`bindStatementWithBuf` ~21%** from ~2,000 per-term `tr.AppendElements` SHA-256 calls on `padForm`,
+     `evalEqPowPrecomp` + `fr.Mul` ~21%), **~12.2%** in `piop.VerifyWithScratch`, **~5.5%** in proof decode /
+     `ActionHash` / `vk.digest`.
+   - **~9.8%** in upstream `VerifyTokenRequestFromRaw` (protobuf unmarshal + 2× ASN.1 re-marshal + auditor ECDSA over
+     ~1 MB), which drives **74.2% of all verifier heap allocations** (`9.77 GB/s` at `W=32`, tracked in
+     [LFDT-Panurus/panurus#3108](https://github.com/LFDT-Panurus/panurus/issues/3108)) and causes the `W=32` CV spike
+     (`14.59%`).
+   - By Amdahl's Law, even `0 ms` HyperPlonk+WHIR verification caps end-to-end speedup at **$1 / (1 - 0.437) = 1.78\times$**.
+     Clearing **8,165+ ops/s (< 4 ms P50, CV < 10%)** requires addressing all three pillars together.
+
+### Verifier 2× Path (Same BN254 + `sha256-compact` + CPU-Only)
+
+| Lever | Realistic End-to-End Gain | Latency & CV Impact | Caveats / Trade-Offs |
+|---|---:|---|---|
+| **1A. Upstream zero-copy `VerifyTokenRequestFromRaw` (`panurus#3108`)** | **+15–25%** at `W=32` | Cuts ~74% of allocs (`9.77 → ~2.5 GB/s`); brings `W=32` CV from `14.6% → < 8%` | Requires upstream `panurus` PR (no fork). |
+| **1B. `Octopus` + `MaxFinalVars=6` (or `5`) + batched `bindStatementWithBuf`** | **+20–30%** verifier, **+5–10%** prover | Cuts proof size ~30% (shrinking proto copy + 3× SHA-256 over request by ~30%) and eliminates ~2,000 tiny SHA-256 calls in `whir.bindStatementWithBuf` | `bindStatementWithBuf` batching needs a `versionV12` transcript bump; re-A/B `MaxFinalVars` alongside `Octopus` (since `r16` saw `MaxFinalVars=6` alone regress `W=32` verifier by -5.2%). |
+| **1C. Fast BN254 Idemix credential verification (or non-pairing owner identity)** | **+15–25%** (fast BN254 Idemix) or **+40%** (X.509/Lazer) | Directly attacks the largest non-ZK hotspot (~31% of total verify) | Either add a zero-alloc `gnark-crypto` BN254 fast path for `idemix.Signature.ver` in `driver/deserializer.go` or evaluate non-Idemix owner identities. |
+| **1D. Round-0 PQ-safe PoW (`w=16..20`)** | **+5–7%** verifier | Adds ~2.5–5 ms to prover `W=1` | Net negative for prover; opt-in only when verifier/proof size dominates. |
+
+**Combined Verifier Projection (1A + 1B + 1C):** **~1.8×–2.2×** (**~7,300–9,000 ops/s** at `W=32`, **~3.5–4.5 ms P50**,
+**CV < 8%**), zero new cryptographic assumptions.
+
+### Prover 2× Options Matrix
+
+| Option | Realistic Prover Gain (`W=32` / `W=1`) | Verifier Gain | Latency & CV Impact | Honest Caveats / Trade-Offs |
+|---|---:|---:|---|---|
+| **2A. Remaining BN254 CPU-only opts** (pruned solver bytecode, `k_Q=14`, `Octopus`, `MaxFinalVars`) | **~1.10×–1.20×** `W=32` / **~1.25×** `W=1` (~35 ms) | +10–20% | Lowers `W=1` serial floor; CV < 5% | **Cannot reach 2×.** `MaskPool` lowers burst `W=1` (-25–35%) but gives **0% steady-state `W=32` throughput** (same 32 cores still replenish masks). |
+| **2B. CUDA GPU backend (`whir/internal/cuda`)** | **2×–5×** `W=32` / **2×–3×** `W=1` (~15–22 ms) | None | Low latency; tune GPU queue & offload threshold across `W=1..NumCPU` to keep CV < 10% | Requires NVIDIA GPU on prover nodes; zero protocol, circuit, or security change. |
+| **2C. Switch commitment scheme to `poseidon2`** ($\mu = 12 \to 11$) | **8×–12×** `W=32` / **4×–5×** `W=1` (~10 ms) | **2×–3×** | Ultra-low latency & very stable CV | Uses algebraic Poseidon2 instead of NIST SHA-256 (already the default scheme). |
+| **2D. Small-field WHIR (`KoalaBear` $\mathbb{F}_p^6/\mathbb{F}_p^7$ or `Goldilocks` $\mathbb{F}_p^4$)** | **4×–10×** `W=32` & `W=1` (< 12 ms) | **2×–3×** (~120–220 KiB proofs) | Excellent CV (2 MiB working set fits L2/L3) | Requires local small-field `ActionCircuit` + small-field WHIR/PIOP backend (multi-month effort; **no `gnark` fork needed**). |
+| **2E. Binary-tower `FRI-Binius`** | **5×–15×** on `sha256-compact` | **2×–3×** (~100–200 KiB proofs) | Excellent CV (1-bit native witness) | Optimal for SHA-256, weak for algebraic hashes (`poseidon2`/`pedersen`); full PCS + PIOP + circuit rewrite. |
+| **2F. CCS folding (HyperNova / ProtoGalaxy) across $B$ transfers** | **3×–10×** amortized throughput | **$B\times$** amortized | **Hurts single-transfer latency** (batching delay) | Multi-month protocol change; fits rollup/server batching, not interactive wallets. |
+| **2G. Drop/shrink `[CFW26]` ZK mask `M` or mask only Round 1 ($f_1$)** | ~1.6×–1.8× | +10–15% | — | **Cryptographically unsound:** Round-0 query checks verify $\text{fold}(W, \alpha) = f_1(z_j)$, so any mask on $f_1$ must be the folding of a full Round-0 codeword; low-degree `M` breaks HVZK after folding (§3.3). |
+
+### Why More Aggressive Post-Compilation Cannot Reach $\mu = 14$
+
+Exact compiled statistics for `ActionCircuit(2,0,2,64)` (`sha256-compact`, `NativeLookups`):
+
+```text
+Total SCS constraints : 47,640  (bool = 4,823, otherQuad = 20, linear = 42,797)
+Total wires           : 77,637  (public = 8, secret = 10, internal = 77,619)
+Lookup queries        : 16,480
+Total table entries   :  7,928  (k_T = 13)
+  - sha256_unspread_even_k6 : 4,096 entries, 12,198 queries
+  - sha256_spread_w11       : 2,048 entries,    636 queries
+  - sha256_spread_w10       : 1,024 entries,    446 queries
+  - sha256_spread_w9        :   512 entries,    315 queries
+  - sha256_spread_w3..w7    :   248 entries,  2,885 queries
+```
+
+Because WHIR's codeword size is a strict power of two ($4 \cdot 2^\mu = 2^{\mu+2}$; doubling columns from 4 to 8 at
+$\mu = 14$ keeps $8 \cdot 2^{14} = 2^{17}$, yielding **0×** WHIR speedup), post-compilation only delivers ~2× if it
+fits into **$\mu = 14$ ($16{,}384$ rows) with 4 columns**. That hits three hard mathematical walls:
+
+1. **Lookup-query floor (`16,480 > 16,384`):** With column 3 reserved for `Pad + mult + HVZK blinding`, only 3 witness
+   columns `(a, b, c)` remain — at most 1 `(Key, Val)` lookup pair per row.
+2. **Table-size & HVZK blinding floor ($k_T \le 12$, $\le 4{,}096$ entries):** `polyC` col 3 requires $3 \cdot 2^{k_T} \le 2^\mu$
+   ($k_T \le \mu - 2 = 12$) and `W` col 3 `uniformTail` drops to $0$ at $\mu = 14, k_T = 13$ (`hyperplonk.go`). Yet
+   `sha256_unspread_even_k6` alone is `4,096` entries; dropping to $K=5$ (`1,024` entries) adds `+2,032` queries, and
+   splitting `w11/w10/w9` adds another `~500–1,400` queries (`~19,000–19,900 > 16,384`).
+3. **Wire-slot budget (`49,152` `(a,b,c)` slots at $\mu = 14$):** Lookups alone consume `~32,960` slots (67%), leaving
+   only `~16,192` `c`-slots for `4,823` boolean gates, `20` quadratic gates, and all `SynthLinearOp` accumulator wires.
+
+**Two real, modest post-compilation wins remain within $\mu = 15$ (~5–8% `W=32` prover, ~15% `W=1`):**
+
+- **Reclaim $k_Q = 15 \to 14$ (~2–4% prover & verifier):** `16,480` queries is only 96 above `16,384`, forcing
+  `tryPackPairedIndex` (`piop/packer.go`) to fall back to `k_Q = 15`. Converting `spread_w3` (`355` queries) to
+  `ToBinary(3)` drops queries to `16,125`, halving the LogUp-GKR query tree back to $k_Q = 14$.
+- **Pruned flat-bytecode solver DAG (~10–15% `W=1` latency, ~3–5% `W=32`):** Compiling a flat solver bytecode over only
+  the surviving post-Gaussian-elimination wires avoids solving all `47,640` original SCS constraints (~30k+ eliminated
+  linear intermediates) before running `SynthLinearOp`.
+
+### Post-Quantum PCS Design Trade-Offs
+
+If designing a new post-quantum PCS specifically for `zkatsnark`'s 2×+ throughput, low latency, and stable CV targets:
+
+| PCS Family | Prover vs. `r20` BN254 WHIR | Proof Size (2×2 `sha256-compact`) | Verifier (PCS only) | CV at `W=32` | Honest Trade-Offs & Risks |
+|---|---|---|---|---|---|
+| **Small-field WHIR (`KoalaBear` $\mathbb{F}_p^6/\mathbb{F}_p^7$ or `Goldilocks` $\mathbb{F}_p^4$ + BLAKE3 + Octopus)** *(Recommended for general circuits)* | **4×–10× faster** (`W=1` < 12 ms) | **~120–220 KiB** (4×–5× smaller) | **~0.5–1.0 ms** (2×–3× faster) | **Excellent** (2 MiB codeword stays in L2/L3) | Base-field `W` is 8× smaller (4 B/elem, 16 elems/ZMM AVX-512); extension-field `M` still ~4×–6× faster than BN254. Requires local small-field `ActionCircuit` + backend rewrite. |
+| **Binary-tower `FRI-Binius`** *(Recommended if `sha256-compact` is sole focus)* | **5×–15× faster** on `sha256-compact` | **~100–200 KiB** | **~0.5–1.2 ms** | **Excellent** (1-bit witness) | Eliminates spread/unspread lookups completely, but weak for algebraic hashes (`poseidon2`/`pedersen`); full PCS + PIOP + circuit rewrite. |
+| **Lattice PCS (`Greyhound` / `LaBRADOR` / `Neo`)** | **2×–5× faster** (NTTs, cheap Gaussian ZK blinding — no `M` FFT) | **~30–60 KiB** (15×–20× smaller) | **~4–12 ms** ($O(\sqrt{N})$, slower than WHIR unless recursed) | **Very good** | Requires bounded-norm small-integer witnesses (incompatible with 254-bit BN254 wires without gadget blowup); harder norm-soundness / side-channel audit surface. |
+| **Linear-time RAA PCS (`Blaze`, over BN254)** | **2×–3× faster** (addition-only $O(N)$ encoder) | **~200–350 KiB** | **~1.5–3.0 ms** | **Risky** (random permutations over 16 MiB thrash L3/DRAM) | Only option keeping BN254 `ActionCircuit` intact, but relies on conjectured RAA proximity gaps (less mature than WHIR's proven theorems). |
+
+### `gnark` Modification Assessment (Zero Fork Required)
+
+Verified against pinned `gnark v0.16.5` and `gnark-crypto v0.22.1`: **no fork or modification of `gnark` is required
+in either direction:**
+
+- **Small-field `scs` is already upstream:** `gnark v0.16.5` ships `frontend.CompileU32` (31-bit), `frontend.CompileU64W1`
+  (64-bit), generic `scs.NewBuilder[E constraint.Element]`, and `constraint/koalabear.SparseR1CS` (plus `babybear`).
+  `gnark-crypto v0.22.1` ships `field/koalabear` (+ `extensions.{E2,E4,E6}`, where `E6` = 186 bits suffices for 128-bit
+  `UniqueDecoding` WHIR; 128-bit `Johnson` needs either `field/goldilocks` `E4` = 256 bits or a local `koalabear` `E7` =
+  217 bits).
+- **Custom builders & solvers stay local:** `frontend.Compile` / `CompileU32` accept any local `newBuilder` callback,
+  and `zkatsnark` already bypasses `spr.Solve` and `frontend.NewWitness` locally.
+- **Architectural boundary:** Keeping the exact BN254 `ActionCircuit` unchanged (single-wire 64-bit values, 248-bit
+  `TokenType`, 128-bit `ActionHashHi/Lo`) mathematically fixes the field to $\ge 254$ bits — modifying `gnark` cannot
+  bypass that. Thus the clean choice is either **(a) keep BN254 `ActionCircuit` + add CUDA GPU (prover) and `panurus#3108`
+  + `Octopus`/`bindStatementWithBuf` + fast Idemix (verifier)**, or **(b) write a local small-field `ActionCircuit` +
+  Small-Field WHIR backend** using upstream `gnark`'s `CompileU32`/`CompileU64W1`.
 
 ---
 
