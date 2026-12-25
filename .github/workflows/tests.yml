@@ -174,3 +174,27 @@ jobs:
 
       - name: Regression tests (race)
         run: make unit-tests-zkatsnark-regression
+
+  # Verify pure-Go fallbacks for all assembly-backed zkatsnark packages (-tags purego).
+  utest-zkatsnark-purego:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "x/token/core/zkatsnark/go.mod"
+          cache-dependency-path: "**/go.sum"
+
+      - name: Unit tests (-tags purego)
+        working-directory: x/token/core/zkatsnark
+        run: |
+          go test -tags purego -count=1 \
+            ./nogh/v1/internal/fastsha256 \
+            ./nogh/v1/crypto/internal/hyperplonk/... \
+            ./nogh/v1/crypto/backend

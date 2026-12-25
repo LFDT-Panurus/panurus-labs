@@ -195,3 +195,47 @@ func FuzzParseFabtokenOutputNoPanic(f *testing.F) {
 		_, _ = snarktoken.ParseUpgradeInput(raw, 16)
 	})
 }
+
+// FuzzTransferActionDeserializeZeroCopy fuzzes TransferAction.DeserializeZeroCopy
+// with arbitrary bytes (including >4 KiB payloads that trigger the zero-copy
+// BalanceProof fast path) and verifies equivalence with TransferAction.Deserialize.
+func FuzzTransferActionDeserializeZeroCopy(f *testing.F) {
+	largeProof := make([]byte, 8192)
+	for i := range largeProof {
+		largeProof[i] = byte(i*31 + 7)
+	}
+	valid := &snarktoken.TransferAction{
+		TypeCommitment: make([]byte, 32),
+		InputIDs:       []*token2.ID{{TxId: "tx1", Index: 0}},
+		Inputs:         []snarktoken.SpendDescription{{CommitmentIn: make([]byte, 32)}},
+		Outputs:        []snarktoken.OutputDescription{{CommitmentOut: make([]byte, 32), Recipient: []byte("alice")}},
+		BalanceProof:   &snarktoken.BalanceProof{Proof: largeProof},
+		Metadata:       map[string][]byte{"k": []byte("v")},
+	}
+	raw, err := valid.Serialize()
+	require.NoError(f, err)
+
+	f.Add(raw)
+	f.Add([]byte{})
+	f.Add([]byte("malformed"))
+	f.Add(raw[:len(raw)/2])
+	f.Add(raw[:100])
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > maxFuzzBytes {
+			t.Skip()
+		}
+		var aStd, aZC snarktoken.TransferAction
+		errStd := aStd.Deserialize(data)
+		errZC := aZC.DeserializeZeroCopy(data)
+		require.Equal(t, errStd == nil, errZC == nil)
+		if errStd == nil {
+			require.Equal(t, aStd.TypeCommitment, aZC.TypeCommitment)
+			require.Equal(t, aStd.BalanceProof, aZC.BalanceProof)
+			require.Equal(t, aStd.InputIDs, aZC.InputIDs)
+			require.Equal(t, aStd.Inputs, aZC.Inputs)
+			require.Equal(t, aStd.Outputs, aZC.Outputs)
+			require.Equal(t, aStd.Metadata, aZC.Metadata)
+		}
+	})
+}

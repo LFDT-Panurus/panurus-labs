@@ -148,3 +148,17 @@ func TestActionCircuit_VariableAritySCS(t *testing.T) {
 		})
 	}
 }
+
+func TestActionCircuit_EmptyCommitmentSchemeDefaultsToPoseidon2(t *testing.T) {
+	c := &circuit.ActionCircuit{
+		CommitmentsIn:  make([]frontend.Variable, 1),
+		CommitmentsOut: make([]frontend.Variable, 1),
+		InValues:       make([]frontend.Variable, 1),
+		InRandomness:   make([]frontend.Variable, 1),
+		OutValues:      make([]frontend.Variable, 1),
+		OutRandomness:  make([]frontend.Variable, 1),
+	}
+	cs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, c)
+	require.NoError(t, err)
+	require.Positive(t, cs.GetNbConstraints())
+}

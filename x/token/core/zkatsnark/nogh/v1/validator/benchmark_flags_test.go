@@ -7,7 +7,6 @@ package validator_test
 
 import (
 	"flag"
-	"strings"
 
 	mathlib "github.com/IBM/mathlib"
 	"github.com/consensys/gnark-crypto/ecc"
@@ -17,14 +16,17 @@ import (
 )
 
 // defaultBenchmarkProofSystem is used when -proof_system is not set.
-const defaultBenchmarkProofSystem = "plonk"
+const defaultBenchmarkProofSystem = setup.ProofSystemPlonk
 
 // defaultBenchmarkCommitmentScheme is used when -commitment_scheme is not set.
 const defaultBenchmarkCommitmentScheme = setup.CommitmentPoseidon2
 
 var (
-	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk or plonkfri (default plonk)")
+	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk, plonkfri, hyperplonk or hyperplonk-johnson (default plonk)")
 	benchCommitmentScheme = flag.String("commitment_scheme", "", "commitment scheme to benchmark: poseidon2, mimc, sha256, sha3, keccak256 or pedersen (default poseidon2)")
+	benchUseLookups       = flag.Bool("lookups", false, "enable LogUp lookup tables for in-circuit SHA-256 (supported by plonk, hyperplonk, hyperplonk-johnson)")
+	benchNativeLookups    = flag.Bool("native_lookups", false, "enable native LogUp-GKR lookup tables for in-circuit SHA-256 (supported by hyperplonk, hyperplonk-johnson; mutually exclusive with -lookups)")
+	benchWHIRLogInvRate   = flag.Int("whir_log_inv_rate", 0, "override WHIR log2(1/ρ) for hyperplonk / hyperplonk-johnson (0 = default 3; supported: 1, 2, 3)")
 )
 
 // benchmarkProofSystem returns the proof system selected via the
@@ -36,12 +38,7 @@ func benchmarkProofSystem() (string, error) {
 		return defaultBenchmarkProofSystem, nil
 	}
 
-	switch strings.ToLower(str) {
-	case "plonk", "plonkfri":
-		return strings.ToLower(str), nil
-	default:
-		return "", errors.Errorf("invalid proof_system [%s]: want plonk or plonkfri", str)
-	}
+	return setup.ParseProofSystem(str)
 }
 
 // benchmarkCommitmentScheme returns the in-circuit hash function selected via the

@@ -14,6 +14,7 @@ import (
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/proto"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // SpendDescription is the public wire-format record for one token being
@@ -78,7 +79,7 @@ func spendDescriptionFromProto(pb *snarkactions.SpendDescription) SpendDescripti
 // It implements the driver.TransferAction interface so that the common
 // validator infrastructure can be used.
 type TransferAction struct {
-	TypeCommitment []byte       // 32 bytes: MiMC(TokenType, TypeRandomness), shared across all inputs/outputs
+	TypeCommitment []byte       // 32 bytes (64 bytes for pedersen): H(TokenType, TypeRandomness), shared across all inputs/outputs
 	InputIDs       []*token2.ID `json:"InputIDs,omitempty"`    // ledger token IDs of spent tokens; populated by TransferService
 	InputTokens    [][]byte     `json:"InputTokens,omitempty"` // serialized OutputDescriptions of spent tokens
 	Inputs         []SpendDescription
@@ -115,7 +116,7 @@ func (a *TransferAction) SetLimits(limits putils.ResourceLimits) {
 }
 
 // Validate performs a basic structural self-check on the action.
-// It validates all required fields: TypeCommitment, BindingSignature,
+// It validates all required fields: TypeCommitment, BalanceProof,
 // per-input SpendDescription fields, per-output OutputDescription fields,
 // InputIDs/Inputs length consistency, InputTokens/Inputs length consistency,
 // type commitment homogeneity across all inputs and outputs, and the
@@ -161,6 +162,18 @@ func (a *TransferAction) Validate() error {
 		}
 		if len(a.TypeRandomness) != 0 {
 			return errors.New("transfer action: TypeRandomness must be empty without ZKAT-DLOG migration inputs")
+		}
+	}
+	if len(a.InputIDs) > 1 {
+		seen := make(map[token2.ID]struct{}, len(a.InputIDs))
+		for i, id := range a.InputIDs {
+			if id == nil {
+				continue
+			}
+			if _, dup := seen[*id]; dup {
+				return errors.Errorf("transfer action: duplicate input ID [%s] at index %d", id, i)
+			}
+			seen[*id] = struct{}{}
 		}
 	}
 	for j := range a.Outputs {
@@ -262,8 +275,29 @@ func (a *TransferAction) Serialize() ([]byte, error) {
 
 // Deserialize populates the action from bytes produced by Serialize.
 func (a *TransferAction) Deserialize(raw []byte) error {
+	return a.deserialize(raw, false)
+}
+
+// DeserializeZeroCopy populates the action from bytes produced by Serialize,
+// aliasing BalanceProof.Proof directly into raw to avoid copying the large
+// ZK proof buffer on the read-only validation hot path. The caller must not
+// mutate raw while the returned TransferAction is in use.
+func (a *TransferAction) DeserializeZeroCopy(raw []byte) error {
+	return a.deserialize(raw, true)
+}
+
+func (a *TransferAction) deserialize(raw []byte, zeroCopy bool) error {
+	var zeroCopyProof []byte
+	unmarshalBuf := raw
+	if zeroCopy && len(raw) > 4096 {
+		if stripped, proof, ok := splitTransferBalanceProof(raw); ok {
+			unmarshalBuf = stripped
+			zeroCopyProof = proof
+		}
+	}
+
 	pb := &snarkactions.TransferAction{}
-	if err := proto.Unmarshal(raw, pb); err != nil {
+	if err := proto.Unmarshal(unmarshalBuf, pb); err != nil {
 		return errors.Wrap(err, "failed to deserialize transfer action")
 	}
 
@@ -282,7 +316,11 @@ func (a *TransferAction) Deserialize(raw []byte) error {
 	}
 
 	a.TypeCommitment = pb.TypeCommitment
-	a.BalanceProof = balanceProofFromProto(pb.BalanceProof)
+	if zeroCopyProof != nil {
+		a.BalanceProof = &BalanceProof{Proof: zeroCopyProof}
+	} else {
+		a.BalanceProof = balanceProofFromProto(pb.BalanceProof)
+	}
 	a.Issuer = pb.Issuer
 	a.Metadata = pb.Metadata
 	a.InputTokens = pb.InputTokens
@@ -310,6 +348,63 @@ func (a *TransferAction) Deserialize(raw []byte) error {
 	}
 
 	return nil
+}
+
+// splitTransferBalanceProof strips top-level field 6 (BalanceProof) from a
+// serialized TransferAction protobuf, returning the remaining wire bytes and
+// a zero-copy slice into raw for BalanceProof.BalanceProof (field 1). Returns
+// ok=false on any malformed wire data or unexpected sub-field so the caller
+// falls back to standard proto.Unmarshal for exact error reporting.
+func splitTransferBalanceProof(raw []byte) (stripped, proof []byte, ok bool) {
+	const (
+		fieldBalanceProof = 6
+		fieldProofBytes   = 1
+	)
+	var stackBuf [2048]byte
+	stripped = stackBuf[:0]
+	var found bool
+	rem := raw
+	for len(rem) > 0 {
+		num, typ, n := protowire.ConsumeTag(rem)
+		if n < 0 {
+			return nil, nil, false
+		}
+		if num == fieldBalanceProof && typ == protowire.BytesType {
+			sub, m := protowire.ConsumeBytes(rem[n:])
+			if m < 0 {
+				return nil, nil, false
+			}
+			// Parse BalanceProof sub-message: must contain only field 1 (bytes).
+			srem := sub
+			for len(srem) > 0 {
+				snum, styp, sn := protowire.ConsumeTag(srem)
+				if sn < 0 || snum != fieldProofBytes || styp != protowire.BytesType {
+					return nil, nil, false
+				}
+				p, sm := protowire.ConsumeBytes(srem[sn:])
+				if sm < 0 {
+					return nil, nil, false
+				}
+				proof = p[:len(p):len(p)]
+				found = true
+				srem = srem[sn+sm:]
+			}
+			rem = rem[n+m:]
+
+			continue
+		}
+		m := protowire.ConsumeFieldValue(num, typ, rem[n:])
+		if m < 0 {
+			return nil, nil, false
+		}
+		stripped = append(stripped, rem[:n+m]...)
+		rem = rem[n+m:]
+	}
+	if !found {
+		return nil, nil, false
+	}
+
+	return stripped, proof, true
 }
 
 // checkLimits enforces the configured resource limits on the action.

@@ -71,6 +71,44 @@ func TestNewVerifier(t *testing.T) {
 	require.Nil(t, v.VKMigration(), "default public params carry no migration key")
 }
 
+func TestVerifier_HasActionVerifyingKey_ConcurrentRace(t *testing.T) {
+	p := setupSharedPP(t)
+
+	v, err := prepared.NewVerifier(p)
+	require.NoError(t, err)
+	require.False(t, v.HasActionVerifyingKey(1, 0, 1))
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for range 64 {
+				_ = v.HasActionVerifyingKey(1, 0, 1)
+			}
+		}()
+	}
+
+	var (
+		gotVK  any
+		gotErr error
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		gotVK, gotErr = v.ActionVerifyingKey(1, 0, 1)
+	}()
+
+	close(start)
+	wg.Wait()
+	require.NoError(t, gotErr)
+	require.NotNil(t, gotVK)
+	require.True(t, v.HasActionVerifyingKey(1, 0, 1))
+}
+
 func TestNewVerifierFrom_SharesParams(t *testing.T) {
 	p := setupSharedPP(t)
 

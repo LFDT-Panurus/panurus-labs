@@ -6,6 +6,9 @@ SPDX-License-Identifier: Apache-2.0
 package validator
 
 import (
+	"context"
+	"sync/atomic"
+
 	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
@@ -17,7 +20,26 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 )
 
-var logger = logging.MustGetLogger()
+var (
+	logger                 = logging.MustGetLogger()
+	parallelTransferVerify atomic.Bool
+)
+
+// SetParallelTransferVerify toggles running TransferSignatureValidate and
+// TransferZKValidate concurrently inside a single transfer verification.
+// Disabled by default so latency and throughput scale smoothly without a
+// concurrency-threshold step or goroutine oversubscription at high worker
+// counts; enable only for low-concurrency deployments optimizing single-request
+// latency.
+func SetParallelTransferVerify(enabled bool) {
+	parallelTransferVerify.Store(enabled)
+}
+
+// ParallelTransferVerify reports whether intra-request Sig || ZK overlap is
+// enabled.
+func ParallelTransferVerify() bool {
+	return parallelTransferVerify.Load()
+}
 
 // ValidateTransferFunc is a function that validates a transfer action.
 type ValidateTransferFunc = common.ValidateTransferFunc[*pp.PublicParams, *snarktoken.Input, *snarktoken.TransferAction, *snarktoken.IssueAction, driver.Deserializer]
@@ -59,8 +81,7 @@ func NewValidator(p *prepared.Verifier, deserializer driver.Deserializer, limits
 	}
 
 	transferValidators := []ValidateTransferFunc{
-		TransferSignatureValidate,
-		v.TransferZKValidate,
+		v.TransferSigAndZKValidate,
 		TransferHTLCValidate,
 		common.TransferApplicationDataValidate[*pp.PublicParams, *snarktoken.Input, *snarktoken.TransferAction, *snarktoken.IssueAction, driver.Deserializer],
 	}
@@ -88,6 +109,53 @@ func NewValidator(p *prepared.Verifier, deserializer driver.Deserializer, limits
 	)
 
 	return v, nil
+}
+
+// VerifyTokenRequestFromRaw delegates to CommonValidator.VerifyTokenRequestFromRaw.
+func (v *Validator) VerifyTokenRequestFromRaw(ctx context.Context, getState driver.GetStateFnc, anchor driver.TokenRequestAnchor, raw []byte) ([]any, driver.ValidationAttributes, error) {
+	return v.CommonValidator.VerifyTokenRequestFromRaw(ctx, getState, anchor, raw)
+}
+
+// TransferSigAndZKValidate runs TransferSignatureValidate and TransferZKValidate.
+// By default both run sequentially so latency stays flat, throughput scales
+// monotonically without a threshold cliff, and CV stays minimal across all
+// worker counts. When SetParallelTransferVerify(true) is active and the action
+// verifying key is already cached, Sig and ZK run concurrently.
+func (v *Validator) TransferSigAndZKValidate(c context.Context, ctx *Context) error {
+	if parallelTransferVerify.Load() && ctx != nil && ctx.TransferAction != nil && v.hasCachedTransferVK(ctx.TransferAction) {
+		zkErrCh := make(chan error, 1)
+		go func() {
+			zkErrCh <- v.TransferZKValidate(c, ctx)
+		}()
+		sigErr := TransferSignatureValidate(c, ctx)
+		zkErr := <-zkErrCh
+		if sigErr != nil {
+			return sigErr
+		}
+
+		return zkErr
+	}
+	if err := TransferSignatureValidate(c, ctx); err != nil {
+		return err
+	}
+
+	return v.TransferZKValidate(c, ctx)
+}
+
+func (v *Validator) hasCachedTransferVK(a *snarktoken.TransferAction) bool {
+	if v.prepared == nil {
+		return false
+	}
+	var snarkIn, migIn int
+	for i := range a.Inputs {
+		if a.Inputs[i].Migration != nil {
+			migIn++
+		} else {
+			snarkIn++
+		}
+	}
+
+	return v.prepared.HasActionVerifyingKey(snarkIn, migIn, len(a.Outputs))
 }
 
 // ValidateTransfer checks the cryptographic validity of a TransferAction.

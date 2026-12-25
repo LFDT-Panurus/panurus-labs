@@ -58,6 +58,7 @@ func TestPublicParams_ValidateMigration(t *testing.T) {
 		{"malformed ZKAT-DLOG public parameters", func(p *pp.PublicParams) { p.LegacyDLogPublicParams = []byte("garbage") }},
 		{"BN254 zkatsnark curve", func(p *pp.PublicParams) { p.Curve = ecc.BN254 }},
 		{"plonkfri", func(p *pp.PublicParams) { p.ProofSystem = "plonkfri" }},
+		{"hyperplonk", func(p *pp.PublicParams) { p.ProofSystem = "hyperplonk" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := withLegacyDLog(t, dlogpp.DefaultCurve)

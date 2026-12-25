@@ -12,6 +12,7 @@ package prepared
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/consensys/gnark/constraint"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
@@ -55,7 +56,9 @@ func NewParams(p *pp.PublicParams) (*Params, error) {
 	if p == nil {
 		return nil, errors.New("prepared: public parameters must not be nil")
 	}
-	b, err := backend.NewProofSystemBackend(p.ProofSystem, p.Curve)
+	b, err := backend.NewProofSystemBackendWithOptions(p.ProofSystem, p.Curve, backend.BackendOptions{
+		WHIRLogInvRate: p.WHIRLogInvRate,
+	})
 	if err != nil {
 		return nil, errors.Wrapf(err, "prepared: creating proof system backend")
 	}
@@ -85,13 +88,14 @@ type actionArityKey struct {
 }
 
 type actionVerifierEntry struct {
-	once sync.Once
-	vk   *backend.VerifyingKey
-	err  error
+	once  sync.Once
+	ready atomic.Bool
+	vk    *backend.VerifyingKey
+	err   error
 }
 
 type actionVerifierCache struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	entries map[actionArityKey]*actionVerifierEntry
 }
 
@@ -107,7 +111,7 @@ type actionProverEntry struct {
 }
 
 type actionProverCache struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	entries map[actionArityKey]*actionProverEntry
 }
 
@@ -122,18 +126,34 @@ type Verifier struct {
 	actionCache *actionVerifierCache
 }
 
+// HasActionVerifyingKey reports whether the verifying key for
+// ActionCircuit(snarkIn, migIn, out) is already compiled and cached.
+func (v *Verifier) HasActionVerifyingKey(snarkIn, migIn, out int) bool {
+	key := actionArityKey{snarkIn: snarkIn, migIn: migIn, out: out}
+	v.actionCache.mu.RLock()
+	entry, ok := v.actionCache.entries[key]
+	v.actionCache.mu.RUnlock()
+
+	return ok && entry.ready.Load() && entry.vk != nil
+}
+
 // ActionVerifyingKey returns the verifying key for
 // ActionCircuit(snarkIn, migIn, out). The circuit is compiled and indexed on
 // demand and cached per arity tuple.
 func (v *Verifier) ActionVerifyingKey(snarkIn, migIn, out int) (*backend.VerifyingKey, error) {
 	key := actionArityKey{snarkIn: snarkIn, migIn: migIn, out: out}
-	v.actionCache.mu.Lock()
+	v.actionCache.mu.RLock()
 	entry, ok := v.actionCache.entries[key]
+	v.actionCache.mu.RUnlock()
 	if !ok {
-		entry = &actionVerifierEntry{}
-		v.actionCache.entries[key] = entry
+		v.actionCache.mu.Lock()
+		entry, ok = v.actionCache.entries[key]
+		if !ok {
+			entry = &actionVerifierEntry{}
+			v.actionCache.entries[key] = entry
+		}
+		v.actionCache.mu.Unlock()
 	}
-	v.actionCache.mu.Unlock()
 
 	entry.once.Do(func() {
 		cs, err := setup.CompileActionCircuit(v.pp, snarkIn, migIn, out)
@@ -149,6 +169,7 @@ func (v *Verifier) ActionVerifyingKey(snarkIn, migIn, out int) (*backend.Verifyi
 			return
 		}
 		entry.vk = vk
+		entry.ready.Store(true)
 	})
 
 	return entry.vk, entry.err

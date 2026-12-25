@@ -18,6 +18,7 @@ import (
 	"github.com/consensys/gnark/constraint"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
+	hyperplonk "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/bn254"
 	plonkfri "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/plonkfri/bn254"
 )
 
@@ -204,7 +205,8 @@ func NewUniversalSRS(curve ecc.ID, raw []byte) (*UniversalSRS, error) {
 //
 //   - For "plonk", srs must be a non-nil UniversalSRS for the backend's curve
 //     with sufficient capacity for cs.
-//   - For "plonkfri", setup is transparent and srs is ignored (may be nil).
+//   - For "plonkfri", "hyperplonk", and "hyperplonk-johnson", setup is
+//     transparent and srs is ignored (may be nil).
 func SetupWithSRS(b ProofSystemBackend, cs constraint.ConstraintSystem, srs *UniversalSRS) (*ProvingKey, *VerifyingKey, error) {
 	switch impl := b.(type) {
 	case *plonkBackend:
@@ -240,6 +242,23 @@ func SetupWithSRS(b ProofSystemBackend, cs constraint.ConstraintSystem, srs *Uni
 
 		return &ProvingKey{system: systemPlonkFRI, curve: impl.curve, key: pk},
 			&VerifyingKey{system: systemPlonkFRI, curve: impl.curve, key: vk},
+			nil
+
+	case *hyperPlonkBackend:
+		spr, spec, err := impl.sparseR1CS(cs)
+		if err != nil {
+			return nil, nil, err
+		}
+		pk, vk, err := hyperplonk.SetupWithOptions(spr, spec, hyperplonk.SetupOptions{
+			Regime:     impl.regime,
+			LogInvRate: impl.logInvRate,
+		})
+		if err != nil {
+			return nil, nil, errors.Wrapf(err, "hyperplonk backend: dynamic setup failed")
+		}
+
+		return &ProvingKey{system: impl.system, curve: impl.curve, key: pk},
+			&VerifyingKey{system: impl.system, curve: impl.curve, key: vk},
 			nil
 
 	default:

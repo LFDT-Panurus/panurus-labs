@@ -39,7 +39,7 @@ func (a *ActionDeserializer) DeserializeActions(tr *driver.TokenRequest) ([]*sna
 	for i := range transfers {
 		ta := &snarktoken.TransferAction{}
 		ta.SetLimits(a.Limits)
-		if err := ta.Deserialize(transfers[i]); err != nil {
+		if err := ta.DeserializeZeroCopy(transfers[i]); err != nil {
 			return nil, nil, err
 		}
 
