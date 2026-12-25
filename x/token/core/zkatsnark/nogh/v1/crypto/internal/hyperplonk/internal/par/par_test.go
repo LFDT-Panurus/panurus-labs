@@ -106,3 +106,22 @@ func TestClaimFractionalRemainder(t *testing.T) {
 	require.Equal(t, 1, got1, "first prover should claim the single idle remainder core")
 	require.Equal(t, 0, got2, "no further cores remain after remainder is claimed")
 }
+
+func TestRangePreserves8Alignment(t *testing.T) {
+	orig := runtime.GOMAXPROCS(0)
+	defer runtime.GOMAXPROCS(orig)
+
+	for _, procs := range []int{3, 5, 6, 7, 10} {
+		runtime.GOMAXPROCS(procs)
+		var unaligned atomic.Int64
+		var covered atomic.Int64
+		par.Range(32768, 1024, func(start, end int) {
+			if start&7 != 0 {
+				unaligned.Add(1)
+			}
+			covered.Add(int64(end - start))
+		})
+		require.Zero(t, unaligned.Load(), "GOMAXPROCS=%d produced unaligned start", procs)
+		require.Equal(t, int64(32768), covered.Load(), "GOMAXPROCS=%d did not cover full range", procs)
+	}
+}

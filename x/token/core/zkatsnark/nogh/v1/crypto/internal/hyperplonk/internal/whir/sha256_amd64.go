@@ -8,6 +8,8 @@ SPDX-License-Identifier: Apache-2.0
 package whir
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"math/bits"
 	"sync/atomic"
 
@@ -218,7 +220,6 @@ func hashLeaves16Fast(dst []Digest, queries []Query, qIndices []int, tree int, s
 		}
 		sha256SixteenBlocksAVX512Asm(&dst[u][0], &msgs[0], stride, nBlocks)
 	}
-	clear(msgs[:])
 
 	return u
 }
@@ -273,4 +274,187 @@ func packStdLeaf16Fast(dst []byte, c []fr.Element) {
 	_ = dst[16*fr.Bytes-1]
 	_ = c[15]
 	packStdLeaf16Asm(&dst[0], &c[0])
+}
+
+// verifyPaths16Fast verifies 16 Merkle authentication paths of the same tree
+// in lockstep using 16-way AVX-512F SHA-256 for both leaf hashing and internal
+// node climbing. Returns (handled=true, ok) when AVX-512 SHA-256 handled the
+// batch, or (false, false) to fall back to the 2-way/scalar path.
+func verifyPaths16Fast(
+	rc *RootCache,
+	root Digest,
+	nbLeaves int,
+	idxs []int,
+	queries []Query,
+	tree int,
+	salted bool,
+) (handled, ok bool) {
+	if !hasAVX512SHA256 || !batchVerifySHA256.Load() || (!preferAVX512SHA256.Load() && hasHWSHA256) {
+		return false, false
+	}
+	if len(idxs) < 16 || len(queries) < 16 || nbLeaves <= 0 || nbLeaves&(nbLeaves-1) != 0 {
+		return false, false
+	}
+	if rc != nil && (rc.root != root || rc.nbLeaves != nbLeaves) {
+		rc = nil
+	}
+	depth := bits.TrailingZeros(uint(nbLeaves))
+	for k := range 16 {
+		if idxs[k] < 0 || idxs[k] >= nbLeaves || tree >= len(queries[k].Paths) || len(queries[k].Paths[tree]) != depth {
+			return true, false
+		}
+	}
+
+	var cur [16]Digest
+	if hashLeaves16Fast(cur[:], queries[:16], nil, tree, salted) != 16 {
+		return false, false
+	}
+	if rc != nil {
+		return true, verifyPaths16WithRootCache(&cur, rc, root, depth, idxs, queries, tree)
+	}
+
+	var nodeBufs [16 * 128]byte
+	if depth > 0 {
+		for k := range 16 {
+			base := k * 128
+			nodeBufs[base] = prefixNode
+			nodeBufs[base+1+2*sha256.Size] = 0x80
+			binary.BigEndian.PutUint64(nodeBufs[base+120:base+128], uint64(1+2*sha256.Size)*8)
+		}
+	}
+
+	var pos [16]int
+	copy(pos[:], idxs[:16])
+
+	for lvl := range depth {
+		for k := range 16 {
+			base := k * 128
+			sib := &queries[k].Paths[tree][lvl]
+			if pos[k]&1 == 0 {
+				copy(nodeBufs[base+1:base+1+sha256.Size], cur[k][:])
+				copy(nodeBufs[base+1+sha256.Size:base+1+2*sha256.Size], sib[:])
+			} else {
+				copy(nodeBufs[base+1:base+1+sha256.Size], sib[:])
+				copy(nodeBufs[base+1+sha256.Size:base+1+2*sha256.Size], cur[k][:])
+			}
+			pos[k] >>= 1
+		}
+		sha256SixteenBlocksAVX512Asm(&cur[0][0], &nodeBufs[0], 128, 2)
+	}
+
+	for k := range 16 {
+		if cur[k] != root {
+			return true, false
+		}
+	}
+
+	return true, true
+}
+
+//go:noinline
+func verifyPaths16WithRootCache(
+	cur *[16]Digest,
+	rc *RootCache,
+	root Digest,
+	depth int,
+	idxs []int,
+	queries []Query,
+	tree int,
+) bool {
+	type pendingEntry struct {
+		heapIdx int
+		lvl     int
+		cur     Digest
+	}
+	var pending [16][maxRootCacheShift]pendingEntry
+	var nPending [16]int
+
+	var nodeBufs [16 * 128]byte
+	if depth > 0 {
+		for k := range 16 {
+			base := k * 128
+			nodeBufs[base] = prefixNode
+			nodeBufs[base+1+2*sha256.Size] = 0x80
+			binary.BigEndian.PutUint64(nodeBufs[base+120:base+128], uint64(1+2*sha256.Size)*8)
+		}
+	}
+
+	var pos [16]int
+	copy(pos[:], idxs[:16])
+	var doneMask uint16
+
+	for lvl := range depth {
+		shift := depth - lvl
+		if shift < rc.maxShift {
+			for k := range 16 {
+				if doneMask&(1<<k) != 0 {
+					continue
+				}
+				heapIdx := (1 << shift) + pos[k]
+				if rc.state[heapIdx].Load() == 2 {
+					if cur[k] != rc.nodes[heapIdx] {
+						return false
+					}
+					path := queries[k].Paths[tree]
+					allMatched := true
+					for h, rem := heapIdx, lvl; h > 1; h, rem = h>>1, rem+1 {
+						if rc.state[h^1].Load() != 2 || path[rem] != rc.nodes[h^1] {
+							allMatched = false
+
+							break
+						}
+					}
+					if allMatched {
+						for i := nPending[k] - 1; i >= 0; i-- {
+							e := &pending[k][i]
+							rc.set(e.heapIdx^1, path[e.lvl])
+							rc.set(e.heapIdx, e.cur)
+						}
+						doneMask |= 1 << k
+
+						continue
+					}
+				}
+				pending[k][nPending[k]] = pendingEntry{heapIdx: heapIdx, lvl: lvl, cur: cur[k]}
+				nPending[k]++
+			}
+			if doneMask == 0xffff {
+				return true
+			}
+		}
+
+		for k := range 16 {
+			if doneMask&(1<<k) != 0 {
+				continue
+			}
+			base := k * 128
+			sib := &queries[k].Paths[tree][lvl]
+			if pos[k]&1 == 0 {
+				copy(nodeBufs[base+1:base+1+sha256.Size], cur[k][:])
+				copy(nodeBufs[base+1+sha256.Size:base+1+2*sha256.Size], sib[:])
+			} else {
+				copy(nodeBufs[base+1:base+1+sha256.Size], sib[:])
+				copy(nodeBufs[base+1+sha256.Size:base+1+2*sha256.Size], cur[k][:])
+			}
+			pos[k] >>= 1
+		}
+		sha256SixteenBlocksAVX512Asm(&cur[0][0], &nodeBufs[0], 128, 2)
+	}
+
+	for k := range 16 {
+		if doneMask&(1<<k) != 0 {
+			continue
+		}
+		if cur[k] != root {
+			return false
+		}
+		path := queries[k].Paths[tree]
+		for i := nPending[k] - 1; i >= 0; i-- {
+			e := &pending[k][i]
+			rc.set(e.heapIdx^1, path[e.lvl])
+			rc.set(e.heapIdx, e.cur)
+		}
+	}
+
+	return true
 }

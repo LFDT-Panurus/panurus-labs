@@ -257,7 +257,8 @@ func (a *proofArena) allocElems(n, maxCap int) []fr.Element {
 		return nil
 	}
 	if cap(a.elems)-len(a.elems) < n {
-		newCap := max(n, min(max(cap(a.elems)*2, 1024), max(n, maxCap)))
+		need := len(a.elems) + n
+		newCap := max(need, min(max(cap(a.elems)*2, 1024), max(need, maxCap)))
 		a.elems = make([]fr.Element, 0, newCap)
 	}
 	start := len(a.elems)
@@ -284,7 +285,8 @@ func (a *proofArena) allocDigests(n, maxCap int) []whir.Digest {
 		return nil
 	}
 	if cap(a.digests)-len(a.digests) < n {
-		newCap := max(n, min(max(cap(a.digests)*2, 512), max(n, maxCap)))
+		need := len(a.digests) + n
+		newCap := max(need, min(max(cap(a.digests)*2, 512), max(need, maxCap)))
 		a.digests = make([]whir.Digest, 0, newCap)
 	}
 	start := len(a.digests)
@@ -311,7 +313,8 @@ func (a *proofArena) allocSalts(n, maxCap int) []byte {
 		return nil
 	}
 	if cap(a.salts)-len(a.salts) < n {
-		newCap := max(n, min(max(cap(a.salts)*2, 1024), max(n, maxCap)))
+		need := len(a.salts) + n
+		newCap := max(need, min(max(cap(a.salts)*2, 1024), max(need, maxCap)))
 		a.salts = make([]byte, 0, newCap)
 	}
 	start := len(a.salts)
@@ -579,7 +582,7 @@ func (r *reader) elemsN(n int) []fr.Element {
 		}
 		var out []fr.Element
 		if r.arena != nil {
-			out = r.arena.allocElems(n, (len(r.src)-r.pos)/fr.Bytes)
+			out = r.arena.allocElems(n, len(r.src)/fr.Bytes)
 		} else {
 			out = make([]fr.Element, n)
 		}
@@ -1215,7 +1218,7 @@ func readQueries(r *reader) []whir.Query {
 			}
 			maxElems := leafLen
 			if r.src != nil {
-				maxElems = (len(r.src) - r.pos) / fr.Bytes
+				maxElems = len(r.src) / fr.Bytes
 			}
 			leaf := arena.allocElems(leafLen, maxElems)
 			rawStart := r.pos
@@ -1243,7 +1246,7 @@ func readQueries(r *reader) []whir.Query {
 			}
 			maxDigests := depth
 			if r.src != nil {
-				maxDigests = (len(r.src) - r.pos) / digestBytes
+				maxDigests = len(r.src) / digestBytes
 			}
 			path := arena.allocDigests(depth, maxDigests)
 			if r.src != nil {
@@ -1272,7 +1275,7 @@ func readQueries(r *reader) []whir.Query {
 				}
 				maxSalts := saltLen
 				if r.src != nil {
-					maxSalts = len(r.src) - r.pos
+					maxSalts = len(r.src)
 				}
 				salt := arena.allocSalts(saltLen, maxSalts)
 				r.bytes(salt)
@@ -1437,7 +1440,7 @@ func readQueriesOctopus(r *reader) ([]whir.Query, [][]whir.Digest) {
 				leafLen := leafLens[t]
 				maxElems := leafLen
 				if r.src != nil {
-					maxElems = (len(r.src) - r.pos) / fr.Bytes
+					maxElems = len(r.src) / fr.Bytes
 				}
 				leaf := arena.allocElems(leafLen, maxElems)
 				rawStart := r.pos
@@ -1455,7 +1458,7 @@ func readQueriesOctopus(r *reader) ([]whir.Query, [][]whir.Digest) {
 				if saltLen > 0 && r.err == nil {
 					maxSalts := saltLen
 					if r.src != nil {
-						maxSalts = len(r.src) - r.pos
+						maxSalts = len(r.src)
 					}
 					salt := arena.allocSalts(saltLen, maxSalts)
 					r.bytes(salt)
@@ -1492,7 +1495,7 @@ func readQueriesOctopus(r *reader) ([]whir.Query, [][]whir.Digest) {
 
 				return nil, nil
 			}
-			digs := arena.allocDigests(nDig, (len(r.src)-r.pos)/digestBytes)
+			digs := arena.allocDigests(nDig, len(r.src)/digestBytes)
 			src := r.src[r.pos : r.pos+need]
 			for j := range digs {
 				copy(digs[j][:], src[j*digestBytes:(j+1)*digestBytes])

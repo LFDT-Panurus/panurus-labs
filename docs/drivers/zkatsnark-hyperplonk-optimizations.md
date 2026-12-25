@@ -328,6 +328,28 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
   `+21.3%`, CV `5.60%`), `W=24` **`8.92 ms`** (`2,644.26 ops/s`, `+19.5%`, CV `7.44%`), and `W=32` **`9.19 ms`**
   (**`3,356.53 ops/s`**, `+15.8%` vs. `r16`), while prover held parity (`rate=1` `W=1` **`46.11 ms`**, `W=32`
   **`208.38 ops/s`**; `rate=2` `W=1` **`47.49 ms`**, `W=32` **`157.08 ops/s`**, `+88.4%` vs. `r16`).
+  In **`r19`** (fixed `proofArena.allocElems`/`allocDigests`/`allocSalts` in `bn254/marshal.go` capping `newCap` by
+  shrinking remaining bytes `(len(r.src)-r.pos)/32` instead of total `len(r.src)/32`, eliminating **654 KB/op** /
+  **33.6 GB over 15s** of per-verify arena reallocations; remaining ~4.3 MB/op upstream request/signature copies tracked
+  in [LFDT-Panurus/panurus#3108](https://github.com/LFDT-Panurus/panurus/issues/3108)), **verifier `rate=2` improved
+  across all 7 worker counts over `r18`**: `W=1` **`4.87 ms`** (`202.20 ops/s`, `+2.6%` vs. `r18`, `+115.1%` vs. `r16`),
+  `W=8` **`4.87 ms`** (`1,605.01 ops/s`), `W=16` **`8.60 ms`** (`1,836.38 ops/s`, `+2.5%`), `W=24` **`8.65 ms`**
+  (`2,727.33 ops/s`, `+3.1%`), and `W=32` **`8.77 ms`** (**`3,488.30 ops/s`**, `+3.9%` vs. `r18`, `+20.4%` vs. `r16`).
+  In **`r20`** (zero-allocation streaming BN254 `fastBN254NymVerifier` with 2-way lockstep SHA-NI batching across
+  intra-tx inputs via `internal/fastsha256`, `fastECDSAVerifier` avoiding Go stdlib `blockSHANI` AVX↔SSE stalls on
+  the ~1.1 MB signed request, `fastsha256` 2-way `Sum256Pair` in `transcript.Challenge` + single-call short-buffer
+  `Sum256`, `frvec.AddScaled` in `whir.combineAndFoldQuery`, 16-way AVX-512F SHA-256 `verifyPaths16Fast` Merkle
+  climbing, flat sequential default in `TransferSigAndZKValidate` with opt-in `SetParallelTransferVerify` eliminating
+  the `W=8→16` cliff, and 8-element `taskSize` alignment in `par.Range` fixing the `r15..r19` `W=2,4,8` AoSoA-8
+  `tw52` alignment bug), **verifier `rate=2` broke 4,000 ops/s with razor-flat P50 latency, 96.4% linear scaling, and
+  0.0000% error rate across all 7 worker counts**: `W=1` **`7.51 ms`** (`132.35 ops/s`, CV `3.21%`), `W=8` **`7.52 ms`**
+  (`1,053.64 ops/s`, CV `5.19%`), `W=16` **`7.55 ms`** (`2,086.52 ops/s`, `+13.6%` vs. `r19`, CV `7.63%`), `W=24`
+  **`7.53 ms`** (`3,137.70 ops/s`, `+15.0%` vs. `r19`, CV `7.77%`), and `W=32` **`7.59 ms`** (**`4,082.62 ops/s`**,
+  `+17.0%` vs. `r19`, `+40.9%` vs. `r16`, **2.73×** vs. `0a1c9fa`, CV **`14.59%`** vs. `24.84%` in `r19`, Alloc Rate
+  `-29%` from `13.75` to `9.77 GB/s`); `BenchmarkVerify16-32` dropped **-14.1%** from `3.33 ms` to **`2.86 ms`**, while
+  prover set new all-time records (`rate=1` `W=1` **`45.56 ms`**, `W=16` **`162.99 ops/s`**, `W=32` **`210.86 ops/s`**;
+  `rate=2` `W=1` **`46.61 ms`**, `W=16` **`136.02 ops/s`**, `W=24` **`142.11 ops/s`**, `W=32` **`158.08 ops/s`**,
+  `6.33 ms/op`, CV `3.00%`).
 
 #### How to Read the Scaling Plots
 

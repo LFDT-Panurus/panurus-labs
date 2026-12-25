@@ -77,3 +77,7 @@ func hashNodeRange16Fast(_, _ []Digest, start, _ int) int {
 func hashLeaves16Fast(_ []Digest, _ []Query, _ []int, _ int, _ bool) int {
 	return 0
 }
+
+func verifyPaths16Fast(_ *RootCache, _ Digest, _ int, _ []int, _ []Query, _ int, _ bool) (handled, ok bool) {
+	return false, false
+}
