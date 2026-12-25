@@ -1151,6 +1151,9 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 			releaseSolver(werr == nil)
 		} else {
 			_, werr = pk.index.WiresIntoRotated(wSlab, wRot, lVec, rVec, oVec)
+			clear(lVec)
+			clear(rVec)
+			clear(oVec)
 		}
 		if werr != nil {
 			whir.PutFrSlice(wRot)
@@ -1282,10 +1285,14 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 	wSlab := whir.GetFrSlice(4*n, false)
 	defer whir.PutFrSlice(wSlab)
 	wRot := whir.GetFrSlice(4*n, false)
-	if _, err := pk.index.WiresIntoRotated(wSlab, wRot, solution.L, solution.R, solution.O); err != nil {
+	_, werr := pk.index.WiresIntoRotated(wSlab, wRot, solution.L, solution.R, solution.O)
+	clear(solution.L)
+	clear(solution.R)
+	clear(solution.O)
+	if werr != nil {
 		whir.PutFrSlice(wRot)
 
-		return nil, err
+		return nil, werr
 	}
 
 	return proveWiresSlabLocked(pk, public, polynomial.MultiLin(wSlab), polynomial.MultiLin(wRot), bCommitted, bComms)
@@ -1549,6 +1556,15 @@ func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
 	}
 	if vk.LookupTableVars > 0 && (vk.LookupQueryVars < 0 || vk.LookupQueryVars > vk.NumVars) {
 		return ErrInvalidKey
+	}
+	if vk.LookupTableVars > 0 && vk.LookupQueryVars > 0 {
+		minKQ := 2
+		if vk.PairedGate {
+			minKQ = 3
+		}
+		if vk.LookupQueryVars < minKQ {
+			return ErrInvalidKey
+		}
 	}
 	if vk.MaxFinalVars < 0 || vk.MaxFinalVars > whir.MaxFinalVars {
 		return ErrInvalidKey

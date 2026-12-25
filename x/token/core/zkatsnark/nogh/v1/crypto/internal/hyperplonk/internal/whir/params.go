@@ -266,20 +266,33 @@ func (p Params) Errors(nbClaims, nbPolys int) []ErrorTerm {
 // Check verifies that every error term is at most 2^−λ and that the schedule
 // is consistent.
 func (p Params) Check() error {
-	for _, e := range p.Errors(64, 16) {
-		if e.Log2 > -float64(p.SecurityBits) {
-			return errors.Errorf("whir: error term %s is 2^%.2f, above 2^-%d", e.Name, e.Log2, p.SecurityBits)
-		}
+	if p.SecurityBits < 1 || len(p.Rounds) == 0 {
+		return errors.New("whir: inconsistent schedule")
 	}
 	vars := p.NumVars
-	for _, r := range p.Rounds {
-		if r.NumVars != vars || r.LogDomain < r.NumVars || r.LogDomain > maxLogDomain || r.Fold > r.NumVars {
+	for i, r := range p.Rounds {
+		if r.NumVars != vars || r.LogDomain < r.NumVars || r.LogDomain > maxLogDomain ||
+			r.Fold < 0 || r.Fold > r.NumVars || r.Queries < 1 {
 			return errors.New("whir: inconsistent schedule")
+		}
+		if i == 0 {
+			if r.PoWBits < 0 || r.PoWBits > MaxRound0PoWBits {
+				return errors.New("whir: inconsistent schedule")
+			}
+		} else {
+			if r.PoWBits != 0 || r.LogDomain != p.Rounds[i-1].LogDomain-1 {
+				return errors.New("whir: inconsistent schedule")
+			}
 		}
 		vars -= r.Fold
 	}
 	if vars != p.FinalVars {
 		return errors.New("whir: inconsistent schedule")
+	}
+	for _, e := range p.Errors(64, 16) {
+		if e.Log2 > -float64(p.SecurityBits) {
+			return errors.Errorf("whir: error term %s is 2^%.2f, above 2^-%d", e.Name, e.Log2, p.SecurityBits)
+		}
 	}
 
 	return nil

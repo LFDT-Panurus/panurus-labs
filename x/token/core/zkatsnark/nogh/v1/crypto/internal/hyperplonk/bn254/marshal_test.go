@@ -1048,3 +1048,34 @@ func TestOctopusV9MarshalRoundTrip(t *testing.T) {
 		}
 	})
 }
+
+func TestReaderU32RejectsNegativeMax(t *testing.T) {
+	r := &reader{src: []byte{0, 0, 0, 0}}
+	_ = r.u32(-1)
+	if r.err == nil {
+		t.Fatal("expected reader.u32(-1) to fail instead of wrapping max to MaxUint64")
+	}
+}
+
+func TestVerifyRejectsImpossibleLookupQueryVars(t *testing.T) {
+	vkUnpacked := &VerifyingKey{
+		NumVars:         8,
+		LookupTableVars: 4,
+		LookupQueryVars: 1,
+	}
+	vkUnpacked.Digest = vkUnpacked.digest()
+	if err := Verify(&Proof{PIOP: &piop.Proof{WCommit: make([]byte, 32)}, Opening: &whir.Proof{}}, vkUnpacked, nil); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("unpacked kQ=1: got %v, want ErrInvalidKey", err)
+	}
+
+	vkPaired := &VerifyingKey{
+		NumVars:         8,
+		LookupTableVars: 4,
+		LookupQueryVars: 2,
+		PairedGate:      true,
+	}
+	vkPaired.Digest = vkPaired.digest()
+	if err := Verify(&Proof{PIOP: &piop.Proof{WCommit: make([]byte, 32)}, Opening: &whir.Proof{}}, vkPaired, nil); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("paired kQ=2: got %v, want ErrInvalidKey", err)
+	}
+}

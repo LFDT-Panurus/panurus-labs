@@ -1452,3 +1452,30 @@ func TestPackerPreservesConstantContradiction(t *testing.T) {
 		t.Fatal("expected packer to reject/fall back on unsatisfiable constant contradiction")
 	}
 }
+
+func TestLookupQueryOffsetPairedFullDomain(t *testing.T) {
+	idx := &Index{
+		NumVars:         8,
+		Used:            250,
+		LookupTableVars: 4,
+		LookupQueryVars: 8,
+		NbLookupQueries: 100,
+		PairedGate:      true,
+	}
+	if got := idx.LookupQueryOffset(); got != 0 {
+		t.Fatalf("PairedGate full-domain LookupQueryOffset() = %d, want 0", got)
+	}
+}
+
+func TestVerifyWithScratchRejectsPairedGateWithCommitments(t *testing.T) {
+	idx := &Index{
+		NumVars:           4,
+		PairedGate:        true,
+		CommitmentIndexes: []int{0},
+	}
+	var sc VerifierScratch
+	_, _, _, err := VerifyWithScratch(&sc, idx, nil, &Proof{WCommit: make([]byte, 32), PairedGateEvals: new([8]fr.Element)})
+	if !errors.Is(err, ErrLookupsAndCommitmentsUnsupported) {
+		t.Fatalf("got %v, want ErrLookupsAndCommitmentsUnsupported", err)
+	}
+}
