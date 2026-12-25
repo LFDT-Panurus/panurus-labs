@@ -20,6 +20,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/legacy"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/poseidon2"
 )
 
@@ -167,4 +168,17 @@ func TestPedersenMigrationCircuit_ValidAndReject(t *testing.T) {
 	wBad, err := frontend.NewWitness(&bad, ecc.BLS12_381.ScalarField())
 	require.NoError(t, err)
 	require.Error(t, cs.IsSolved(wBad))
+}
+
+func TestPedersenActionCircuit_RejectsExcessiveMaxBits(t *testing.T) {
+	c := &circuit.PedersenActionCircuit{
+		CommitmentsOutX: make([]frontend.Variable, 1),
+		CommitmentsOutY: make([]frontend.Variable, 1),
+		OutValues:       make([]frontend.Variable, 1),
+		OutRandomness:   make([]frontend.Variable, 1),
+		MaxBits:         params.MaxAllowedBits + 1,
+	}
+	_, err := frontend.Compile(ecc.BLS12_381.ScalarField(), scs.NewBuilder, c)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "exceeds maximum allowed")
 }

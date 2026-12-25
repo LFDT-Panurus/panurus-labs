@@ -720,7 +720,10 @@ func tryPackPairedIndexWithKQ(spr *cs.SparseR1CS, spec *nativelookup.Spec, mu, k
 	}
 	for _, qg := range otherQuads {
 		r := emptyPackRow()
-		r.a, r.b, r.c = qg.xa, qg.xb, qg.xc
+		r.a, r.b = qg.xa, qg.xb
+		if !qg.qO.IsZero() {
+			r.c = qg.xc
+		}
 		r.qL, r.qR, r.qM, r.qO, r.qC = qg.qL, qg.qR, qg.qM, qg.qO, qg.qC
 		singleRows = append(singleRows, r)
 	}

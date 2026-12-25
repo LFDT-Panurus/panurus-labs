@@ -25,8 +25,8 @@ const MaxFinalVars = 8
 // contribute w/2 bits of query soundness.
 const MaxRound0PoWBits = 24
 
-// Regime selects the proximity parameter δ and with it the theory the
-// soundness rests on (docs/hyperplonk/THEORY.md, W6, A1, D2).
+// Regime selects the proximity parameter δ and with it the soundness theory
+// (see docs/drivers/zkatsnark.md, "WHIR Small-Field 128-Bit Soundness").
 type Regime int
 
 const (
@@ -40,7 +40,10 @@ const (
 	Johnson
 	// Capacity: δ = 1 − 1.05·ρ (η = ρ/20, conjectured list-decoding capacity,
 	// BCIKS20 Conj. 8.4 / WHIR §6.2). Conjectured list size ℓ = 1/η = 20/ρ and
-	// linear MCA error (s − 1)·20·n/(ρ·|F|). Unproven conjecture.
+	// linear MCA error (s − 1)·20·n/(ρ·|F|). BENCHMARK-ONLY: the general
+	// capacity conjecture was refuted (ePrint 2025/2010, 2025/2046; ECCC
+	// 2026/237) and this exact formula is unverified even under large-char
+	// partial bounds (ePrint 2026/2056). Do not use in production.
 	Capacity
 )
 
@@ -109,9 +112,11 @@ func NewParamsWithMaxFinalVars(numVars, logInvRate, folding, securityBits int, r
 // (maxFinalVars) and optional Round-0-only post-quantum-budgeted proof-of-work
 // grinding (round0PoWBits in [0, MaxRound0PoWBits]).
 //
-// Security: round0PoWBits is strictly post-quantum budgeted — w bits of SHA-256
-// grinding contribute w/2 bits of query soundness (accounting for Grover search),
-// preserving full securityBits-bit PQ query soundness.
+// Security: round0PoWBits is conservatively budgeted at w/2 bits subtracted
+// from the round-by-round (RBR) security target securityBits (preserving at
+// least 2^(-securityBits) RBR error under Grover search on the PoW). Note that
+// securityBits is the per-round RBR exponent, not the unbounded QROM query
+// complexity (~securityBits/2 bits without depth-bounded position binding).
 func NewParamsWithOptions(numVars, logInvRate, folding, securityBits int, regime Regime, maxFinalVars, round0PoWBits int) (Params, error) {
 	if numVars < 0 || numVars > 26 || logInvRate < 1 || numVars+logInvRate > maxLogDomain ||
 		folding < 1 || securityBits < 1 || regime < UniqueDecoding || regime > Capacity ||

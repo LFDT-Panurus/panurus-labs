@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package backend_test
 
 import (
+	"bytes"
 	"sync"
 	"testing"
 
@@ -382,7 +383,9 @@ func TestHyperPlonk_CrossRateKeysRejectedInProveAndVerify(t *testing.T) {
 
 // FuzzHyperPlonkVerifyNoPanic fuzzes the hyperplonk key and proof decoders, which
 // parse attacker-controlled bytes (public parameters and proofs on the wire).
-// Anything accepted as a verifying key must also survive Verify.
+// Beyond no-panic, it enforces a soundness oracle against the trusted fx.vk:
+// no proofRaw may verify for both pubW (Y=3) and badPubW (Y=4), and the seed
+// proof must verify for pubW and fail for badPubW.
 func FuzzHyperPlonkVerifyNoPanic(f *testing.F) {
 	fx := newHyperPlonkFixture(f)
 	w, err := frontend.NewWitness(&trivialCircuit{X: 3, Y: 3}, ecc.BN254.ScalarField())
@@ -390,6 +393,11 @@ func FuzzHyperPlonkVerifyNoPanic(f *testing.F) {
 	proof, err := fx.b.Prove(fx.cs, fx.pk, w)
 	require.NoError(f, err)
 	pubW, err := w.Public()
+	require.NoError(f, err)
+
+	badW, err := frontend.NewWitness(&trivialCircuit{X: 4, Y: 4}, ecc.BN254.ScalarField())
+	require.NoError(f, err)
+	badPubW, err := badW.Public()
 	require.NoError(f, err)
 
 	f.Add(fx.vkBytes, proof)
@@ -402,7 +410,14 @@ func FuzzHyperPlonkVerifyNoPanic(f *testing.F) {
 			require.NotNil(t, vk)
 			_ = fx.b.Verify(vk, proofRaw, pubW)
 		}
-		_ = fx.b.Verify(fx.vk, proofRaw, pubW)
+		errPub := fx.b.Verify(fx.vk, proofRaw, pubW)
+		if bytes.Equal(proofRaw, proof) {
+			require.NoError(t, errPub)
+			require.Error(t, fx.b.Verify(fx.vk, proofRaw, badPubW))
+		} else if errPub == nil {
+			require.Error(t, fx.b.Verify(fx.vk, proofRaw, badPubW),
+				"soundness violation: single proof verified for two distinct public witnesses")
+		}
 		if pk, err := fx.b.NewProvingKey(vkRaw); err == nil {
 			require.NotNil(t, pk)
 		}

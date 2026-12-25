@@ -86,19 +86,15 @@ func (o *OutputDescription) GetOwner() []byte {
 // lists the redeemed tokens in Inputs and reveals TypeRandomness, so that the
 // validator can bind the minted type and value to the redeemed ones. For
 // ZKAT-DLOG inputs the values stay hidden: each input carries a migration
-// proof, TotalValue is zero, and the binding signature conserves value between
-// the inputs' and the outputs' value commitments. The binding
-// signature's signing key is bsk = −Σrcv_out (no input RCVs to add), and it
-// attests that every output's value commitment is correctly formed, not
-// that any conservation equation holds — there is nothing to conserve
-// against for freshly minted tokens.
+// proof, TotalValue is zero, and BalanceProof enforces value conservation
+// between the inputs' and the outputs' commitments inside ActionCircuit.
 //
 // It implements the driver.IssueAction interface so that the common
 // validator infrastructure can be used.
 type IssueAction struct {
 	Issuer         []byte
 	TokenType      string // cleartext label; bound to TypeCommitment on chain only for an upgrade issuance
-	TypeCommitment []byte // 32 bytes: MiMC(TokenType, TypeRandomness), shared across all outputs
+	TypeCommitment []byte // 32 bytes (64 bytes for pedersen): H(TokenType, TypeRandomness), shared across all outputs
 	Outputs        []OutputDescription
 	BalanceProof   *BalanceProof
 	TotalValue     []byte
@@ -121,7 +117,7 @@ func (a *IssueAction) SetLimits(limits putils.ResourceLimits) {
 
 // Validate performs a basic structural self-check on the action.
 // It validates all required fields: Issuer, TokenType, TypeCommitment,
-// TotalValue, BindingSignature, every output's cryptographic fields,
+// TotalValue, BalanceProof, every output's cryptographic fields,
 // type commitment homogeneity, and the configured resource limits.
 func (a *IssueAction) Validate() error {
 	if err := a.checkLimits(); err != nil {

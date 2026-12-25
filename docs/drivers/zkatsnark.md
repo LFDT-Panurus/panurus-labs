@@ -726,16 +726,16 @@ The in-tree `hyperplonk` + `whir` prover includes architecture-specific assembly
 
 | Target | Build Constraint / Tag | Status | Scope |
 |---|---|---|---|
-| **ARM64 assembly** | `arm64 && !purego` *(default on `arm64`)* | **Implemented** | 30 ARM64 assembly kernels: 18 `bn254/fr` vector kernels (`internal/frvec/frvec_arm64.s`), 10 Harvey lazy DIF FFT & vector kernels (`internal/whir/fft_arm64.s`), and 2 SHA-256 / leaf-packing kernels (`internal/whir/sha256_arm64.s`, 2-way HW SHA-256 gated on `cpu.ARM64.HasSHA2`). Use `-tags purego` to force pure-Go fallback. |
+| **ARM64 assembly** | `arm64 && !purego` *(default on `arm64`)* | **Implemented** | 31 ARM64 assembly kernels: 19 `bn254/fr` vector kernels (`internal/frvec/frvec_arm64.s`), 10 Harvey lazy DIF FFT & vector kernels (`internal/whir/fft_arm64.s`), and 2 SHA-256 / leaf-packing kernels (`internal/whir/sha256_arm64.s`, 2-way HW SHA-256 gated on `cpu.ARM64.HasSHA2`). Use `-tags purego` to force pure-Go fallback. |
 | **Apple Silicon Metal GPU** | `darwin && arm64 && metal && cgo` (`-tags metal`) | **Implemented** *(opt-in)* | Offloads WHIR Reed-Solomon encoding (hypercube transform, bit-reversal, `FromMont`, pruned expansion, radix-4/2/TG512 DIF FFT) and SHA-256 Merkle leaf hashing via `internal/whir/internal/metal`. |
-| **AMD64 assembly** | `amd64 && !purego` | **Prepared** *(pure-Go fallback)* | Dispatch hooks (`frvec_amd64.go`, `fft_amd64.go`, `sha256_amd64.go`) and runtime CPU feature detection (`ADX`/`BMI2`, `AVX2`) wired to shared `*_fallback.go` reference kernels. |
+| **AMD64 assembly** | `amd64 && !purego` *(default on `amd64`)* | **Implemented** | 84 AMD64 assembly kernels across 8 files: 19 ADX/BMI2 `frvec` + 24 AVX-512 IFMA52 `frvec` kernels, 12 ADX/BMI2 + 18 AVX-512 IFMA52 FFT/fold kernels, 4 SHA-NI + 3 AVX-512F 16-way SHA-256 Merkle kernels, 1 `PAUSE` spin-wait kernel, and 3 SHA-NI kernels in `nogh/v1/internal/fastsha256/sha256_amd64.s` (115 total `^TEXT` kernels across AMD64 + ARM64). Use `-tags purego` to force pure-Go fallback. |
 | **CUDA GPU** | `cuda && cgo` (`-tags cuda`) | **Prepared** *(CPU fallback)* | Unified GPU dispatch (`internal/whir/gpu.go`) and CUDA backend scaffold (`internal/whir/internal/cuda`) matching the Metal ABI; `cuda.Available()` returns `false` until `.cu` kernels are added. |
 
 ### WHIR Small-Field 128-Bit Soundness (`UniqueDecoding` vs. `Johnson`)
 
 The in-tree WHIR parameter checker (`nogh/v1/crypto/internal/hyperplonk/internal/whir/params.go`) enforces
-**128-bit round-by-round (RBR) soundness** ($\lambda = 128$) directly against proven **mutual correlated agreement
-(MCA)** bounds—without relying on conjectured proximity gaps or proof-of-work grinding. Every error term evaluated by
+**128-bit round-by-round (RBR) soundness** ($\lambda = 128$) directly against **mutual correlated agreement
+(MCA)** bounds—with Round-0 proof-of-work grinding opt-in (`round0PoWBits = 0` by default in `hyperplonk/bn254`). Every error term evaluated by
 `Params.Errors(nbClaims=64, nbPolys=16)` must satisfy $\log_2(\text{err}) \le -\lambda$.
 
 This imposes strict lower bounds on the extension-field size $\log_2|\mathbb{F}|$ if HyperPlonk + WHIR is ever ported
@@ -753,7 +753,7 @@ $n = |L'| = 2^{m' + \text{logInvRate}_i}$ combining $s$ words:
   $$\mathrm{err}^*(C, s, \delta) = \frac{1}{|\mathbb{F}|} \cdot \frac{10.5^7}{3 \cdot \rho^{3/2}} \cdot (s - 1) \cdot n^2,$$
   $$\log_2 \mathrm{err}^* \approx 22.16 + 1.5\log_2(1/\rho) + \log_2(s - 1) + 2\log_2(n) - \log_2|\mathbb{F}|.$$
 
-- **`Capacity`** ($\delta = 1 - 1.05\rho$, $\eta = \rho/20$, conjectured list size $\ell = 1/\eta = 20/\rho$; [BCIKS20](#bibliography) Conj. 8.4 / [ACFY25](#bibliography) §6.2, unproven conjecture):
+- **`Capacity`** ($\delta = 1 - 1.05\rho$, $\eta = \rho/20$, conjectured list size $\ell = 1/\eta = 20/\rho$; [BCIKS20](#bibliography) Conj. 8.4 / [ACFY25](#bibliography) §6.2 — **benchmark-only**: the general capacity conjecture was refuted in ePrint 2025/2010 and 2025/2046, and `params.go`'s exact `Capacity` formula is unverified even under large-characteristic partial bounds in ePrint 2026/2056):
   $$\mathrm{err}^*(C, s, \delta) = \frac{(s - 1) \cdot 20 \cdot n}{\rho \cdot |\mathbb{F}|} = \frac{(s - 1) \cdot 20 \cdot 2^{m'}}{\rho^2 \cdot |\mathbb{F}|},$$
   $$\log_2 \mathrm{err}^* = \log_2(s - 1) + \log_2(20) + m' + 2\log_2(1/\rho) - \log_2|\mathbb{F}|.$$
 
@@ -799,7 +799,7 @@ $\log_2|\mathbb{F}| \ge 204.16$ bits ($76.16$-bit overhead at `fold[3, 1]`):
     linear MCA error $O(n/|\mathbb{F}|)$ rather than the proven Johnson $O(n^2/(\rho^{3/2}|\mathbb{F}|))$ bound).
     Proof-of-work grinding of $w$ bits reduces a round's error by $2^{-w}$ at a cost of $2^w$ prover hashes, making
     budgets above $16\text{–}24$ bits impractical—far short of the $49\text{–}80$-bit deficit in `Johnson`.
-    (`params.go` uses no PoW grinding at all.)
+    (`params.go` supports opt-in Round-0 PoW grinding up to 24 bits via `NewParamsWithOptions`, but `hyperplonk/bn254` passes `round0PoWBits = 0` by default.)
 
 ### Decoding Hardening and Parameter Bounds
 
@@ -816,9 +816,24 @@ Because validators parse untrusted bytes from the network, every backend and des
   rather than silently truncating via `Uint64()`.
 - **Public parameter envelope hardening:** `pp.DeserializePublicParams` bounds-checks curve IDs before casting,
   enforces canonical omission of default `WHIRLogInvRate = 3`, runs `p.Validate()`, and checks `container.Identifier`.
-- **Fuzz coverage:** 21 Go native `FuzzXxx` targets (covering backends, `plonkfri`/`hyperplonk` decoders, action
-  deserialization, validator limits, legacy parsers, and auditor checks) run nightly in
+- **Fuzz coverage:** 22 Go native `FuzzXxx` targets (covering backends, `plonkfri`/`hyperplonk` decoders, action
+  deserialization including zero-copy transfer decoding, validator limits, legacy parsers, and auditor checks) run nightly in
   `.github/workflows/nightly-fuzz.yml`.
+
+### Assumption & TCB Ledger
+
+The table below summarizes the current verification tier, classical/QROM bounds, and trusted computing base (TCB) for each configuration (all transparent backends currently target **Profile P1**: $\lambda = 128$ RBR, 256-bit SHA-256 digests, no Merkle position binding):
+
+| Tuple (`ProofSystem`, `Curve`, `Commitment`, `Identity`) | Classical Soundness | Unbounded QROM Bound | Epistemic Status & Key Caveats |
+|---|---|---|---|
+| `hyperplonk` (`UniqueDecoding`), BN254, `poseidon2`/`sha256`, Idemix/X.509 | ~128-bit RBR | ~62.7-bit query ($T^2\varepsilon$), ~84.5-bit BHT on 254-bit commitments | WHIR unique-decoding MCA is paper-proved (`2024/1586`); custom HyperPlonk PIOP + `piop/packer.go` + HVZK are unreviewed research code. |
+| `hyperplonk-johnson`, BN254, `poseidon2`/`sha256`/`sha256-compact` | ~128-bit RBR (`sha256-compact`: 104-bit `TokenType` collision) | ~62.7-bit query (`sha256-compact`: ~69.3-bit BHT, ~80-bit Grover hiding) | Relies on unreviewed Johnson MCA preprints (`2025/2051`, `2025/2110`). |
+| `hyperplonk-capacity`, BN254 | **Unproved / benchmark-only** | **Unproved / benchmark-only** | General capacity conjecture refuted (`2025/2010`, `2025/2046`). Do not use in production. |
+| `plonkfri`, BN254 | ~128-bit (no Merkle leaf/node prefixes) | ~62.7-bit query | In-tree FRI Merkle tree currently omits leaf/node prefixes and BCS leaf salting (`nativefri/{batch,fri}.go`). |
+| `plonk`, BLS12-381 / BN254, `pedersen` | ~128-bit (pairing + KZG SRS) | **Shor-broken** (pairing & Pedersen binding) | Classical-only; trusted SRS. |
+| Any backend + **Lazer** identity | **~78-bit** M-SIS audit binding (`A_com` $2 \times 11$) | **~71-bit** quantum core-SVP (`A_com`), Falcon-512 (Level 1) | Raise `CBDC_COM_ROWS` before production PQ claims; `nymRH` revocation list unchecked. |
+
+**TCB & Zeroization Boundaries:** TCB comprises `gnark`/`gnark-crypto`, in-tree PIOP/WHIR/`piop/packer.go`, 115 AMD64/ARM64 assembly kernels (guarded by `-tags purego` CI), optional Metal GPU kernels, and Lazer cgo. Secret `fr.Element` slabs in `whir/pool.go` (`putFrSlice`) and salts (`putSaltBuf`) are zeroized on release, whereas public pools (`putPublicFrSlice`, `putDigestSlab`) are not; `crypto/subtle` is not currently used in `zkatsnark`.
 
 ---
 

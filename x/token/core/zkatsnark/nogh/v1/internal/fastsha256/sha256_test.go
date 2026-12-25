@@ -64,3 +64,20 @@ func TestSum256TwoPairParity(t *testing.T) {
 		}
 	}
 }
+
+func TestSum256PairParity(t *testing.T) {
+	lengths := []int{0, 1, 31, 55, 56, 63, 64, 119, 120, 246, 247, 248, 512, 4096}
+	for _, n := range lengths {
+		a := make([]byte, n)
+		b := make([]byte, n)
+		for i := range n {
+			a[i] = byte((i*41 + 13) & 0xff)
+			b[i] = byte((i*67 + 29) & 0xff)
+		}
+		wantA := sha256.Sum256(a)
+		wantB := sha256.Sum256(b)
+		gotA, gotB := Sum256Pair(a, b)
+		require.Equal(t, wantA, gotA, "A len=%d", n)
+		require.Equal(t, wantB, gotB, "B len=%d", n)
+	}
+}
