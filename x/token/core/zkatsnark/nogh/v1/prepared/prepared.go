@@ -12,6 +12,7 @@ package prepared
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/consensys/gnark/constraint"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
@@ -87,9 +88,10 @@ type actionArityKey struct {
 }
 
 type actionVerifierEntry struct {
-	once sync.Once
-	vk   *backend.VerifyingKey
-	err  error
+	once  sync.Once
+	ready atomic.Bool
+	vk    *backend.VerifyingKey
+	err   error
 }
 
 type actionVerifierCache struct {
@@ -132,7 +134,7 @@ func (v *Verifier) HasActionVerifyingKey(snarkIn, migIn, out int) bool {
 	entry, ok := v.actionCache.entries[key]
 	v.actionCache.mu.RUnlock()
 
-	return ok && entry.vk != nil
+	return ok && entry.ready.Load() && entry.vk != nil
 }
 
 // ActionVerifyingKey returns the verifying key for
@@ -167,6 +169,7 @@ func (v *Verifier) ActionVerifyingKey(snarkIn, migIn, out int) (*backend.Verifyi
 			return
 		}
 		entry.vk = vk
+		entry.ready.Store(true)
 	})
 
 	return entry.vk, entry.err

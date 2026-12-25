@@ -46,10 +46,28 @@ func FuzzNewKeysNoPanic(f *testing.F) {
 	hyperPlonkPK, hyperPlonkVK, err := hyperPlonkB.Setup(plonkFRICS)
 	require.NoError(f, err)
 
+	hyperPlonkJohnsonB, err := backend.NewProofSystemBackend("hyperplonk-johnson", ecc.BN254)
+	require.NoError(f, err)
+	hyperPlonkJohnsonPK, hyperPlonkJohnsonVK, err := hyperPlonkJohnsonB.Setup(plonkFRICS)
+	require.NoError(f, err)
+
+	hyperPlonkCapB, err := backend.NewProofSystemBackend("hyperplonk-capacity", ecc.BN254)
+	require.NoError(f, err)
+	hyperPlonkCapPK, hyperPlonkCapVK, err := hyperPlonkCapB.Setup(plonkFRICS)
+	require.NoError(f, err)
+
+	hyperPlonkRate1B, err := backend.NewProofSystemBackendWithOptions("hyperplonk-johnson", ecc.BN254, backend.BackendOptions{WHIRLogInvRate: 1})
+	require.NoError(f, err)
+	hyperPlonkRate1PK, hyperPlonkRate1VK, err := hyperPlonkRate1B.Setup(plonkFRICS)
+	require.NoError(f, err)
+
 	seeds := [][]byte{
 		plonkPK, plonkVK,
 		plonkFRIPK, plonkFRIVK,
 		hyperPlonkPK, hyperPlonkVK,
+		hyperPlonkJohnsonPK, hyperPlonkJohnsonVK,
+		hyperPlonkCapPK, hyperPlonkCapVK,
+		hyperPlonkRate1PK, hyperPlonkRate1VK,
 		{},
 		plonkPK[:len(plonkPK)/2],
 		plonkVK[:len(plonkVK)/2],
@@ -57,13 +75,24 @@ func FuzzNewKeysNoPanic(f *testing.F) {
 		plonkFRIPK[:len(plonkFRIPK)/2],
 		hyperPlonkVK[:len(hyperPlonkVK)/2],
 		hyperPlonkPK[:len(hyperPlonkPK)/2],
+		hyperPlonkJohnsonVK[:len(hyperPlonkJohnsonVK)/2],
+		hyperPlonkCapVK[:len(hyperPlonkCapVK)/2],
+		hyperPlonkRate1VK[:len(hyperPlonkRate1VK)/2],
 		[]byte("garbage"),
 		make([]byte, 64),
 	}
+	systems := []string{
+		"plonk",
+		"plonkfri",
+		"hyperplonk",
+		"hyperplonk-johnson",
+		"hyperplonk-capacity",
+		"hyperplonk-johnson-rate1",
+	}
 	for _, s := range seeds {
-		f.Add(s, "plonk")
-		f.Add(s, "plonkfri")
-		f.Add(s, "hyperplonk")
+		for _, sys := range systems {
+			f.Add(s, sys)
+		}
 	}
 
 	f.Fuzz(func(t *testing.T, raw []byte, system string) {
@@ -75,6 +104,12 @@ func FuzzNewKeysNoPanic(f *testing.F) {
 			b = plonkFRIB
 		case "hyperplonk":
 			b = hyperPlonkB
+		case "hyperplonk-johnson":
+			b = hyperPlonkJohnsonB
+		case "hyperplonk-capacity":
+			b = hyperPlonkCapB
+		case "hyperplonk-johnson-rate1":
+			b = hyperPlonkRate1B
 		default:
 			t.Skip("unsupported system")
 		}

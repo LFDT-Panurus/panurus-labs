@@ -79,7 +79,7 @@ func spendDescriptionFromProto(pb *snarkactions.SpendDescription) SpendDescripti
 // It implements the driver.TransferAction interface so that the common
 // validator infrastructure can be used.
 type TransferAction struct {
-	TypeCommitment []byte       // 32 bytes: MiMC(TokenType, TypeRandomness), shared across all inputs/outputs
+	TypeCommitment []byte       // 32 bytes (64 bytes for pedersen): H(TokenType, TypeRandomness), shared across all inputs/outputs
 	InputIDs       []*token2.ID `json:"InputIDs,omitempty"`    // ledger token IDs of spent tokens; populated by TransferService
 	InputTokens    [][]byte     `json:"InputTokens,omitempty"` // serialized OutputDescriptions of spent tokens
 	Inputs         []SpendDescription
@@ -116,7 +116,7 @@ func (a *TransferAction) SetLimits(limits putils.ResourceLimits) {
 }
 
 // Validate performs a basic structural self-check on the action.
-// It validates all required fields: TypeCommitment, BindingSignature,
+// It validates all required fields: TypeCommitment, BalanceProof,
 // per-input SpendDescription fields, per-output OutputDescription fields,
 // InputIDs/Inputs length consistency, InputTokens/Inputs length consistency,
 // type commitment homogeneity across all inputs and outputs, and the

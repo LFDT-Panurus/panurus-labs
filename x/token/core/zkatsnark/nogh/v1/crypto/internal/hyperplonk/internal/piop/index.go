@@ -707,11 +707,12 @@ func (idx *Index) InitLookupTables() error {
 
 	queryTIDs := make([]uint32, idx.NbLookupQueries)
 	if idx.PairedGate {
+		qOff := idx.LookupQueryOffset()
 		isLuRow := make([]bool, n)
 		for i, r32 := range idx.LookupRows {
 			row := int(r32)
-			if row < 0 || row >= n {
-				return errors.Errorf("hyperplonk: paired lookup row %d out of range", row)
+			if row < qOff || row >= n {
+				return errors.Errorf("hyperplonk: paired lookup row %d out of range [%d, %d)", row, qOff, n)
 			}
 			if isLuRow[row] {
 				return errors.Errorf("hyperplonk: duplicate paired lookup row %d", row)
@@ -1161,6 +1162,11 @@ func (idx *Index) ComputeDigest() [sha256.Size]byte {
 				b := t[i].Bytes()
 				h.Write(b[:])
 			}
+		}
+		if idx.LookupQueryVars > 0 && idx.LookupQueryVars < idx.NumVars {
+			h.Write([]byte("gnark/hyperplonk/bn254/index/logup-qvars/v1"))
+			binary.BigEndian.PutUint64(u64[:], uint64(idx.LookupQueryVars))
+			h.Write(u64[:])
 		}
 	}
 	if idx.PairedGate {

@@ -8,11 +8,10 @@ SPDX-License-Identifier: Apache-2.0
 // (ePrint 2024/1586) as the commitment to every multilinear polynomial,
 // made non-interactive with Merkle trees and Fiat–Shamir.
 //
-// Status: research code, not reviewed, plain gates only. Built to be
-// honest-verifier zero-knowledge; the construction and the argument for it,
-// which is partly our own and unreviewed, are in
-// docs/hyperplonk/ZK-SECURITY.md. The theory each part rests on, and what is
-// still open, is recorded in docs/hyperplonk/.
+// Status: research code, not formally audited; supports plain gates, BSB22
+// commitments, sub-domain LogUp-GKR native lookups, and M2+M3 paired-row
+// packing. Built to be honest-verifier zero-knowledge; the custom HVZK
+// construction and argument are unreviewed (see docs/drivers/zkatsnark.md).
 //
 // Composition (WHIR Construction 7.4, Thm 7.5). Four polynomials in
 // m = μ+2 variables are committed (2^μ = number of rows):

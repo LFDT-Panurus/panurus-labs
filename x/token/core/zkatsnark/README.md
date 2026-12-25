@@ -44,11 +44,11 @@ Status: **experimental**. Do not use it in production.
 - `nogh/v1`: service, issue, transfer, auditor, validator, drivers (`nogh/v1/driver`).
 - `nogh/v1/crypto`, `nogh/v1/prover`, `nogh/v1/prepared`: circuits and proving.
   - HyperPlonk + WHIR hardware acceleration: ARM64 and AMD64 assembly are enabled by default
-    on `arm64` (30 kernels) and `amd64` (64 kernels across `internal/frvec` and `internal/whir`:
-    2-way SHA-NI with entry `VZEROUPPER` + fused `hashBitRevLeaves16Asm` + SSSE3 leaf packing,
-    29 ADX/BMI2 lazy radix-4 FFT and `frvec` kernels with 512-bit deferred reduction, and 31
-    runtime-dispatched 8-way AVX-512 IFMA52 radix-$2^{52}$ SOA FFT/fold/inner-product/Gruen/wiring/LogUp
-    kernels; disable with `-tags purego`), Apple Silicon
+    on `arm64` (31 kernels) and `amd64` (84 kernels across `internal/frvec`, `internal/whir`,
+    `internal/par`, and `nogh/v1/internal/fastsha256` — 115 total `^TEXT` kernels: SHA-NI,
+    16-way AVX-512F SHA-256 Merkle prover & verifier, ADX/BMI2 lazy radix-4 FFT and `frvec`,
+    and runtime-dispatched 8-way AVX-512 IFMA52 radix-$2^{52}$ SOA kernels; disable with
+    `-tags purego`), Apple Silicon
     Metal GPU offloading is opt-in via `-tags metal` (`darwin/arm64` with cgo), and a CUDA scaffold
     (`-tags cuda`, `internal/whir/internal/cuda`) currently falls back to CPU.
 - `nogh/v1/setup`, `nogh/v1/pp`: public parameters.
@@ -65,5 +65,5 @@ make unit-tests-zkatsnark-regression
 go test ./...                                   # in this directory
 ```
 
-The module has 21 `FuzzXxx` targets. Run one with
+The module has 22 `FuzzXxx` targets. Run one with
 `go test <pkg> -run='^$' -fuzz='^FuzzXxx$' -fuzztime=20s`.
