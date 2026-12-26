@@ -7,19 +7,29 @@ package backend_test
 
 import (
 	"bytes"
+	"math/big"
+	"strconv"
 	"sync"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark/backend/witness"
 	"github.com/consensys/gnark/constraint"
+	bn254cs "github.com/consensys/gnark/constraint/bn254"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/consensys/gnark/frontend/cs/scs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/backend"
+	snarkhash "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/hash"
+	hp "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/bn254"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/poseidon2"
 )
 
 // hyperPlonkFixture holds a hyperplonk backend with keys set up for trivialCircuit.
@@ -422,4 +432,95 @@ func FuzzHyperPlonkVerifyNoPanic(f *testing.F) {
 			require.NotNil(t, pk)
 		}
 	})
+}
+
+func TestHyperPlonk_FullSHA256ActionCircuit_PairedGateMu16(t *testing.T) {
+	suite, err := snarkhash.For(ecc.BN254, params.CommitmentSHA256)
+	require.NoError(t, err)
+
+	for _, maxBits := range []int{32, 64} {
+		t.Run("maxBits="+strconv.Itoa(maxBits), func(t *testing.T) {
+			col := nativelookup.NewCollector()
+			c := circuit.NewActionCircuit(2, 0, 2, maxBits, params.CommitmentSHA256)
+			c.NativeLookup = col
+
+			ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, c)
+			require.NoError(t, err)
+			spec, err := col.Spec()
+			require.NoError(t, err)
+
+			spr, ok := ccs.(*bn254cs.SparseR1CS)
+			require.True(t, ok)
+
+			pk, vk, err := hp.SetupWithOptions(spr, spec, hp.SetupOptions{
+				Regime:     hp.Johnson,
+				LogInvRate: 2,
+			})
+			require.NoError(t, err)
+
+			t.Logf("full sha256 ActionCircuit(2,0,2,%d): mu=%d PairedGate=%v k_T=%d k_Q=%d nbSCS=%d nbLookups=%d",
+				maxBits, vk.NumVars, vk.PairedGate, vk.LookupTableVars, vk.LookupQueryVars, ccs.GetNbConstraints(), len(spec.Queries))
+
+			require.Equal(t, 16, vk.NumVars, "full sha256 2x2 ActionCircuit must pack into mu = 16")
+			require.True(t, vk.PairedGate, "full sha256 2x2 ActionCircuit must enable PairedGate")
+			require.Equal(t, 13, vk.LookupTableVars, "full sha256 must have k_T = 13")
+			require.Equal(t, 15, vk.LookupQueryVars, "full sha256 must have k_Q = 15")
+
+			rIn0, err := suite.RandomFieldElement()
+			require.NoError(t, err)
+			rIn1, err := suite.RandomFieldElement()
+			require.NoError(t, err)
+			rOut0, err := suite.RandomFieldElement()
+			require.NoError(t, err)
+			rOut1, err := suite.RandomFieldElement()
+			require.NoError(t, err)
+			rTyp, err := suite.RandomFieldElement()
+			require.NoError(t, err)
+
+			cmIn0, err := suite.NoteCommitment(100, "USD", rIn0)
+			require.NoError(t, err)
+			cmIn1, err := suite.NoteCommitment(50, "USD", rIn1)
+			require.NoError(t, err)
+			cmOut0, err := suite.NoteCommitment(70, "USD", rOut0)
+			require.NoError(t, err)
+			cmOut1, err := suite.NoteCommitment(80, "USD", rOut1)
+			require.NoError(t, err)
+			cmTyp, err := suite.TypeCommitment("USD", rTyp)
+			require.NoError(t, err)
+
+			assignment := &circuit.ActionCircuit{
+				CommitmentsIn:    []frontend.Variable{new(big.Int).SetBytes(cmIn0), new(big.Int).SetBytes(cmIn1)},
+				CommitmentsOut:   []frontend.Variable{new(big.Int).SetBytes(cmOut0), new(big.Int).SetBytes(cmOut1)},
+				TypeCommitment:   new(big.Int).SetBytes(cmTyp),
+				PublicValueDelta: 0,
+				ActionHashHi:     1,
+				ActionHashLo:     2,
+				InValues:         []frontend.Variable{100, 50},
+				InRandomness:     []frontend.Variable{new(big.Int).SetBytes(rIn0), new(big.Int).SetBytes(rIn1)},
+				OutValues:        []frontend.Variable{70, 80},
+				OutRandomness:    []frontend.Variable{new(big.Int).SetBytes(rOut0), new(big.Int).SetBytes(rOut1)},
+				TokenType:        new(big.Int).SetBytes(poseidon2.TokenTypeBytes("USD")),
+				TypeRandomness:   new(big.Int).SetBytes(rTyp),
+				MaxBits:          maxBits,
+				CommitmentScheme: params.CommitmentSHA256,
+			}
+			w, err := frontend.NewWitness(assignment, ecc.BN254.ScalarField())
+			require.NoError(t, err)
+			pubW, err := w.Public()
+			require.NoError(t, err)
+
+			proof, err := hp.Prove(spr, pk, w)
+			require.NoError(t, err)
+			require.NoError(t, hp.Verify(proof, vk, pubW.Vector().(fr.Vector)))
+
+			// Tampered public witness must be rejected.
+			badAssignment := *assignment
+			badAssignment.ActionHashLo = 3
+			badW, err := frontend.NewWitness(&badAssignment, ecc.BN254.ScalarField())
+			require.NoError(t, err)
+			badPubW, err := badW.Public()
+			require.NoError(t, err)
+			require.Error(t, hp.Verify(proof, vk, badPubW.Vector().(fr.Vector)))
+		})
+	}
 }

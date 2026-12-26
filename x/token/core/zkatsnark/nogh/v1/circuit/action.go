@@ -139,7 +139,8 @@ func (c *ActionCircuit) Define(api frontend.API) error {
 	if err != nil {
 		return err
 	}
-	skipValueRangeCheck := scheme == params.CommitmentSHA256Compact
+	skipValueRangeCheck := scheme == params.CommitmentSHA256Compact ||
+		(scheme == params.CommitmentSHA256 && c.NativeLookup != nil)
 
 	var sumIn frontend.Variable = 0
 	for i := range snarkIn {

@@ -24,9 +24,9 @@
 | **`sha256-compact` Prover `rate=1`** (`r20`) | `15` / `true` / `13` / `15` | **45.56 ms** | **210.86 ops/s** (4.74 ms/op) | 2.4–6.5% / **~2.9%** | ~422 ops/s |
 | **`sha256-compact` Prover `rate=2`** (`r20`) | `15` / `true` / `13` / `15` | **46.61 ms** | **158.08 ops/s** (6.33 ms/op) | 2.9–8.4% / **3.00%** | ~316 ops/s |
 | **`sha256-compact` Verifier `rate=2`** (`r20`) | `15` / `true` / `13` / `15` | **7.51 ms** | **4,082.62 ops/s** (7.59 ms P50) | 3.2–7.8% / **14.59%** *(9.77 GB/s alloc)* | ~8,165 ops/s (<4 ms, CV<10%) |
-| **Full `sha256` Prover `rate=1`** (`f5fdbb9`) | `17` / `false` / `15` / `15` | **79.1 ms** | **51.3 ops/s** (19.5 ms/op) | 3.4–8.6% / **4.5%** *(plateaus >W=16)* | ~105–125 ops/s (Phase 1) |
-| **Full `sha256` Prover `rate=2`** (`f5fdbb9`) | `17` / `false` / `15` / `15` | **89.1 ms** | **35.6 ops/s** (28.1 ms/op) | 3.9–**11.0%** / **4.1%** | ~75–90 ops/s (Phase 1) |
-| **Full `sha256` Verifier `rate=2`** (`f5fdbb9`) | `17` / `false` / `15` / `15` | **~7.9 ms** | **3,728 ops/s** (8.09 ms P50, 8.72 ms P95) | 3.2–**28%** / **~65%** *(>P95 GC outliers)* | ~6,500–8,500+ ops/s (CV<8%) |
+| **Full `sha256` Prover `rate=1`** (`r21`) | `16` / `true` / `13` / `15` | **63.88 ms** | **108.62 ops/s** (9.21 ms/op) | 3.2–7.3% / **2.14%** *(2.12× vs. `f5fdbb9`)* | ~217 ops/s |
+| **Full `sha256` Prover `rate=2`** (`r21`) | `16` / `true` / `13` / `15` | **68.19 ms** | **79.03 ops/s** (12.65 ms/op) | 2.9–9.5% / **1.81%** *(2.22× vs. `f5fdbb9`)* | ~158 ops/s |
+| **Full `sha256` Verifier `rate=2`** (`r21`) | `16` / `true` / `13` / `15` | **7.60 ms** | **4,054.24 ops/s** (7.70 ms P50, 8.68 ms P95) | 2.2–6.7% / **12.12%** *(+8.8% vs. `f5fdbb9`)* | ~6,500–8,500+ ops/s (CV<8%) |
 
 *Apple M1 Max (10 cores) reference:* `poseidon2` ($\mu=12$, CPU `UniqueDecoding` `rate=3`) **16.0 ms** P50 `W=1`, **130 ops/s** at `W=4`; `sha256-compact` ($\mu=16$, `-tags metal`, `Johnson` `rate=2`, `W=10`) **30.62 ops/s** (+11.3% with `-max_final_vars=6 -octopus`).
 
@@ -42,22 +42,12 @@
 
 ## 1. Pending Work & Priorities
 
-### 1A. Full `sha256` Prover: Unlock $\mu = 17 \to 16$ (`PairedGate`) & $k_Q = 15$ — **Highest ROI (Low Effort, ~2.0×–2.4×)**
+### 1A. Full `sha256` Prover: Unlock $\mu = 17 \to 16$ (`PairedGate`) & $k_Q = 15$ — **✅ DONE (`r21`, 2.12×–2.22×)**
 
-Full `sha256` (10 blocks vs. 5 in `sha256-compact`) is currently **4.1×–4.4× slower** at `W=32` because `k_T = 15`
-(`28,412` entries) hard-blocks $\mu = 16$ (`k_T <= mu - 2`), disabling `PairedGate` and forcing unpacked $\mu = 17$,
-while 14× `ToBinary(254)` (`~3,542` `otherQuad`) + `K=7` carry bindings (`~1,712` `otherQuad`) inflate SCS to `88,455`
-(`5,256` `otherQuad` vs. `20` in `sha256-compact`).
+Completed in `r21`: unified native LogUp-GKR SHA-256 on `K=6` (`k_T: 15 → 13`, `7,928` entries), eliminated redundant 254-bit decompositions (cached `TokenType`, constant `v + Δ` prefix, `skipValueRangeCheck`, alignment-aware `decomposeFullFieldWords` with canonical `< r`), and linear-batched `bindUnusedSpreadLimbs`. Unlocked `mu = 16`, `PairedGate = true`, `k_T = 13`, `k_Q = 15` for both `maxBits = 32` (`30,820` lookups) and `maxBits = 64` (`30,996` lookups).
 
-- [ ] **Switch full `sha256` to `nativeUnspreadKCompact` (`K=6`, `w13 → [6,7]`, `ToBinary` for `w=2` and 2/3-bit carries)** (`circuit/gadgets/sha256_native_lookup.go`): drops $k_T: 15 \to 13$ (`~7,928` entries), removes all `~1,712` carry `otherQuad` gates, keeps total queries at **`~31.7k–32.1k < 32,768`**, unlocking **$\mu = 16$ (`PairedGate`)** and **`k_Q = 15`**.
-- [ ] **Eliminate redundant 254-bit decompositions in `sha256FieldElementsWithBackend`** (`circuit/gadgets/sha256_lookup.go`, `circuit/action.go`):
-  - Cache `TokenType` (`enc(t)`) decomposition once instead of 5×.
-  - Use compile-time constant `w[0..5] = [0x08000000, 0, 0, 0, 0, 0x00000002]` + $\sigma_0$-aligned `w[6..7]` for `v + Δ_NC` (needs zero `< r` check since $v + \Delta_{\text{NC}} < 2^{252} < r$).
-  - Extend `skipValueRangeCheck` in `circuit/action.go` to full `sha256` (drops 4× 64-bit `ToBinary`).
-  - Reuse `r16` $\sigma_0$-aligned canonical `< r` limb decomposition for the 5 randomness inputs (`r`, `r_t`) (`otherQuad: 5,256 → ~20`, SCS `88,455 → ~65k–70k`).
-- [ ] **Replace `bindUnusedSpreadLimbs` single-wire `api.Mul(x, x)`** (`circuit/gadgets/sha256_native_lookup.go:213`) with linear batching.
-- [ ] **Raise `retainLimit(21)` to `2*p`** (`32`/NUMA-socket in `whir/pool.go`) to prevent `b=21` (64 MiB) shard overflow on larger-arity $\mu=17$ circuits (note: $\mu=17 \to 16$ automatically moves 2×2 `rate=2` to `b=20`, where `retainLimit=2*p` already holds).
-- **Projected impact (zero security/commitment change):** `rate=1` `W=32` `51.3 → ~105–125 ops/s`; `rate=2` `W=32` `35.6 → ~75–90 ops/s`; `W=1` `~55–65 ms`; `CV < 8%` across `W=1..32`.
+- **Verified Sapphire Rapids (`30s`/step, `bits=64`):** `rate=1` `W=32` `51.3 → 108.62 ops/s` (**2.12×**, `W=1` `63.88 ms`, `W=32` CV `2.14%`); `rate=2` `W=32` `35.6 → 79.03 ops/s` (**2.22×**, `W=1` `68.19 ms`, `W=32` CV `1.81%`); Verifier `rate=2` `W=32` `3,728 → 4,054.24 ops/s` (**+8.8%**, `W=1..24` CV `2.2–6.7%`, `W=32` CV `12.12%`).
+- *(Dropped `retainLimit(21) = 2*p` in `whir/pool.go`: unused at $\mu=16$ and risks OOM on 16–32 GiB hosts.)*
 
 ### 1B. Verifier 2× Path (`4,083 → 6,500–9,000 ops/s`, Crush `W=32` CV to `< 8%`)
 
@@ -109,7 +99,7 @@ while 14× `ToBinary(254)` (`~3,542` `otherQuad`) + `K=7` carry bindings (`~1,71
 
 ![Verifier rate=2 scaling vs. W across optimization phases](images/zkatsnark-amd64-verifier-rate2-w-scaling.png)
 
-### Full `sha256` (`f5fdbb9`) vs. `sha256-compact` (`r20`)
+### Full `sha256` (`f5fdbb9` → `r21`) vs. `sha256-compact` (`r20`)
 
 ![Full sha256 vs sha256-compact prover rate=1 scaling](images/zkatsnark-amd64-sha256-full-prover-rate1-w-scaling.png)
 
@@ -142,6 +132,7 @@ while 14× `ToBinary(254)` (`~3,542` `otherQuad`) + `K=7` carry bindings (`~1,71
 | [**`r15`–`r16`** (PIOP Fusion + Sub-Domain LogUp-GKR)](zkatsnark-hyperplonk-optimizations-history.md#waves-r15r16-piop-fusion-sub-domain-logup-gkr) | Deferred 10-limb Gruen `SCHOOLBOOK_5X5_ACC`, algebraic $\lambda$ elim in `logUpLayerGruenEval`, L2-tiled `Fold+Eval`/`Halves+Eval`, sparse `qcPatches`, 2D-factored `eqFactored`, fused `k=2` coset+Stage-0; sub-domain LogUp-GKR ($k_Q=16\to 14$, $k_T=14\to 13$ via `w13→[6,7]`, `versionV10`), canonical `< r` $\sigma_0$-aligned limb decomposition for compact SHA-256 `r`/`TokenType`. | `rate=1` `W=1` **53.21 ms**, `W=32` **119.11 ops/s**; `rate=2` `W=1` **56.93 ms**, `W=32` **83.37 ops/s**; `BenchmarkProve16` **50.80 ms**. |
 | [**`r17`–`r18`** (M2+M3 Packer $\mu=16\to 15$ + Security Hardening)](zkatsnark-hyperplonk-optimizations-history.md#waves-r17r18-m2m3-packer-security-hardening) | Post-compilation M2+M3 `x ⊕ 1` paired-row + `col3` packer (`piop/packer.go`, `versionV11`, `OracleQ2`, `layerGruenEval12IFMAAsm`), `fastSolveSparseR1CSWithValues`, `TransferAction.DeserializeZeroCopy`, stack `vk.digest()`, intra-tx `(NymEID, sig.Creator)` IdemixNym dedup, cached X.509 verifier, full 4-agent security audit hardening (IFMA52 stack wipes, `v11` wire checks, error-path wipes). | `rate=1` `W=1` **46.04 ms**, `W=32` **212.43 ops/s** (+78.4%); `rate=2` `W=1` **47.22 ms**, `W=32` **157.08 ops/s** (+88.4%); Verifier `W=32` **3,356.53 ops/s**. |
 | [**`r19`–`r20`** (4K+ Verifier + Flat Scaling)](zkatsnark-hyperplonk-optimizations-history.md#waves-r19r20-4k-verifier-flat-scaling) | Capped `proofArena` by remaining bytes (-654 KB/op), zero-alloc streaming `fastBN254NymVerifier` w/ 2-way lockstep SHA-NI (`internal/fastsha256`), `fastECDSAVerifier`, 2-way `Sum256Pair` transcript, 16-way AVX-512F `verifyPaths16Fast` Merkle climbing, flat sequential `TransferSigAndZKValidate` (opt-in `SetParallelTransferVerify`), 8-aligned `par.Range` fixing `tw52` alignment. | **Verifier `W=32` 4,082.62 ops/s** (2.73× vs. `0a1c9fa`, P50 7.51–7.59 ms, 96.4% linear scaling); **Prover `W=1` 45.56 / 46.61 ms**, `W=32` **210.86 / 158.08 ops/s**. |
+| **`r21`** (Full `sha256` $\mu=17\to 16$ `PairedGate`) | Unified native LogUp-GKR SHA-256 on `K=6` (`k_T=13`, `7,928` entries), eliminated redundant 254-bit decompositions (`decomposeFullFieldWords` + cached `TokenType` + constant `v + Δ` prefix + `skipValueRangeCheck`), linear-batched `bindUnusedSpreadLimbs` (`circuit/gadgets/sha256_native_lookup.go`, `hash.go`, `action.go`). | Full `sha256` (`bits=64`): `rate=1` `W=32` **108.62 ops/s** (**2.12×**, `W=1` **63.88 ms**, CV 2.14%); `rate=2` `W=32` **79.03 ops/s** (**2.22×**, `W=1` **68.19 ms**, CV 1.81%); Verifier `W=32` **4,054.24 ops/s** (+8.8%). |
 
 ---
 
