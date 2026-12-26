@@ -145,6 +145,16 @@ func (s *SparseR1CS) SolveValues(dst []fr.Element, fullWitness []fr.Element, ove
 	copy(dst, fullWitness)
 
 	mod := fr.Modulus()
+	var inPool, outPool []big.Int
+	var ins, outs []*big.Int
+	defer func() {
+		for i := range inPool {
+			inPool[i].SetUint64(0)
+		}
+		for i := range outPool {
+			outPool[i].SetUint64(0)
+		}
+	}()
 	for idx := range s.SolverOps {
 		op := &s.SolverOps[idx]
 		switch op.Kind {
@@ -190,20 +200,44 @@ func (s *SparseR1CS) SolveValues(dst []fr.Element, fullWitness []fr.Element, ove
 			if fn == nil {
 				return errors.Errorf("goldilocks/scs: missing hint function for id %d", op.HintID)
 			}
-			ins := make([]*big.Int, len(op.HintIns))
+			nIn := len(op.HintIns)
+			if cap(inPool) < nIn {
+				inPool = make([]big.Int, nIn)
+				ins = make([]*big.Int, nIn)
+				for i := range nIn {
+					ins[i] = &inPool[i]
+				}
+			} else {
+				inPool = inPool[:nIn]
+				ins = ins[:nIn]
+			}
 			for i, le := range op.HintIns {
 				v := le.eval(dst)
-				ins[i] = new(big.Int).SetUint64(v.Uint64())
+				ins[i].SetUint64(v.Uint64())
 			}
-			outs := make([]*big.Int, len(op.Dsts))
-			for i := range outs {
-				outs[i] = new(big.Int)
+			nOut := len(op.Dsts)
+			if cap(outPool) < nOut {
+				outPool = make([]big.Int, nOut)
+				outs = make([]*big.Int, nOut)
+				for i := range nOut {
+					outs[i] = &outPool[i]
+				}
+			} else {
+				outPool = outPool[:nOut]
+				outs = outs[:nOut]
+				for i := range nOut {
+					outs[i].SetUint64(0)
+				}
 			}
 			if err := fn(mod, ins, outs); err != nil {
 				return errors.Wrapf(err, "goldilocks/scs: hint %d failed", op.HintID)
 			}
 			for i, d := range op.Dsts {
-				dst[d].SetBigInt(outs[i])
+				if outs[i].IsUint64() {
+					dst[d].SetUint64(outs[i].Uint64())
+				} else {
+					dst[d].SetBigInt(outs[i])
+				}
 			}
 		default:
 			return errors.Errorf("goldilocks/scs: unknown solver op %d", op.Kind)

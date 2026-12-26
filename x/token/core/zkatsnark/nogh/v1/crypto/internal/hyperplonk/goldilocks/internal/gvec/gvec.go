@@ -9,11 +9,58 @@ SPDX-License-Identifier: Apache-2.0
 package gvec
 
 import (
+	"math/bits"
+	"runtime"
+	"sync"
+
 	fr "github.com/consensys/gnark-crypto/field/goldilocks"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/e4"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 )
+
+type foldTmpBucket struct {
+	mu    sync.Mutex
+	items [][]e4.E4
+}
+
+var foldTmpPools [25]foldTmpBucket
+
+func getFoldTmp(n int) ([]e4.E4, int) {
+	if n > 0 && n&(n-1) == 0 {
+		lg := bits.TrailingZeros(uint(n))
+		if lg >= 10 && lg < len(foldTmpPools) {
+			b := &foldTmpPools[lg]
+			b.mu.Lock()
+			if k := len(b.items); k > 0 {
+				s := b.items[k-1]
+				b.items[k-1] = nil
+				b.items = b.items[:k-1]
+				b.mu.Unlock()
+
+				return s, lg
+			}
+			b.mu.Unlock()
+
+			return make([]e4.E4, n), lg
+		}
+	}
+
+	return make([]e4.E4, n), -1
+}
+
+func putFoldTmp(s []e4.E4, lg int) {
+	clear(s)
+	if lg >= 10 && lg < len(foldTmpPools) {
+		limit := max(8, 2*runtime.GOMAXPROCS(0))
+		b := &foldTmpPools[lg]
+		b.mu.Lock()
+		if len(b.items) < limit {
+			b.items = append(b.items, s)
+		}
+		b.mu.Unlock()
+	}
+}
 
 const parThreshold = 4096
 
@@ -54,42 +101,21 @@ func Fold(dst, src []e4.E4, r e4.E4) {
 	if half >= parThreshold && par.Workers() > 1 {
 		if &dst[0] != &src[0] {
 			par.Range(half, 512, func(start, end int) {
-				var diff, prod e4.E4
-				for i := start; i < end; i++ {
-					lo := src[2*i]
-					hi := src[2*i+1]
-					diff.Sub(&hi, &lo)
-					prod.Mul(&r, &diff)
-					dst[i].Add(&lo, &prod)
-				}
+				foldE4Range(dst[start:end], src[2*start:2*end], r)
 			})
 
 			return
 		}
-		tmp := make([]e4.E4, half)
+		tmp, lg := getFoldTmp(half)
 		par.Range(half, 512, func(start, end int) {
-			var diff, prod e4.E4
-			for i := start; i < end; i++ {
-				lo := src[2*i]
-				hi := src[2*i+1]
-				diff.Sub(&hi, &lo)
-				prod.Mul(&r, &diff)
-				tmp[i].Add(&lo, &prod)
-			}
+			foldE4Range(tmp[start:end], src[2*start:2*end], r)
 		})
 		copy(dst[:half], tmp)
-		clear(tmp)
+		putFoldTmp(tmp, lg)
 
 		return
 	}
-	var diff, prod e4.E4
-	for i := range half {
-		lo := src[2*i]
-		hi := src[2*i+1]
-		diff.Sub(&hi, &lo)
-		prod.Mul(&r, &diff)
-		dst[i].Add(&lo, &prod)
-	}
+	foldE4Range(dst[:half], src[:2*half], r)
 }
 
 // FoldBase folds a base-field table src ∈ F_p^n into dst ∈ F_{p^4}^{n/2}:
@@ -99,26 +125,12 @@ func FoldBase(dst []e4.E4, src []fr.Element, r e4.E4) {
 	half := len(src) / 2
 	if half >= parThreshold && par.Workers() > 1 {
 		par.Range(half, 512, func(start, end int) {
-			var diff fr.Element
-			var prod e4.E4
-			for i := start; i < end; i++ {
-				lo := src[2*i]
-				diff.Sub(&src[2*i+1], &lo)
-				prod.MulByBase(&r, &diff)
-				dst[i].AddBase(&prod, &lo)
-			}
+			foldBaseRange(dst[start:end], src[2*start:2*end], r)
 		})
 
 		return
 	}
-	var diff fr.Element
-	var prod e4.E4
-	for i := range half {
-		lo := src[2*i]
-		diff.Sub(&src[2*i+1], &lo)
-		prod.MulByBase(&r, &diff)
-		dst[i].AddBase(&prod, &lo)
-	}
+	foldBaseRange(dst[:half], src[:2*half], r)
 }
 
 func parChunks(n, minChunk int) int {
@@ -130,22 +142,21 @@ func parChunks(n, minChunk int) int {
 	return min(n/minChunk, w)
 }
 
+// InnerProdSerial returns Σ_i a[i] * b[i] without spawning parallel tasks.
+func InnerProdSerial(a, b []e4.E4) e4.E4 {
+	return innerProdE4Range(a, b)
+}
+
 // InnerProd returns Σ_i a[i] * b[i] over F_{p^4}.
 func InnerProd(a, b []e4.E4) e4.E4 {
 	n := len(a)
 	if chunks := parChunks(n, 1024); chunks > 1 {
 		partials := make([]e4.E4, chunks)
 		par.Range(chunks, 1, func(cStart, cEnd int) {
-			var local, prod e4.E4
 			for c := cStart; c < cEnd; c++ {
 				start := c * n / chunks
 				end := (c + 1) * n / chunks
-				local = e4.E4{}
-				for i := start; i < end; i++ {
-					prod.Mul(&a[i], &b[i])
-					local.Add(&local, &prod)
-				}
-				partials[c] = local
+				partials[c] = innerProdE4Range(a[start:end], b[start:end])
 			}
 		})
 		var acc e4.E4
@@ -155,13 +166,14 @@ func InnerProd(a, b []e4.E4) e4.E4 {
 
 		return acc
 	}
-	var acc, prod e4.E4
-	for i := range a {
-		prod.Mul(&a[i], &b[i])
-		acc.Add(&acc, &prod)
-	}
 
-	return acc
+	return innerProdE4Range(a, b)
+}
+
+// InnerProdBaseExtSerial returns Σ_i a[i] * b[i] without spawning parallel tasks
+// (intended for inner loops already inside par.Range).
+func InnerProdBaseExtSerial(a []fr.Element, b []e4.E4) e4.E4 {
+	return innerProdBaseExtRange(a, b)
 }
 
 // InnerProdBaseExt returns Σ_i a[i] * b[i] for base-field a ∈ F_p^n and
@@ -171,16 +183,10 @@ func InnerProdBaseExt(a []fr.Element, b []e4.E4) e4.E4 {
 	if chunks := parChunks(n, 1024); chunks > 1 {
 		partials := make([]e4.E4, chunks)
 		par.Range(chunks, 1, func(cStart, cEnd int) {
-			var local, prod e4.E4
 			for c := cStart; c < cEnd; c++ {
 				start := c * n / chunks
 				end := (c + 1) * n / chunks
-				local = e4.E4{}
-				for i := start; i < end; i++ {
-					prod.MulByBase(&b[i], &a[i])
-					local.Add(&local, &prod)
-				}
-				partials[c] = local
+				partials[c] = innerProdBaseExtRange(a[start:end], b[start:end])
 			}
 		})
 		var acc e4.E4
@@ -190,13 +196,8 @@ func InnerProdBaseExt(a []fr.Element, b []e4.E4) e4.E4 {
 
 		return acc
 	}
-	var acc, prod e4.E4
-	for i := range a {
-		prod.MulByBase(&b[i], &a[i])
-		acc.Add(&acc, &prod)
-	}
 
-	return acc
+	return innerProdBaseExtRange(a, b)
 }
 
 // InnerProdStrided4BaseExt returns Σ_i a[4*i + col] * b[i] for column-last
@@ -272,25 +273,28 @@ func Eq(dst []e4.E4, point []e4.E4) {
 	}
 }
 
+// AddScaledSerial computes dst[i] += c * src[i] without spawning parallel tasks.
+func AddScaledSerial(dst, src []e4.E4, c e4.E4) {
+	addScaledE4Range(dst, src, c)
+}
+
 // AddScaled computes dst[i] += c * src[i] over F_{p^4}.
 func AddScaled(dst, src []e4.E4, c e4.E4) {
 	n := len(src)
 	if n >= parThreshold && par.Workers() > 1 {
 		par.Range(n, 512, func(start, end int) {
-			var prod e4.E4
-			for i := start; i < end; i++ {
-				prod.Mul(&src[i], &c)
-				dst[i].Add(&dst[i], &prod)
-			}
+			addScaledE4Range(dst[start:end], src[start:end], c)
 		})
 
 		return
 	}
-	var prod e4.E4
-	for i := range src {
-		prod.Mul(&src[i], &c)
-		dst[i].Add(&dst[i], &prod)
-	}
+	addScaledE4Range(dst, src, c)
+}
+
+// AddScaledBaseSerial computes dst[i] += c * src[i] without spawning parallel
+// tasks (intended for inner loops already inside par.Range).
+func AddScaledBaseSerial(dst []e4.E4, src []fr.Element, c e4.E4) {
+	addScaledBaseRange(dst, src, c)
 }
 
 // AddScaledBase computes dst[i] += c * src[i] for base-field src ∈ F_p^n.
@@ -298,20 +302,12 @@ func AddScaledBase(dst []e4.E4, src []fr.Element, c e4.E4) {
 	n := len(src)
 	if n >= parThreshold && par.Workers() > 1 {
 		par.Range(n, 512, func(start, end int) {
-			var prod e4.E4
-			for i := start; i < end; i++ {
-				prod.MulByBase(&c, &src[i])
-				dst[i].Add(&dst[i], &prod)
-			}
+			addScaledBaseRange(dst[start:end], src[start:end], c)
 		})
 
 		return
 	}
-	var prod e4.E4
-	for i := range src {
-		prod.MulByBase(&c, &src[i])
-		dst[i].Add(&dst[i], &prod)
-	}
+	addScaledBaseRange(dst, src, c)
 }
 
 // AddScaledStrided4 computes dst[4*i + col] += c * eq[i] over F_{p^4}.
@@ -346,25 +342,10 @@ func ProductEval12(f, w []e4.E4) (s1, s2 e4.E4) {
 		p1s := make([]e4.E4, chunks)
 		p2s := make([]e4.E4, chunks)
 		par.Range(chunks, 1, func(cStart, cEnd int) {
-			var f2, w2, p1, p2, l1, l2 e4.E4
 			for c := cStart; c < cEnd; c++ {
 				start := c * half / chunks
 				end := (c + 1) * half / chunks
-				l1, l2 = e4.E4{}, e4.E4{}
-				for i := start; i < end; i++ {
-					f0, f1 := f[2*i], f[2*i+1]
-					w0, w1 := w[2*i], w[2*i+1]
-					p1.Mul(&f1, &w1)
-					l1.Add(&l1, &p1)
-
-					f2.Double(&f1)
-					f2.Sub(&f2, &f0)
-					w2.Double(&w1)
-					w2.Sub(&w2, &w0)
-					p2.Mul(&f2, &w2)
-					l2.Add(&l2, &p2)
-				}
-				p1s[c], p2s[c] = l1, l2
+				p1s[c], p2s[c] = productEval12Range(f[2*start:2*end], w[2*start:2*end])
 			}
 		})
 		for i := range chunks {
@@ -374,22 +355,8 @@ func ProductEval12(f, w []e4.E4) (s1, s2 e4.E4) {
 
 		return s1, s2
 	}
-	var f2, w2, p1, p2 e4.E4
-	for i := range half {
-		f0, f1 := f[2*i], f[2*i+1]
-		w0, w1 := w[2*i], w[2*i+1]
-		p1.Mul(&f1, &w1)
-		s1.Add(&s1, &p1)
 
-		f2.Double(&f1)
-		f2.Sub(&f2, &f0)
-		w2.Double(&w1)
-		w2.Sub(&w2, &w0)
-		p2.Mul(&f2, &w2)
-		s2.Add(&s2, &p2)
-	}
-
-	return s1, s2
+	return productEval12Range(f[:2*half], w[:2*half])
 }
 
 // LayerGruenEval computes the degree-2 Gruen sumcheck evaluations (t1, t2) for
@@ -397,47 +364,14 @@ func ProductEval12(f, w []e4.E4) (s1, s2 e4.E4) {
 // has length 2*len(eq).
 func LayerGruenEval(l1, r1, l2, r2, eq []e4.E4, lambda e4.E4) (t1, t2 e4.E4) {
 	n := len(eq)
-	evalRange := func(start, end int) (lt1, lt2 e4.E4) {
-		var p1, p2, q1, q2, l1e, r1e, l2e, r2e, term e4.E4
-		for j := start; j < end; j++ {
-			ej := eq[j]
-			a0, a1 := l1[2*j], l1[2*j+1]
-			b0, b1 := r1[2*j], r1[2*j+1]
-			c0, c1 := l2[2*j], l2[2*j+1]
-			d0, d1 := r2[2*j], r2[2*j+1]
-
-			p1.Mul(&a1, &b1)
-			q1.Mul(&c1, &d1)
-			q1.Mul(&q1, &lambda)
-			p1.Add(&p1, &q1)
-			term.Mul(&p1, &ej)
-			lt1.Add(&lt1, &term)
-
-			l1e.Double(&a1)
-			l1e.Sub(&l1e, &a0)
-			r1e.Double(&b1)
-			r1e.Sub(&r1e, &b0)
-			l2e.Double(&c1)
-			l2e.Sub(&l2e, &c0)
-			r2e.Double(&d1)
-			r2e.Sub(&r2e, &d0)
-
-			p2.Mul(&l1e, &r1e)
-			q2.Mul(&l2e, &r2e)
-			q2.Mul(&q2, &lambda)
-			p2.Add(&p2, &q2)
-			term.Mul(&p2, &ej)
-			lt2.Add(&lt2, &term)
-		}
-
-		return lt1, lt2
-	}
 	if chunks := parChunks(n, 512); chunks > 1 {
 		p1s := make([]e4.E4, chunks)
 		p2s := make([]e4.E4, chunks)
 		par.Range(chunks, 1, func(cStart, cEnd int) {
 			for c := cStart; c < cEnd; c++ {
-				p1s[c], p2s[c] = evalRange(c*n/chunks, (c+1)*n/chunks)
+				s := c * n / chunks
+				e := (c + 1) * n / chunks
+				p1s[c], p2s[c] = layerGruenEvalRange(l1[2*s:2*e], r1[2*s:2*e], l2[2*s:2*e], r2[2*s:2*e], eq[s:e], lambda)
 			}
 		})
 		for i := range chunks {
@@ -448,7 +382,7 @@ func LayerGruenEval(l1, r1, l2, r2, eq []e4.E4, lambda e4.E4) (t1, t2 e4.E4) {
 		return t1, t2
 	}
 
-	return evalRange(0, n)
+	return layerGruenEvalRange(l1, r1, l2, r2, eq, lambda)
 }
 
 // LogUpLayerGruenEval computes the degree-2 Gruen sumcheck evaluations (t1, t2)
@@ -466,13 +400,12 @@ func LogUpLayerGruenEval(pL, qL, pR, qR, eq []e4.E4, lambda e4.E4) (t1, t2 e4.E4
 			ej := eq[j]
 			j0, j1 := 2*j, 2*j+1
 
-			// X = 1
-			tA.Mul(&pL[j1], &qR[j1])
+			// X = 1: (pL + lam*qL)*qR + pR*qL
+			tA.Mul(&qL[j1], &lambda)
+			tA.Add(&tA, &pL[j1])
+			num.Mul(&tA, &qR[j1])
 			tB.Mul(&pR[j1], &qL[j1])
-			num.Add(&tA, &tB)
-			den.Mul(&qL[j1], &qR[j1])
-			den.Mul(&den, &lambda)
-			num.Add(&num, &den)
+			num.Add(&num, &tB)
 			term.Mul(&num, &ej)
 			lt1.Add(&lt1, &term)
 
@@ -486,14 +419,14 @@ func LogUpLayerGruenEval(pL, qL, pR, qR, eq []e4.E4, lambda e4.E4) (t1, t2 e4.E4
 			qRe.Double(&qR[j1])
 			qRe.Sub(&qRe, &qR[j0])
 
-			tA.Mul(&pLe, &qRe)
+			tA.Mul(&qLe, &lambda)
+			tA.Add(&tA, &pLe)
+			num.Mul(&tA, &qRe)
 			tB.Mul(&pRe, &qLe)
-			num.Add(&tA, &tB)
-			den.Mul(&qLe, &qRe)
-			den.Mul(&den, &lambda)
-			num.Add(&num, &den)
+			num.Add(&num, &tB)
 			term.Mul(&num, &ej)
 			lt2.Add(&lt2, &term)
+			_ = den
 		}
 
 		return lt1, lt2
@@ -517,6 +450,102 @@ func LogUpLayerGruenEval(pL, qL, pR, qR, eq []e4.E4, lambda e4.E4) (t1, t2 e4.E4
 	return evalRange(0, n)
 }
 
+// GateGruenEvalBase computes Round-0 degree-3 Gruen sumcheck evaluations
+// (t1, t2, t3) directly on base-field selector and wire tables (qC already
+// patched with -public), avoiding 8 E4 table materializations and using
+// base-field arithmetic + MulByBase (~12× fewer base muls than E4 Round 0).
+func GateGruenEvalBase(qL, qR, qM, qO, qC, a, b, c []fr.Element, eq []e4.E4) (t1, t2, t3 e4.E4) {
+	gateBase := func(ql, qr, qm, qo, qc, av, bv, cv fr.Element) fr.Element {
+		var res, tmp fr.Element
+		res.Mul(&ql, &av)
+		tmp.Mul(&qr, &bv)
+		res.Add(&res, &tmp)
+		tmp.Mul(&qm, &av)
+		tmp.Mul(&tmp, &bv)
+		res.Add(&res, &tmp)
+		tmp.Mul(&qo, &cv)
+		res.Add(&res, &tmp)
+		res.Add(&res, &qc)
+
+		return res
+	}
+	n := len(eq)
+	evalRange := func(start, end int) (lt1, lt2, lt3 e4.E4) {
+		var term e4.E4
+		var dQL, dQR, dQM, dQO, dQC, dA, dB, dC fr.Element
+		var ql2, qr2, qm2, qo2, qc2, a2, b2, c2 fr.Element
+		var ql3, qr3, qm3, qo3, qc3, a3, b3, c3 fr.Element
+		for j := start; j < end; j++ {
+			ej := eq[j]
+			j0, j1 := 2*j, 2*j+1
+
+			g1 := gateBase(qL[j1], qR[j1], qM[j1], qO[j1], qC[j1], a[j1], b[j1], c[j1])
+			if !g1.IsZero() {
+				term.MulByBase(&ej, &g1)
+				lt1.Add(&lt1, &term)
+			}
+
+			dQL.Sub(&qL[j1], &qL[j0])
+			dQR.Sub(&qR[j1], &qR[j0])
+			dQM.Sub(&qM[j1], &qM[j0])
+			dQO.Sub(&qO[j1], &qO[j0])
+			dQC.Sub(&qC[j1], &qC[j0])
+			dA.Sub(&a[j1], &a[j0])
+			dB.Sub(&b[j1], &b[j0])
+			dC.Sub(&c[j1], &c[j0])
+
+			ql2.Add(&qL[j1], &dQL)
+			qr2.Add(&qR[j1], &dQR)
+			qm2.Add(&qM[j1], &dQM)
+			qo2.Add(&qO[j1], &dQO)
+			qc2.Add(&qC[j1], &dQC)
+			a2.Add(&a[j1], &dA)
+			b2.Add(&b[j1], &dB)
+			c2.Add(&c[j1], &dC)
+			g2 := gateBase(ql2, qr2, qm2, qo2, qc2, a2, b2, c2)
+			if !g2.IsZero() {
+				term.MulByBase(&ej, &g2)
+				lt2.Add(&lt2, &term)
+			}
+
+			ql3.Add(&ql2, &dQL)
+			qr3.Add(&qr2, &dQR)
+			qm3.Add(&qm2, &dQM)
+			qo3.Add(&qo2, &dQO)
+			qc3.Add(&qc2, &dQC)
+			a3.Add(&a2, &dA)
+			b3.Add(&b2, &dB)
+			c3.Add(&c2, &dC)
+			g3 := gateBase(ql3, qr3, qm3, qo3, qc3, a3, b3, c3)
+			if !g3.IsZero() {
+				term.MulByBase(&ej, &g3)
+				lt3.Add(&lt3, &term)
+			}
+		}
+
+		return lt1, lt2, lt3
+	}
+	if chunks := parChunks(n, 512); chunks > 1 {
+		p1s := make([]e4.E4, chunks)
+		p2s := make([]e4.E4, chunks)
+		p3s := make([]e4.E4, chunks)
+		par.Range(chunks, 1, func(cStart, cEnd int) {
+			for idx := cStart; idx < cEnd; idx++ {
+				p1s[idx], p2s[idx], p3s[idx] = evalRange(idx*n/chunks, (idx+1)*n/chunks)
+			}
+		})
+		for i := range chunks {
+			t1.Add(&t1, &p1s[i])
+			t2.Add(&t2, &p2s[i])
+			t3.Add(&t3, &p3s[i])
+		}
+
+		return t1, t2, t3
+	}
+
+	return evalRange(0, n)
+}
+
 // GateGruenEval computes the degree-3 Gruen sumcheck evaluations (t1, t2, t3)
 // for the standard PLONKish gate polynomial:
 //
@@ -524,23 +553,6 @@ func LogUpLayerGruenEval(pL, qL, pR, qR, eq []e4.E4, lambda e4.E4) (t1, t2 e4.E4
 //
 // weighted by eq[j], where each table has length 2*len(eq).
 func GateGruenEval(qL, qR, qM, qO, qC, a, b, c, eq []e4.E4) (t1, t2, t3 e4.E4) {
-	evalAt := func(x0, x1 e4.E4, k int) e4.E4 {
-		var diff, res e4.E4
-		diff.Sub(&x1, &x0)
-		switch k {
-		case 1:
-			return x1
-		case 2:
-			res.Add(&x1, &diff)
-
-			return res
-		default:
-			res.Double(&diff)
-			res.Add(&res, &x1)
-
-			return res
-		}
-	}
 	gateVal := func(ql, qr, qm, qo, qc, av, bv, cv e4.E4) e4.E4 {
 		var res, tmp e4.E4
 		res.Mul(&ql, &av)
@@ -558,6 +570,9 @@ func GateGruenEval(qL, qR, qM, qO, qC, a, b, c, eq []e4.E4) (t1, t2, t3 e4.E4) {
 	n := len(eq)
 	evalRange := func(start, end int) (lt1, lt2, lt3 e4.E4) {
 		var g, term e4.E4
+		var dQL, dQR, dQM, dQO, dQC, dA, dB, dC e4.E4
+		var ql2, qr2, qm2, qo2, qc2, a2, b2, c2 e4.E4
+		var ql3, qr3, qm3, qo3, qc3, a3, b3, c3 e4.E4
 		for j := start; j < end; j++ {
 			ej := eq[j]
 			j0, j1 := 2*j, 2*j+1
@@ -566,21 +581,36 @@ func GateGruenEval(qL, qR, qM, qO, qC, a, b, c, eq []e4.E4) (t1, t2, t3 e4.E4) {
 			term.Mul(&g, &ej)
 			lt1.Add(&lt1, &term)
 
-			g = gateVal(
-				evalAt(qL[j0], qL[j1], 2), evalAt(qR[j0], qR[j1], 2),
-				evalAt(qM[j0], qM[j1], 2), evalAt(qO[j0], qO[j1], 2),
-				evalAt(qC[j0], qC[j1], 2), evalAt(a[j0], a[j1], 2),
-				evalAt(b[j0], b[j1], 2), evalAt(c[j0], c[j1], 2),
-			)
+			dQL.Sub(&qL[j1], &qL[j0])
+			dQR.Sub(&qR[j1], &qR[j0])
+			dQM.Sub(&qM[j1], &qM[j0])
+			dQO.Sub(&qO[j1], &qO[j0])
+			dQC.Sub(&qC[j1], &qC[j0])
+			dA.Sub(&a[j1], &a[j0])
+			dB.Sub(&b[j1], &b[j0])
+			dC.Sub(&c[j1], &c[j0])
+
+			ql2.Add(&qL[j1], &dQL)
+			qr2.Add(&qR[j1], &dQR)
+			qm2.Add(&qM[j1], &dQM)
+			qo2.Add(&qO[j1], &dQO)
+			qc2.Add(&qC[j1], &dQC)
+			a2.Add(&a[j1], &dA)
+			b2.Add(&b[j1], &dB)
+			c2.Add(&c[j1], &dC)
+			g = gateVal(ql2, qr2, qm2, qo2, qc2, a2, b2, c2)
 			term.Mul(&g, &ej)
 			lt2.Add(&lt2, &term)
 
-			g = gateVal(
-				evalAt(qL[j0], qL[j1], 3), evalAt(qR[j0], qR[j1], 3),
-				evalAt(qM[j0], qM[j1], 3), evalAt(qO[j0], qO[j1], 3),
-				evalAt(qC[j0], qC[j1], 3), evalAt(a[j0], a[j1], 3),
-				evalAt(b[j0], b[j1], 3), evalAt(c[j0], c[j1], 3),
-			)
+			ql3.Add(&ql2, &dQL)
+			qr3.Add(&qr2, &dQR)
+			qm3.Add(&qm2, &dQM)
+			qo3.Add(&qo2, &dQO)
+			qc3.Add(&qc2, &dQC)
+			a3.Add(&a2, &dA)
+			b3.Add(&b2, &dB)
+			c3.Add(&c2, &dC)
+			g = gateVal(ql3, qr3, qm3, qo3, qc3, a3, b3, c3)
 			term.Mul(&g, &ej)
 			lt3.Add(&lt3, &term)
 		}
@@ -641,4 +671,303 @@ func WiringLeaves(num, den []e4.E4, w, sigma []fr.Element, offset int, beta, gam
 		num[i].AddBase(&base, &idElem)
 		den[i].AddBase(&base, &sigma[i])
 	}
+}
+
+// FoldFlipBase folds the bit-0-flipped base-field table src_flip (where
+// src_flip[2i] = src[2i+1] and src_flip[2i+1] = src[2i]) into dst ∈ F_{p^4}^{n/2}:
+// dst[i] = src[2i+1] + r * (src[2i] - src[2i+1]).
+func FoldFlipBase(dst []e4.E4, src []fr.Element, r e4.E4) {
+	half := len(src) / 2
+	if half >= parThreshold && par.Workers() > 1 {
+		par.Range(half, 512, func(start, end int) {
+			var diff fr.Element
+			var prod e4.E4
+			for i := start; i < end; i++ {
+				lo := src[2*i+1]
+				diff.Sub(&src[2*i], &lo)
+				prod.MulByBase(&r, &diff)
+				dst[i].AddBase(&prod, &lo)
+			}
+		})
+
+		return
+	}
+	var diff fr.Element
+	var prod e4.E4
+	for i := range half {
+		lo := src[2*i+1]
+		diff.Sub(&src[2*i], &lo)
+		prod.MulByBase(&r, &diff)
+		dst[i].AddBase(&prod, &lo)
+	}
+}
+
+// GateGruenEvalPairedBase computes Round-0 degree-3 Gruen sumcheck evaluations
+// (t1, t2, t3) for the M2+M3 PairedGate polynomial directly on base-field tables:
+//
+//	G(x) = qL*a + qR*b + qM*a*b + qO*c + qC + qLA*a_flip + qRB*b_flip + qOC*c_flip + qD*d
+//
+// where a_flip[2j]=a[2j+1], a_flip[2j+1]=a[2j] (and similarly for b, c).
+func GateGruenEvalPairedBase(
+	qL, qR, qM, qO, qC, qLA, qRB, qOC, qD, a, b, c, d []fr.Element,
+	eq []e4.E4,
+) (t1, t2, t3 e4.E4) {
+	gateBase := func(ql, qr, qm, qo, qc, qla, qrb, qoc, qd, av, bv, cv, dv, af, bf, cf fr.Element) fr.Element {
+		var res, tmp fr.Element
+		res.Mul(&ql, &av)
+		tmp.Mul(&qr, &bv)
+		res.Add(&res, &tmp)
+		tmp.Mul(&qm, &av)
+		tmp.Mul(&tmp, &bv)
+		res.Add(&res, &tmp)
+		tmp.Mul(&qo, &cv)
+		res.Add(&res, &tmp)
+		res.Add(&res, &qc)
+		tmp.Mul(&qla, &af)
+		res.Add(&res, &tmp)
+		tmp.Mul(&qrb, &bf)
+		res.Add(&res, &tmp)
+		tmp.Mul(&qoc, &cf)
+		res.Add(&res, &tmp)
+		tmp.Mul(&qd, &dv)
+		res.Add(&res, &tmp)
+
+		return res
+	}
+	n := len(eq)
+	evalRange := func(start, end int) (lt1, lt2, lt3 e4.E4) {
+		var term e4.E4
+		var dQL, dQR, dQM, dQO, dQC, dQLA, dQRB, dQOC, dQD fr.Element
+		var dA, dB, dC, dD, dAF, dBF, dCF fr.Element
+		var ql2, qr2, qm2, qo2, qc2, qla2, qrb2, qoc2, qd2 fr.Element
+		var a2, b2, c2, d2, af2, bf2, cf2 fr.Element
+		var ql3, qr3, qm3, qo3, qc3, qla3, qrb3, qoc3, qd3 fr.Element
+		var a3, b3, c3, d3, af3, bf3, cf3 fr.Element
+		for j := start; j < end; j++ {
+			ej := eq[j]
+			j0, j1 := 2*j, 2*j+1
+
+			// At X=1: aF[j1] = a[j0], bF[j1] = b[j0], cF[j1] = c[j0].
+			g1 := gateBase(
+				qL[j1], qR[j1], qM[j1], qO[j1], qC[j1],
+				qLA[j1], qRB[j1], qOC[j1], qD[j1],
+				a[j1], b[j1], c[j1], d[j1], a[j0], b[j0], c[j0],
+			)
+			if !g1.IsZero() {
+				term.MulByBase(&ej, &g1)
+				lt1.Add(&lt1, &term)
+			}
+
+			dQL.Sub(&qL[j1], &qL[j0])
+			dQR.Sub(&qR[j1], &qR[j0])
+			dQM.Sub(&qM[j1], &qM[j0])
+			dQO.Sub(&qO[j1], &qO[j0])
+			dQC.Sub(&qC[j1], &qC[j0])
+			dQLA.Sub(&qLA[j1], &qLA[j0])
+			dQRB.Sub(&qRB[j1], &qRB[j0])
+			dQOC.Sub(&qOC[j1], &qOC[j0])
+			dQD.Sub(&qD[j1], &qD[j0])
+			dA.Sub(&a[j1], &a[j0])
+			dB.Sub(&b[j1], &b[j0])
+			dC.Sub(&c[j1], &c[j0])
+			dD.Sub(&d[j1], &d[j0])
+			dAF.Neg(&dA)
+			dBF.Neg(&dB)
+			dCF.Neg(&dC)
+
+			ql2.Add(&qL[j1], &dQL)
+			qr2.Add(&qR[j1], &dQR)
+			qm2.Add(&qM[j1], &dQM)
+			qo2.Add(&qO[j1], &dQO)
+			qc2.Add(&qC[j1], &dQC)
+			qla2.Add(&qLA[j1], &dQLA)
+			qrb2.Add(&qRB[j1], &dQRB)
+			qoc2.Add(&qOC[j1], &dQOC)
+			qd2.Add(&qD[j1], &dQD)
+			a2.Add(&a[j1], &dA)
+			b2.Add(&b[j1], &dB)
+			c2.Add(&c[j1], &dC)
+			d2.Add(&d[j1], &dD)
+			af2.Add(&a[j0], &dAF)
+			bf2.Add(&b[j0], &dBF)
+			cf2.Add(&c[j0], &dCF)
+			g2 := gateBase(ql2, qr2, qm2, qo2, qc2, qla2, qrb2, qoc2, qd2, a2, b2, c2, d2, af2, bf2, cf2)
+			if !g2.IsZero() {
+				term.MulByBase(&ej, &g2)
+				lt2.Add(&lt2, &term)
+			}
+
+			ql3.Add(&ql2, &dQL)
+			qr3.Add(&qr2, &dQR)
+			qm3.Add(&qm2, &dQM)
+			qo3.Add(&qo2, &dQO)
+			qc3.Add(&qc2, &dQC)
+			qla3.Add(&qla2, &dQLA)
+			qrb3.Add(&qrb2, &dQRB)
+			qoc3.Add(&qoc2, &dQOC)
+			qd3.Add(&qd2, &dQD)
+			a3.Add(&a2, &dA)
+			b3.Add(&b2, &dB)
+			c3.Add(&c2, &dC)
+			d3.Add(&d2, &dD)
+			af3.Add(&af2, &dAF)
+			bf3.Add(&bf2, &dBF)
+			cf3.Add(&cf2, &dCF)
+			g3 := gateBase(ql3, qr3, qm3, qo3, qc3, qla3, qrb3, qoc3, qd3, a3, b3, c3, d3, af3, bf3, cf3)
+			if !g3.IsZero() {
+				term.MulByBase(&ej, &g3)
+				lt3.Add(&lt3, &term)
+			}
+		}
+
+		return lt1, lt2, lt3
+	}
+	if chunks := parChunks(n, 512); chunks > 1 {
+		p1s := make([]e4.E4, chunks)
+		p2s := make([]e4.E4, chunks)
+		p3s := make([]e4.E4, chunks)
+		par.Range(chunks, 1, func(cStart, cEnd int) {
+			for idx := cStart; idx < cEnd; idx++ {
+				p1s[idx], p2s[idx], p3s[idx] = evalRange(idx*n/chunks, (idx+1)*n/chunks)
+			}
+		})
+		for i := range chunks {
+			t1.Add(&t1, &p1s[i])
+			t2.Add(&t2, &p2s[i])
+			t3.Add(&t3, &p3s[i])
+		}
+
+		return t1, t2, t3
+	}
+
+	return evalRange(0, n)
+}
+
+// GateGruenEvalPaired computes degree-3 Gruen sumcheck evaluations (t1, t2, t3)
+// for the M2+M3 PairedGate polynomial on folded E4 tables.
+func GateGruenEvalPaired(
+	qL, qR, qM, qO, qC, qLA, qRB, qOC, qD, a, b, c, d, aF, bF, cF, eq []e4.E4,
+) (t1, t2, t3 e4.E4) {
+	gateVal := func(ql, qr, qm, qo, qc, qla, qrb, qoc, qd, av, bv, cv, dv, af, bf, cf e4.E4) e4.E4 {
+		var res, tmp e4.E4
+		res.Mul(&ql, &av)
+		tmp.Mul(&qr, &bv)
+		res.Add(&res, &tmp)
+		tmp.Mul(&qm, &av)
+		tmp.Mul(&tmp, &bv)
+		res.Add(&res, &tmp)
+		tmp.Mul(&qo, &cv)
+		res.Add(&res, &tmp)
+		res.Add(&res, &qc)
+		tmp.Mul(&qla, &af)
+		res.Add(&res, &tmp)
+		tmp.Mul(&qrb, &bf)
+		res.Add(&res, &tmp)
+		tmp.Mul(&qoc, &cf)
+		res.Add(&res, &tmp)
+		tmp.Mul(&qd, &dv)
+		res.Add(&res, &tmp)
+
+		return res
+	}
+	n := len(eq)
+	evalRange := func(start, end int) (lt1, lt2, lt3 e4.E4) {
+		var g, term e4.E4
+		var dQL, dQR, dQM, dQO, dQC, dQLA, dQRB, dQOC, dQD e4.E4
+		var dA, dB, dC, dD, dAF, dBF, dCF e4.E4
+		var ql2, qr2, qm2, qo2, qc2, qla2, qrb2, qoc2, qd2 e4.E4
+		var a2, b2, c2, d2, af2, bf2, cf2 e4.E4
+		var ql3, qr3, qm3, qo3, qc3, qla3, qrb3, qoc3, qd3 e4.E4
+		var a3, b3, c3, d3, af3, bf3, cf3 e4.E4
+		for j := start; j < end; j++ {
+			ej := eq[j]
+			j0, j1 := 2*j, 2*j+1
+
+			g = gateVal(
+				qL[j1], qR[j1], qM[j1], qO[j1], qC[j1],
+				qLA[j1], qRB[j1], qOC[j1], qD[j1],
+				a[j1], b[j1], c[j1], d[j1], aF[j1], bF[j1], cF[j1],
+			)
+			term.Mul(&g, &ej)
+			lt1.Add(&lt1, &term)
+
+			dQL.Sub(&qL[j1], &qL[j0])
+			dQR.Sub(&qR[j1], &qR[j0])
+			dQM.Sub(&qM[j1], &qM[j0])
+			dQO.Sub(&qO[j1], &qO[j0])
+			dQC.Sub(&qC[j1], &qC[j0])
+			dQLA.Sub(&qLA[j1], &qLA[j0])
+			dQRB.Sub(&qRB[j1], &qRB[j0])
+			dQOC.Sub(&qOC[j1], &qOC[j0])
+			dQD.Sub(&qD[j1], &qD[j0])
+			dA.Sub(&a[j1], &a[j0])
+			dB.Sub(&b[j1], &b[j0])
+			dC.Sub(&c[j1], &c[j0])
+			dD.Sub(&d[j1], &d[j0])
+			dAF.Sub(&aF[j1], &aF[j0])
+			dBF.Sub(&bF[j1], &bF[j0])
+			dCF.Sub(&cF[j1], &cF[j0])
+
+			ql2.Add(&qL[j1], &dQL)
+			qr2.Add(&qR[j1], &dQR)
+			qm2.Add(&qM[j1], &dQM)
+			qo2.Add(&qO[j1], &dQO)
+			qc2.Add(&qC[j1], &dQC)
+			qla2.Add(&qLA[j1], &dQLA)
+			qrb2.Add(&qRB[j1], &dQRB)
+			qoc2.Add(&qOC[j1], &dQOC)
+			qd2.Add(&qD[j1], &dQD)
+			a2.Add(&a[j1], &dA)
+			b2.Add(&b[j1], &dB)
+			c2.Add(&c[j1], &dC)
+			d2.Add(&d[j1], &dD)
+			af2.Add(&aF[j1], &dAF)
+			bf2.Add(&bF[j1], &dBF)
+			cf2.Add(&cF[j1], &dCF)
+			g = gateVal(ql2, qr2, qm2, qo2, qc2, qla2, qrb2, qoc2, qd2, a2, b2, c2, d2, af2, bf2, cf2)
+			term.Mul(&g, &ej)
+			lt2.Add(&lt2, &term)
+
+			ql3.Add(&ql2, &dQL)
+			qr3.Add(&qr2, &dQR)
+			qm3.Add(&qm2, &dQM)
+			qo3.Add(&qo2, &dQO)
+			qc3.Add(&qc2, &dQC)
+			qla3.Add(&qla2, &dQLA)
+			qrb3.Add(&qrb2, &dQRB)
+			qoc3.Add(&qoc2, &dQOC)
+			qd3.Add(&qd2, &dQD)
+			a3.Add(&a2, &dA)
+			b3.Add(&b2, &dB)
+			c3.Add(&c2, &dC)
+			d3.Add(&d2, &dD)
+			af3.Add(&af2, &dAF)
+			bf3.Add(&bf2, &dBF)
+			cf3.Add(&cf2, &dCF)
+			g = gateVal(ql3, qr3, qm3, qo3, qc3, qla3, qrb3, qoc3, qd3, a3, b3, c3, d3, af3, bf3, cf3)
+			term.Mul(&g, &ej)
+			lt3.Add(&lt3, &term)
+		}
+
+		return lt1, lt2, lt3
+	}
+	if chunks := parChunks(n, 512); chunks > 1 {
+		p1s := make([]e4.E4, chunks)
+		p2s := make([]e4.E4, chunks)
+		p3s := make([]e4.E4, chunks)
+		par.Range(chunks, 1, func(cStart, cEnd int) {
+			for idx := cStart; idx < cEnd; idx++ {
+				p1s[idx], p2s[idx], p3s[idx] = evalRange(idx*n/chunks, (idx+1)*n/chunks)
+			}
+		})
+		for i := range chunks {
+			t1.Add(&t1, &p1s[i])
+			t2.Add(&t2, &p2s[i])
+			t3.Add(&t3, &p3s[i])
+		}
+
+		return t1, t2, t3
+	}
+
+	return evalRange(0, n)
 }

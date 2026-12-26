@@ -308,28 +308,34 @@ func evalPoly(p []e4.E4, z e4.E4) e4.E4 {
 
 func lagrangeWeights(z e4.E4, n int) []e4.E4 {
 	// w[i] = Π_{j != i} (z - j) / (i - j)
+	//      = (Π_j (z - j)) / ((z - i) * (-1)^{n-1-i} * i! * (n-1-i)!)
+	// Computed in O(n) with base-field factorials and a single e4.BatchInvert.
 	zz := e4.One()
 	diffs := make([]e4.E4, n)
 	for i := range n {
-		ii := e4.FromUint64(uint64(i))
-		diffs[i].Sub(&z, &ii)
+		ii := fr.NewElement(uint64(i))
+		diffs[i].SubBase(&z, &ii)
 		zz.Mul(&zz, &diffs[i])
 	}
-	out := make([]e4.E4, n)
-	var d, denom e4.E4
+	fact := make([]fr.Element, n)
+	fact[0].SetOne()
+	for i := 1; i < n; i++ {
+		f := fr.NewElement(uint64(i))
+		fact[i].Mul(&fact[i-1], &f)
+	}
+	denoms := make([]e4.E4, n)
+	var bDen fr.Element
 	for i := range n {
-		ii := e4.FromUint64(uint64(i))
-		denom = e4.One()
-		for j := range n {
-			if i == j {
-				continue
-			}
-			jj := e4.FromUint64(uint64(j))
-			d.Sub(&ii, &jj)
-			denom.Mul(&denom, &d)
+		bDen.Mul(&fact[i], &fact[n-1-i])
+		if (n-1-i)&1 == 1 {
+			bDen.Neg(&bDen)
 		}
-		denom.Mul(&denom, &diffs[i])
-		out[i].Div(&zz, &denom)
+		denoms[i].MulByBase(&diffs[i], &bDen)
+	}
+	invDenoms := e4.BatchInvert(denoms)
+	out := make([]e4.E4, n)
+	for i := range n {
+		out[i].Mul(&zz, &invDenoms[i])
 	}
 
 	return out

@@ -313,7 +313,7 @@ func (r *proofReader) e4Slice(maxLen int) ([]e4.E4, error) {
 	return out, nil
 }
 
-func (r *proofReader) baseSlice(maxLen int) ([]fr.Element, error) {
+func (r *proofReader) baseSliceFrom(arena *[]fr.Element, maxLen int) ([]fr.Element, error) {
 	n, err := r.u32Bounded(maxLen)
 	if err != nil {
 		return nil, err
@@ -321,7 +321,13 @@ func (r *proofReader) baseSlice(maxLen int) ([]fr.Element, error) {
 	if n > (len(r.src)-r.pos)/fr.Bytes {
 		return nil, ErrMalformedProof
 	}
-	out := make([]fr.Element, n)
+	var out []fr.Element
+	if len(*arena) >= n {
+		out = (*arena)[:n:n]
+		*arena = (*arena)[n:]
+	} else {
+		out = make([]fr.Element, n)
+	}
 	for i := range n {
 		b, err := r.take(fr.Bytes)
 		if err != nil {
@@ -329,6 +335,30 @@ func (r *proofReader) baseSlice(maxLen int) ([]fr.Element, error) {
 		}
 		if err := out[i].SetBytesCanonical(b); err != nil {
 			return nil, ErrMalformedProof
+		}
+	}
+
+	return out, nil
+}
+
+func (r *proofReader) e4SliceFrom(arena *[]e4.E4, maxLen int) ([]e4.E4, error) {
+	n, err := r.u32Bounded(maxLen)
+	if err != nil {
+		return nil, err
+	}
+	if n > (len(r.src)-r.pos)/e4.Bytes {
+		return nil, ErrMalformedProof
+	}
+	var out []e4.E4
+	if len(*arena) >= n {
+		out = (*arena)[:n:n]
+		*arena = (*arena)[n:]
+	} else {
+		out = make([]e4.E4, n)
+	}
+	for i := range n {
+		if out[i], err = r.e4Elem(); err != nil {
+			return nil, err
 		}
 	}
 
@@ -373,8 +403,16 @@ func (r *proofReader) baseOpening() (*BaseOpening, error) {
 		}
 		bo.BaseLeaves[ti] = make([][]fr.Element, nQ)
 		bo.BaseSalts[ti] = make([][]byte, nQ)
+		var baseArena []fr.Element
+		if nQ > 0 && len(r.src)-r.pos >= 4 {
+			firstLen := int(binary.BigEndian.Uint32(r.src[r.pos : r.pos+4]))
+			if firstLen > 0 && firstLen <= maxMarshalLeafLen && firstLen <= (len(r.src)-r.pos)/fr.Bytes {
+				capElems := min(nQ*firstLen, (len(r.src)-r.pos)/fr.Bytes)
+				baseArena = make([]fr.Element, capElems)
+			}
+		}
 		for qi := range nQ {
-			if bo.BaseLeaves[ti][qi], err = r.baseSlice(maxMarshalLeafLen); err != nil {
+			if bo.BaseLeaves[ti][qi], err = r.baseSliceFrom(&baseArena, maxMarshalLeafLen); err != nil {
 				return nil, err
 			}
 			sLen, err := r.u32Bounded(SaltSize)
@@ -389,7 +427,7 @@ func (r *proofReader) baseOpening() (*BaseOpening, error) {
 				if err != nil {
 					return nil, err
 				}
-				bo.BaseSalts[ti][qi] = append([]byte(nil), sb...)
+				bo.BaseSalts[ti][qi] = sb
 			}
 		}
 		if bo.BaseOctopus[ti], err = r.digests(maxMarshalCopath); err != nil {
@@ -402,8 +440,16 @@ func (r *proofReader) baseOpening() (*BaseOpening, error) {
 	}
 	bo.MaskLeaves = make([][]e4.E4, nMaskQ)
 	bo.MaskSalts = make([][]byte, nMaskQ)
+	var maskArena []e4.E4
+	if nMaskQ > 0 && len(r.src)-r.pos >= 4 {
+		firstLen := int(binary.BigEndian.Uint32(r.src[r.pos : r.pos+4]))
+		if firstLen > 0 && firstLen <= maxMarshalLeafLen && firstLen <= (len(r.src)-r.pos)/e4.Bytes {
+			capElems := min(nMaskQ*firstLen, (len(r.src)-r.pos)/e4.Bytes)
+			maskArena = make([]e4.E4, capElems)
+		}
+	}
 	for qi := range nMaskQ {
-		if bo.MaskLeaves[qi], err = r.e4Slice(maxMarshalLeafLen); err != nil {
+		if bo.MaskLeaves[qi], err = r.e4SliceFrom(&maskArena, maxMarshalLeafLen); err != nil {
 			return nil, err
 		}
 		sLen, err := r.u32Bounded(SaltSize)
@@ -417,7 +463,7 @@ func (r *proofReader) baseOpening() (*BaseOpening, error) {
 		if err != nil {
 			return nil, err
 		}
-		bo.MaskSalts[qi] = append([]byte(nil), sb...)
+		bo.MaskSalts[qi] = sb
 	}
 	if bo.MaskOctopus, err = r.digests(maxMarshalCopath); err != nil {
 		return nil, err
@@ -434,8 +480,16 @@ func (r *proofReader) e4Opening() (*E4Opening, error) {
 	eo := &E4Opening{
 		Leaves: make([][]e4.E4, nQ),
 	}
+	var e4Arena []e4.E4
+	if nQ > 0 && len(r.src)-r.pos >= 4 {
+		firstLen := int(binary.BigEndian.Uint32(r.src[r.pos : r.pos+4]))
+		if firstLen > 0 && firstLen <= maxMarshalLeafLen && firstLen <= (len(r.src)-r.pos)/e4.Bytes {
+			capElems := min(nQ*firstLen, (len(r.src)-r.pos)/e4.Bytes)
+			e4Arena = make([]e4.E4, capElems)
+		}
+	}
 	for qi := range nQ {
-		if eo.Leaves[qi], err = r.e4Slice(maxMarshalLeafLen); err != nil {
+		if eo.Leaves[qi], err = r.e4SliceFrom(&e4Arena, maxMarshalLeafLen); err != nil {
 			return nil, err
 		}
 	}

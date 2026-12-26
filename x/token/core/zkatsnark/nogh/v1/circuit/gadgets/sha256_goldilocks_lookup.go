@@ -146,7 +146,7 @@ func newGLSHA256Tables(col *nativelookup.Collector) *glSHA256Tables {
 	}
 	t.spreadByWidth[8] = t.spread8
 	for _, w := range []int{2, 3, 4, 5, 6, 7} {
-		t.spreadByWidth[w] = col.RegisterTable("gl_spread"+string(rune('0'+w)), makeSpreadTable(w))
+		t.spreadByWidth[w] = col.RegisterTable("gl_spread"+string(byte('0'+w)), makeSpreadTable(w)) // #nosec G115 -- w in 2..7
 	}
 
 	return t
@@ -207,57 +207,6 @@ func (t *glSHA256Tables) reduce32(api frontend.API, sum frontend.Variable, carry
 	spHi := api.Add(sp2, api.Mul(sp3, uint64(1)<<16))
 
 	return glSpreadWord32{val: val, spLo: spLo, spHi: spHi}
-}
-
-// wordFromU32 range-checks a 32-bit wire and builds its glSpreadWord32 via 4 spread8 lookups.
-func (t *glSHA256Tables) wordFromU32(api frontend.API, w frontend.Variable) glSpreadWord32 {
-	outs, err := api.Compiler().NewHint(glSplitChunksHint, 4, w, 8, 8, 8, 8)
-	if err != nil {
-		panic(err)
-	}
-	sp0 := t.spread8.Lookup(api, outs[0])
-	sp1 := t.spread8.Lookup(api, outs[1])
-	sp2 := t.spread8.Lookup(api, outs[2])
-	sp3 := t.spread8.Lookup(api, outs[3])
-	recon := api.Add(
-		outs[0],
-		api.Mul(outs[1], uint64(1)<<8),
-		api.Mul(outs[2], uint64(1)<<16),
-		api.Mul(outs[3], uint64(1)<<24),
-	)
-	api.AssertIsEqual(w, recon)
-
-	return glSpreadWord32{
-		val:  w,
-		spLo: api.Add(sp0, api.Mul(sp1, uint64(1)<<16)),
-		spHi: api.Add(sp2, api.Mul(sp3, uint64(1)<<16)),
-	}
-}
-
-// splitAndSpread splits a 32-bit word val into chunks of widths (each in 2..8,
-// summing to 32), range-checks and spreads every chunk via spreadByWidth, and
-// asserts reconstruction == val.
-func (t *glSHA256Tables) splitAndSpread(api frontend.API, val frontend.Variable, widths []int) []frontend.Variable {
-	hintIns := make([]frontend.Variable, 1+len(widths))
-	hintIns[0] = val
-	for i, w := range widths {
-		hintIns[1+i] = w
-	}
-	chunks, err := api.Compiler().NewHint(glSplitChunksHint, len(widths), hintIns...)
-	if err != nil {
-		panic(err)
-	}
-	spreads := make([]frontend.Variable, len(widths))
-	var recon frontend.Variable = 0
-	off := uint(0)
-	for i, w := range widths {
-		spreads[i] = t.spreadByWidth[w].Lookup(api, chunks[i])
-		recon = api.Add(recon, api.Mul(chunks[i], uint64(1)<<off))
-		off += uint(w)
-	}
-	api.AssertIsEqual(val, recon)
-
-	return spreads
 }
 
 // placeSpreadChunk adds spreadChunk (width w bits) into (spLo, spHi) at bit
@@ -321,7 +270,10 @@ func (t *glSHA256Tables) unspreadOdd16(api frontend.API, sum16 frontend.Variable
 	o0 := t.unspreadOdd5.Lookup(api, c0)
 	o1 := t.unspreadOdd5.Lookup(api, c1)
 	o2 := t.unspreadOdd5.Lookup(api, c2)
-	o3 := t.unspreadOdd5.Lookup(api, c3)
+	// c3 is a 2-bit spread chunk (0..3): its odd bit is bit 1 of c3.
+	// Using ToBinary(c3, 2) saves 1 lookup per half (2 lookups per 32-bit Maj/AND).
+	c3Bits := api.ToBinary(c3, 2)
+	o3 := c3Bits[1]
 
 	return api.Add(o0, api.Mul(o1, uint64(1)<<5), api.Mul(o2, uint64(1)<<10), api.Mul(o3, uint64(1)<<15))
 }

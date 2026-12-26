@@ -23,6 +23,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/piop"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/scs"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/whir"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 )
 
 // Default and supported WHIR parameters.
@@ -74,10 +75,22 @@ const (
 	polyQ = iota
 	polyC
 	polyS
-	polyL // only present when LookupTableVars > 0; otherwise polyW == 3
+	polyL // only present when LookupTableVars > 0
 )
 
-func polyWIndex(hasLookups bool) int {
+func prePolyCount(hasLookups, pairedGate bool) int {
+	n := 3
+	if hasLookups {
+		n++
+	}
+	if pairedGate {
+		n++
+	}
+
+	return n
+}
+
+func polyQ2Index(hasLookups bool) int {
 	if hasLookups {
 		return 4
 	}
@@ -85,12 +98,12 @@ func polyWIndex(hasLookups bool) int {
 	return 3
 }
 
-func totalPolys(hasLookups bool) int {
-	if hasLookups {
-		return 5
-	}
+func polyWIndex(hasLookups, pairedGate bool) int {
+	return prePolyCount(hasLookups, pairedGate)
+}
 
-	return 4
+func totalPolys(hasLookups, pairedGate bool) int {
+	return prePolyCount(hasLookups, pairedGate) + 1
 }
 
 var (
@@ -119,6 +132,7 @@ type VerifyingKey struct {
 	NbPublic        int
 	LookupQueryVars int
 	LookupTableVars int
+	PairedGate      bool
 	Regime          Regime
 	LogInvRate      int
 	MaxFinalVars    int
@@ -173,8 +187,12 @@ func (vk *VerifyingKey) computeDigest() [sha256.Size]byte {
 	h := sha256.New()
 	h.Write([]byte("goldilocks-hyperplonk-vk/v1"))
 	var u64 [8]byte
+	pairedInt := 0
+	if vk.PairedGate {
+		pairedInt = 1
+	}
 	for _, v := range []int{
-		vk.NumVars, vk.NbPublic, vk.LookupQueryVars, vk.LookupTableVars,
+		vk.NumVars, vk.NbPublic, vk.LookupQueryVars, vk.LookupTableVars, pairedInt,
 		int(vk.Regime),
 		vk.effectiveLogInvRate(), vk.effectiveMaxFinalVars(),
 		folding, securityBits,
@@ -267,6 +285,7 @@ func SetupWithOptions(spr *scs.SparseR1CS, opts SetupOptions) (*ProvingKey, *Ver
 		NbPublic:        idx.NbPublic,
 		LookupQueryVars: idx.LookupQueryVars,
 		LookupTableVars: idx.LookupTableVars,
+		PairedGate:      idx.PairedGate,
 		Regime:          opts.Regime,
 		LogInvRate:      logRate,
 		MaxFinalVars:    maxFinal,
@@ -283,9 +302,12 @@ func SetupWithOptions(spr *scs.SparseR1CS, opts SetupOptions) (*ProvingKey, *Ver
 	q := make([]fr.Element, 4*n)
 	c := make([]fr.Element, 4*n)
 	s := make([]fr.Element, 4*n)
-	var l []fr.Element
+	var l, q2 []fr.Element
 	if idx.HasLookups() {
 		l = make([]fr.Element, 4*n)
+	}
+	if idx.PairedGate {
+		q2 = make([]fr.Element, 4*n)
 	}
 	for row := range n {
 		q[4*row] = idx.QL[row]
@@ -300,6 +322,12 @@ func SetupWithOptions(spr *scs.SparseR1CS, opts SetupOptions) (*ProvingKey, *Ver
 			l[4*row] = idx.LKey[row]
 			l[4*row+1] = idx.LVal[row]
 		}
+		if idx.PairedGate {
+			q2[4*row] = idx.QLA[row]
+			q2[4*row+1] = idx.QRB[row]
+			q2[4*row+2] = idx.QOC[row]
+			q2[4*row+3] = idx.QD[row]
+		}
 		s[4*row] = idx.Sigma[row]
 		s[4*row+1] = idx.Sigma[n+row]
 		s[4*row+2] = idx.Sigma[2*n+row]
@@ -309,6 +337,9 @@ func SetupWithOptions(spr *scs.SparseR1CS, opts SetupOptions) (*ProvingKey, *Ver
 	preTables := [][]fr.Element{q, c, s}
 	if idx.HasLookups() {
 		preTables = append(preTables, l)
+	}
+	if idx.PairedGate {
+		preTables = append(preTables, q2)
 	}
 	committed, err := whir.CommitBase(params, preTables...)
 	if err != nil {
@@ -368,9 +399,10 @@ func samePoint(a, b []e4.E4) bool {
 	return true
 }
 
-func buildStatement(claims []piop.Claim, linear []piop.Affine, rho e4.E4, mu, kQ, kT int) ([]whir.Form, []claimRef, error) {
+func buildStatement(claims []piop.Claim, linear []piop.Affine, rho e4.E4, mu, kQ, kT int, pairedGate bool) ([]whir.Form, []claimRef, error) {
 	hasLookups := kT > 0
-	pW := polyWIndex(hasLookups)
+	pW := polyWIndex(hasLookups, pairedGate)
+	pQ2 := polyQ2Index(hasLookups)
 	var points [][]e4.E4
 	var refs []claimRef
 	for _, cl := range claims {
@@ -380,6 +412,12 @@ func buildStatement(claims []piop.Claim, linear []piop.Affine, rho e4.E4, mu, kQ
 		case piop.OracleQL, piop.OracleQR, piop.OracleQM, piop.OracleQO:
 			poly = polyQ
 			pt = appendColBits(cl.Point, int(cl.Oracle))
+		case piop.OracleQLA, piop.OracleQRB, piop.OracleQOC, piop.OracleQD:
+			if !pairedGate {
+				return nil, nil, ErrInvalidProof
+			}
+			poly = pQ2
+			pt = appendColBits(cl.Point, int(cl.Oracle-piop.OracleQLA))
 		case piop.OracleQC:
 			poly = polyC
 			pt = appendColBits(cl.Point, 0)
@@ -501,6 +539,8 @@ func Prove(spr *scs.SparseR1CS, pk *ProvingKey, fullWitness []fr.Element, overri
 	if len(fullWitness) != spr.NbPublic+spr.NbSecret {
 		return nil, piop.ErrPublicInputs
 	}
+	par.Enter()
+	defer par.Leave()
 	params, err := pk.Vk.params()
 	if err != nil {
 		return nil, err
@@ -521,11 +561,10 @@ func Prove(spr *scs.SparseR1CS, pk *ProvingKey, fullWitness []fr.Element, overri
 		return nil, err
 	}
 
-	n := 1 << pk.Vk.NumVars
-	wCol := make([]fr.Element, 4*n)
-	defer clear(wCol)
-	wRot := make([]fr.Element, 4*n)
-	defer clear(wRot)
+	wCol := whir.GetBaseSlab(pk.Vk.NumVars + 2)
+	defer whir.PutBaseSlab(wCol, pk.Vk.NumVars+2)
+	wRot := whir.GetBaseSlab(pk.Vk.NumVars + 2)
+	defer whir.PutBaseSlab(wRot, pk.Vk.NumVars+2)
 
 	pad, err := pk.index.WiresFromValues(wCol, wRot, values)
 	if err != nil {
@@ -561,7 +600,7 @@ func Prove(spr *scs.SparseR1CS, pk *ProvingKey, fullWitness []fr.Element, overri
 	}
 
 	rho := tr.Challenge("constraints")
-	forms, _, err := buildStatement(claims, linear, rho, pk.Vk.NumVars, pk.Vk.LookupQueryVars, pk.Vk.LookupTableVars)
+	forms, _, err := buildStatement(claims, linear, rho, pk.Vk.NumVars, pk.Vk.LookupQueryVars, pk.Vk.LookupTableVars, pk.Vk.PairedGate)
 	if err != nil {
 		return nil, err
 	}
@@ -593,17 +632,17 @@ func Verify(proof *Proof, vk *VerifyingKey, public []fr.Element) error {
 		return err
 	}
 
-	claims, linear, tr, err := piop.Verify(vk.NumVars, vk.NbPublic, vk.LookupQueryVars, vk.LookupTableVars, vk.Digest, public, proof.PIOP)
+	claims, linear, tr, err := piop.Verify(vk.NumVars, vk.NbPublic, vk.LookupQueryVars, vk.LookupTableVars, vk.PairedGate, vk.Digest, public, proof.PIOP)
 	if err != nil {
 		return err
 	}
 	rho := tr.Challenge("constraints")
-	forms, refs, err := buildStatement(claims, linear, rho, vk.NumVars, vk.LookupQueryVars, vk.LookupTableVars)
+	forms, refs, err := buildStatement(claims, linear, rho, vk.NumVars, vk.LookupQueryVars, vk.LookupTableVars, vk.PairedGate)
 	if err != nil {
 		return err
 	}
 	hasLookups := vk.LookupTableVars > 0
-	if len(proof.Values) != totalPolys(hasLookups) {
+	if len(proof.Values) != totalPolys(hasLookups, vk.PairedGate) {
 		return ErrInvalidProof
 	}
 	for _, row := range proof.Values {
@@ -622,11 +661,7 @@ func Verify(proof *Proof, vk *VerifyingKey, public []fr.Element) error {
 	}
 
 	roots := []whir.Digest{vk.Root, proof.PIOP.WCommit}
-	preCount := 3
-	if hasLookups {
-		preCount = 4
-	}
-	nbPolysArr := []int{preCount, 1}
+	nbPolysArr := []int{prePolyCount(hasLookups, vk.PairedGate), 1}
 	saltedArr := []bool{false, true}
 
 	return whir.VerifyBatchWithCache(tr, params, roots, nbPolysArr, saltedArr, forms, proof.Values, proof.Opening, vk.getRootCache(params))

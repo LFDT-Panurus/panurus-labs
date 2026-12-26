@@ -44,6 +44,12 @@ type Index struct {
 	QL, QR, QM, QO, QC []fr.Element // each length 2^μ
 	Sigma              []fr.Element // length 4*2^μ (column-major: col*n + row)
 
+	// Optional M2+M3 PairedGate selectors (nil when PairedGate == false).
+	PairedGate        bool
+	QLA, QRB, QOC, QD []fr.Element
+	SynthOps          []SynthLinearOp
+	TotalWires        int
+
 	// Optional Native LogUp-GKR sub-domain parameters (0 when unused).
 	LookupQueryVars int // k_Q: 2^{k_Q} query sub-domain at rows [n-nQ, n)
 	LookupTableVars int // k_T: 2^{k_T} table sub-domain; Mult at col 3 rows [n-nT, n)
@@ -106,6 +112,21 @@ func NewIndexWithLookup(spr *scs.SparseR1CS, spec *nativelookup.Spec, minRows in
 		if mu > MaxLogSize {
 			return nil, ErrTooLarge
 		}
+		// When Native Lookups are active, attempt M2+M3 PairedGate packing into a
+		// strictly smaller power-of-two domain tryMu < mu (halving or quartering
+		// the entire RS/Merkle/PIOP domain with zero security reduction).
+		if hasLookups {
+			minPackedMu := max(kT+1, max(bits.Len(uint(max(minRows, 8)-1)), 4))
+			for tryMu := minPackedMu; tryMu < mu; tryMu++ {
+				packed, ok, err := tryPackPairedIndex(spr, spec, tryMu, kT)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					return packed, nil
+				}
+			}
+		}
 		n := 1 << mu
 		if !hasLookups {
 			if n >= whir.PadSize(mu)+whir.MinRandomRows {
@@ -120,6 +141,21 @@ func NewIndexWithLookup(spr *scs.SparseR1CS, spec *nativelookup.Spec, minRows in
 			}
 		}
 		mu++
+	}
+	// When Native Lookups are active, attempt M2+M3 PairedGate packing into a
+	// strictly smaller power-of-two domain tryMu < mu (halving or quartering
+	// the entire RS/Merkle/PIOP domain with zero security reduction).
+	if hasLookups {
+		minPackedMu := max(kT+1, max(bits.Len(uint(max(minRows, 8)-1)), 4))
+		for tryMu := minPackedMu; tryMu < mu; tryMu++ {
+			packed, ok, err := tryPackPairedIndex(spr, spec, tryMu, kT)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				return packed, nil
+			}
+		}
 	}
 	n := 1 << mu
 
@@ -192,7 +228,7 @@ func NewIndexWithLookup(spr *scs.SparseR1CS, spec *nativelookup.Spec, minRows in
 			tableOffset[tIdx] = pos
 			for k, v := range tbl.Entries {
 				lTbl[pos].SetUint64(uint64(tbl.ID))
-				lKey[pos].SetUint64(uint64(k)) //nolint:gosec // non-negative
+				lKey[pos].SetUint64(uint64(k))
 				lVal[pos].SetUint64(v)
 				pos++
 			}
@@ -260,11 +296,18 @@ func (idx *Index) computeDigest() [sha256.Size]byte {
 	h := sha256.New()
 	h.Write([]byte("goldilocks-hyperplonk-index/v1"))
 	var u64 [8]byte
-	for _, v := range []int{idx.NumVars, idx.NbPublic, idx.Used, idx.LookupQueryVars, idx.LookupTableVars} {
+	pairedInt := 0
+	if idx.PairedGate {
+		pairedInt = 1
+	}
+	for _, v := range []int{idx.NumVars, idx.NbPublic, idx.Used, idx.LookupQueryVars, idx.LookupTableVars, pairedInt} {
 		binary.BigEndian.PutUint64(u64[:], uint64(v)) //nolint:gosec // non-negative
 		h.Write(u64[:])
 	}
 	polys := [][]fr.Element{idx.QL, idx.QR, idx.QM, idx.QO, idx.QC, idx.Sigma}
+	if idx.PairedGate {
+		polys = append(polys, idx.QLA, idx.QRB, idx.QOC, idx.QD)
+	}
 	if idx.HasLookups() {
 		polys = append(polys, idx.QTbl, idx.QActive, idx.LTbl, idx.LKey, idx.LVal)
 	}
@@ -306,11 +349,28 @@ func (idx *Index) WiresFromValues(wCol, wRot, values []fr.Element) ([]e4.E4, err
 	if len(wCol) != 4*n || len(wRot) != 4*n {
 		return nil, errors.New("goldilocks/piop: invalid wire buffer length")
 	}
+	allValues := values
+	if len(idx.SynthOps) > 0 {
+		full := make([]fr.Element, idx.TotalWires)
+		defer clear(full)
+		copy(full, values)
+		var acc, prod fr.Element
+		for i := range idx.SynthOps {
+			op := &idx.SynthOps[i]
+			acc.SetZero()
+			for k, src := range op.Srcs {
+				prod.Mul(&op.Coefs[k], &full[src])
+				acc.Add(&acc, &prod)
+			}
+			full[op.Dst] = acc
+		}
+		allValues = full
+	}
 	clear(wCol)
 	for pos := range 3 * n {
 		vid := int(idx.SlotVar[pos])
 		if vid >= 0 {
-			wCol[pos] = values[vid]
+			wCol[pos] = allValues[vid]
 		}
 	}
 
@@ -359,6 +419,15 @@ func (idx *Index) WiresFromValues(wCol, wRot, values []fr.Element) ([]e4.E4, err
 			return nil, err
 		}
 		col3[row] = r
+	}
+	// Populate any PairedGate col-3 (d) slots (strictly disjoint from pad,
+	// HVZK blinding, and Mult by construction in tryPackPairedIndexWithKQ).
+	if idx.PairedGate {
+		for row := range n {
+			if vid := int(idx.SlotVar[3*n+row]); vid >= 0 {
+				col3[row] = allValues[vid]
+			}
+		}
 	}
 
 	// If Native LogUp-GKR lookups are enabled, populate Mult[0..nT-1] in col 3

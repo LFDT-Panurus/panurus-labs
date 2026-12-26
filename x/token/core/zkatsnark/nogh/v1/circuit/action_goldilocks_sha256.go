@@ -81,6 +81,10 @@ func (c *GoldilocksSHA256ActionCircuit) Define(api frontend.API) error {
 
 	rangeCheckValue(c.PublicValueDelta[0], c.PublicValueDelta[1])
 
+	// When NativeLookup is active and MaxBits == 64, u32ToBytesBE inside each
+	// SHA-256 note commitment already enforces lo, hi < 2^32 via spread8.
+	skipNoteRangeCheck := c.NativeLookup != nil && maxBits == 64
+
 	sumInLo := c.PublicValueDelta[0]
 	sumInHi := c.PublicValueDelta[1]
 
@@ -101,7 +105,9 @@ func (c *GoldilocksSHA256ActionCircuit) Define(api frontend.API) error {
 
 	// 1. Input note openings & range checks.
 	for i := range c.CommitmentsIn {
-		rangeCheckValue(c.ValuesInLo[i], c.ValuesInHi[i])
+		if !skipNoteRangeCheck {
+			rangeCheckValue(c.ValuesInLo[i], c.ValuesInHi[i])
+		}
 		cm := noteCommit(c.ValuesInLo[i], c.ValuesInHi[i], c.RandomnessIn[i])
 		for k := range 8 {
 			api.AssertIsEqual(cm[k], c.CommitmentsIn[i][k])
@@ -114,7 +120,9 @@ func (c *GoldilocksSHA256ActionCircuit) Define(api frontend.API) error {
 	var sumOutLo frontend.Variable = 0
 	var sumOutHi frontend.Variable = 0
 	for j := range c.CommitmentsOut {
-		rangeCheckValue(c.ValuesOutLo[j], c.ValuesOutHi[j])
+		if !skipNoteRangeCheck {
+			rangeCheckValue(c.ValuesOutLo[j], c.ValuesOutHi[j])
+		}
 		api.AssertIsDifferent(api.Add(c.ValuesOutLo[j], c.ValuesOutHi[j]), 0)
 		cm := noteCommit(c.ValuesOutLo[j], c.ValuesOutHi[j], c.RandomnessOut[j])
 		for k := range 8 {

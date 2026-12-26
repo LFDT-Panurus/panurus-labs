@@ -16,6 +16,11 @@ import (
 
 var hasSHANI = hasSHANIAsm() && cpu.X86.HasAVX && cpu.X86.HasSSE41 && cpu.X86.HasSSSE3
 
+var hasAVX512 = cpu.X86.HasAVX512F && cpu.X86.HasAVX512BW
+
+// HasAVX512 reports whether 16-way AVX-512F + AVX-512BW SHA-256 is supported.
+func HasAVX512() bool { return hasAVX512 }
+
 var sha256IV = [8]uint32{
 	0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
 	0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -49,6 +54,29 @@ func sha256BlocksSHANIAsm(state *[8]uint32, msg *byte, nBlocks int)
 
 //go:noescape
 func sha256TwoBlocksSHANIAsm(stateA, stateB *[8]uint32, msgA, msgB *byte, nBlocks int)
+
+//go:noescape
+func sha256SixteenBlocksAVX512Asm(dst *byte, msgs *byte, msgStride, nBlocks int)
+
+// Sum256Sixteen computes SHA-256 of 16 pre-padded messages laid out at
+// msgs[i*msgStride : i*msgStride + nBlocks*64] (i = 0..15) in parallel using
+// 16-way AVX-512F+BW when available, falling back to Sum256Pair otherwise.
+func Sum256Sixteen(dst *[16][sha256.Size]byte, msgs []byte, msgStride, nBlocks int) {
+	if hasAVX512 {
+		sha256SixteenBlocksAVX512Asm(&dst[0][0], &msgs[0], msgStride, nBlocks)
+
+		return
+	}
+	// Fallback: recover unpadded length from the SHA-256 big-endian bit-length trailer.
+	paddedLen := nBlocks * 64
+	for i := 0; i < 16; i += 2 {
+		mA := msgs[i*msgStride : i*msgStride+paddedLen]
+		mB := msgs[(i+1)*msgStride : (i+1)*msgStride+paddedLen]
+		lenA := int(binary.BigEndian.Uint64(mA[paddedLen-8:]) / 8)
+		lenB := int(binary.BigEndian.Uint64(mB[paddedLen-8:]) / 8)
+		dst[i], dst[i+1] = Sum256Pair(mA[:lenA], mB[:lenB])
+	}
+}
 
 // Sum256 returns the SHA-256 checksum of data.
 func Sum256(data []byte) [sha256.Size]byte {
