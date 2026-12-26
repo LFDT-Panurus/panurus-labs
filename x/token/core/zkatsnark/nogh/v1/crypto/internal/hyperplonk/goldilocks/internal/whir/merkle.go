@@ -6,8 +6,11 @@ SPDX-License-Identifier: Apache-2.0
 package whir
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"sort"
 	"sync"
 
@@ -111,24 +114,43 @@ func fillE4LeafBuf(buf []byte, leaf []e4.E4, salt []byte) []byte {
 	return buf
 }
 
-func hashBaseLeaf(leaf []fr.Element, salt []byte) Digest {
-	buf := fillBaseLeafBuf(nil, leaf, salt)
-	d := fastsha256.Sum256(buf)
-	if len(salt) > 0 {
-		clear(buf)
+func hashNodesRange(next, cur []Digest, start, end int) {
+	i := start
+	if fastsha256.HasAVX512() && end-i >= 16 {
+		// Each internal node message is 65 bytes = 2 SHA-256 blocks (128 bytes padded).
+		var msgs [16 * 128]byte
+		for lane := range 16 {
+			off := lane * 128
+			msgs[off] = prefixNode
+			msgs[off+65] = 0x80
+			binary.BigEndian.PutUint64(msgs[off+120:off+128], 65*8)
+		}
+		var out [16]Digest
+		for ; i+16 <= end; i += 16 {
+			for lane := range 16 {
+				off := lane * 128
+				copy(msgs[off+1:off+33], cur[2*(i+lane)][:])
+				copy(msgs[off+33:off+65], cur[2*(i+lane)+1][:])
+			}
+			fastsha256.Sum256Sixteen(&out, msgs[:], 128, 2)
+			copy(next[i:i+16], out[:])
+		}
 	}
-
-	return d
-}
-
-func hashE4Leaf(leaf []e4.E4, salt []byte) Digest {
-	buf := fillE4LeafBuf(nil, leaf, salt)
-	d := fastsha256.Sum256(buf)
-	if len(salt) > 0 {
-		clear(buf)
+	var bufA, bufB [1 + 2*sha256.Size]byte
+	bufA[0] = prefixNode
+	bufB[0] = prefixNode
+	for ; i+1 < end; i += 2 {
+		copy(bufA[1:1+sha256.Size], cur[2*i][:])
+		copy(bufA[1+sha256.Size:], cur[2*i+1][:])
+		copy(bufB[1:1+sha256.Size], cur[2*i+2][:])
+		copy(bufB[1+sha256.Size:], cur[2*i+3][:])
+		next[i], next[i+1] = fastsha256.Sum256Pair(bufA[:], bufB[:])
 	}
-
-	return d
+	if i < end {
+		copy(bufA[1:1+sha256.Size], cur[2*i][:])
+		copy(bufA[1+sha256.Size:], cur[2*i+1][:])
+		next[i] = fastsha256.Sum256(bufA[:])
+	}
 }
 
 func buildMerkleTree(leaves []Digest) *merkleTree {
@@ -138,40 +160,10 @@ func buildMerkleTree(leaves []Digest) *merkleTree {
 		next := make([]Digest, len(cur)/2)
 		if len(next) >= 512 && par.Workers() > 1 {
 			par.Range(len(next), 256, func(start, end int) {
-				var bufA, bufB [1 + 2*sha256.Size]byte
-				bufA[0] = prefixNode
-				bufB[0] = prefixNode
-				i := start
-				for ; i+1 < end; i += 2 {
-					copy(bufA[1:1+sha256.Size], cur[2*i][:])
-					copy(bufA[1+sha256.Size:], cur[2*i+1][:])
-					copy(bufB[1:1+sha256.Size], cur[2*i+2][:])
-					copy(bufB[1+sha256.Size:], cur[2*i+3][:])
-					next[i], next[i+1] = fastsha256.Sum256Pair(bufA[:], bufB[:])
-				}
-				if i < end {
-					copy(bufA[1:1+sha256.Size], cur[2*i][:])
-					copy(bufA[1+sha256.Size:], cur[2*i+1][:])
-					next[i] = fastsha256.Sum256(bufA[:])
-				}
+				hashNodesRange(next, cur, start, end)
 			})
 		} else {
-			var bufA, bufB [1 + 2*sha256.Size]byte
-			bufA[0] = prefixNode
-			bufB[0] = prefixNode
-			i := 0
-			for ; i+1 < len(next); i += 2 {
-				copy(bufA[1:1+sha256.Size], cur[2*i][:])
-				copy(bufA[1+sha256.Size:], cur[2*i+1][:])
-				copy(bufB[1:1+sha256.Size], cur[2*i+2][:])
-				copy(bufB[1+sha256.Size:], cur[2*i+3][:])
-				next[i], next[i+1] = fastsha256.Sum256Pair(bufA[:], bufB[:])
-			}
-			if i < len(next) {
-				copy(bufA[1:1+sha256.Size], cur[2*i][:])
-				copy(bufA[1+sha256.Size:], cur[2*i+1][:])
-				next[i] = fastsha256.Sum256(bufA[:])
-			}
+			hashNodesRange(next, cur, 0, len(next))
 		}
 		levels = append(levels, next)
 		cur = next
@@ -353,10 +345,33 @@ func dedupSorted(idxs []int) []int {
 }
 
 func sampleSalts(nLeaves int) ([]byte, error) {
-	buf := make([]byte, nLeaves*SaltSize)
-	if _, err := rand.Read(buf); err != nil {
-		return nil, errors.Wrap(err, "goldilocks/whir: salt sampling failed")
+	total := nLeaves * SaltSize
+	buf := make([]byte, total)
+	if total <= 4096 {
+		if _, err := rand.Read(buf); err != nil {
+			clear(buf)
+
+			return nil, errors.Wrap(err, "goldilocks/whir: salt sampling failed")
+		}
+
+		return buf, nil
 	}
+	var seed [32]byte
+	defer clear(seed[:])
+	if _, err := rand.Read(seed[:]); err != nil {
+		return nil, errors.Wrap(err, "goldilocks/whir: salt seed failed")
+	}
+	blk, err := aes.NewCipher(seed[:])
+	if err != nil {
+		return nil, errors.Wrap(err, "goldilocks/whir: salt cipher failed")
+	}
+	par.Range(nLeaves, max(256, nLeaves/max(1, par.Workers())), func(start, end int) {
+		var iv [aes.BlockSize]byte
+		binary.LittleEndian.PutUint64(iv[0:8], uint64(start)) //nolint:gosec // non-negative
+		stream := cipher.NewCTR(blk, iv[:])
+		dst := buf[start*SaltSize : end*SaltSize]
+		stream.XORKeyStream(dst, dst)
+	})
 
 	return buf, nil
 }

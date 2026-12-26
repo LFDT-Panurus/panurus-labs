@@ -32,7 +32,7 @@ func MarshalVK(vk *VerifyingKey) ([]byte, error) {
 	if vk == nil || vk.Digest != vk.computeDigest() {
 		return nil, ErrInvalidKey
 	}
-	out := make([]byte, 0, 4+4+7*4+2*sha256.Size)
+	out := make([]byte, 0, 4+4+7*4+1+2*sha256.Size)
 	out = append(out, vkMagic[:]...)
 	out = binary.BigEndian.AppendUint32(out, wireVersionV1)
 	out = binary.BigEndian.AppendUint32(out, uint32(vk.NumVars))         //nolint:gosec // bounded
@@ -42,6 +42,11 @@ func MarshalVK(vk *VerifyingKey) ([]byte, error) {
 	out = binary.BigEndian.AppendUint32(out, uint32(vk.Regime))          //nolint:gosec // bounded
 	out = binary.BigEndian.AppendUint32(out, uint32(vk.LogInvRate))      //nolint:gosec // bounded
 	out = binary.BigEndian.AppendUint32(out, uint32(vk.MaxFinalVars))    //nolint:gosec // bounded
+	if vk.PairedGate {
+		out = append(out, 1)
+	} else {
+		out = append(out, 0)
+	}
 	out = append(out, vk.Circuit[:]...)
 	out = append(out, vk.Root[:]...)
 
@@ -50,7 +55,7 @@ func MarshalVK(vk *VerifyingKey) ([]byte, error) {
 
 // UnmarshalVK decodes a canonical binary VerifyingKey with strict bounds checks.
 func UnmarshalVK(data []byte) (*VerifyingKey, error) {
-	const wantLen = 4 + 4 + 7*4 + 2*sha256.Size
+	const wantLen = 4 + 4 + 7*4 + 1 + 2*sha256.Size
 	if len(data) != wantLen {
 		return nil, ErrInvalidKey
 	}
@@ -67,6 +72,10 @@ func UnmarshalVK(data []byte) (*VerifyingKey, error) {
 	regime := Regime(binary.BigEndian.Uint32(data[24:28]))
 	logRate := int(binary.BigEndian.Uint32(data[28:32]))
 	maxFinal := int(binary.BigEndian.Uint32(data[32:36]))
+	if data[36] > 1 {
+		return nil, ErrInvalidKey
+	}
+	pairedGate := data[36] == 1
 	if numVars <= 0 || numVars > piop.MaxLogSize || nbPub < 0 || nbPub > (1<<numVars) ||
 		kQ < 0 || kQ > numVars || kT < 0 || kT >= numVars || (kQ == 0) != (kT == 0) ||
 		regime < UniqueDecoding || regime > Capacity ||
@@ -79,12 +88,13 @@ func UnmarshalVK(data []byte) (*VerifyingKey, error) {
 		NbPublic:        nbPub,
 		LookupQueryVars: kQ,
 		LookupTableVars: kT,
+		PairedGate:      pairedGate,
 		Regime:          regime,
 		LogInvRate:      logRate,
 		MaxFinalVars:    maxFinal,
 	}
-	copy(vk.Circuit[:], data[36:36+sha256.Size])
-	copy(vk.Root[:], data[36+sha256.Size:36+2*sha256.Size])
+	copy(vk.Circuit[:], data[37:37+sha256.Size])
+	copy(vk.Root[:], data[37+sha256.Size:37+2*sha256.Size])
 	vk.Digest = vk.computeDigest()
 	if _, err := vk.params(); err != nil {
 		return nil, ErrInvalidKey
@@ -120,6 +130,15 @@ func MarshalProof(p *Proof) ([]byte, error) {
 	for i := range p.PIOP.GateEvals {
 		b := p.PIOP.GateEvals[i].Bytes()
 		out = append(out, b[:]...)
+	}
+	if p.PIOP.GatePairedEvals != nil {
+		out = append(out, 1)
+		for i := range p.PIOP.GatePairedEvals {
+			b := p.PIOP.GatePairedEvals[i].Bytes()
+			out = append(out, b[:]...)
+		}
+	} else {
+		out = append(out, 0)
 	}
 	r1b := p.PIOP.Root1.Bytes()
 	r2b := p.PIOP.Root2.Bytes()
@@ -214,6 +233,23 @@ func UnmarshalProof(data []byte) (*Proof, error) {
 		if pp.GateEvals[i], err = rd.e4(); err != nil {
 			return nil, err
 		}
+	}
+	hasPaired, err := rd.take(1)
+	if err != nil {
+		return nil, err
+	}
+	switch hasPaired[0] {
+	case 0:
+	case 1:
+		var pe [8]e4.E4
+		for i := range pe {
+			if pe[i], err = rd.e4(); err != nil {
+				return nil, err
+			}
+		}
+		pp.GatePairedEvals = &pe
+	default:
+		return nil, ErrInvalidProof
 	}
 	if pp.Root1, err = rd.e4(); err != nil {
 		return nil, err

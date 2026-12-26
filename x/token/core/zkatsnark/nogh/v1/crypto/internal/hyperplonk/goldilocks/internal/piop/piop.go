@@ -15,6 +15,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/gvec"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/transcript"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/whir"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 )
 
 // ErrProofShape is returned when a PIOP proof has mismatched round/layer lengths.
@@ -36,6 +37,10 @@ const (
 	OracleLTbl
 	OracleLKey
 	OracleLVal
+	OracleQLA
+	OracleQRB
+	OracleQOC
+	OracleQD
 )
 
 // Claim is an evaluation claim left by the PIOP for WHIR to open.
@@ -62,22 +67,9 @@ func constAffine(c e4.E4) Affine { return Affine{C: c} }
 func (a Affine) add(b Affine) Affine {
 	var c e4.E4
 	c.Add(&a.C, &b.C)
-	terms := make([]AffineTerm, 0, len(a.Terms)+len(b.Terms))
-	terms = append(terms, a.Terms...)
-	for _, bt := range b.Terms {
-		found := false
-		for i := range terms {
-			if terms[i].Idx == bt.Idx {
-				terms[i].Coef.Add(&terms[i].Coef, &bt.Coef)
-				found = true
-
-				break
-			}
-		}
-		if !found {
-			terms = append(terms, bt)
-		}
-	}
+	terms := make([]AffineTerm, len(a.Terms)+len(b.Terms))
+	copy(terms, a.Terms)
+	copy(terms[len(a.Terms):], b.Terms)
 
 	return Affine{C: c, Terms: terms}
 }
@@ -126,17 +118,18 @@ type LayerProof struct {
 
 // Proof holds all HyperPlonk PIOP messages (CBIP-masked for HVZK).
 type Proof struct {
-	WCommit   whir.Digest
-	WOOD      e4.E4
-	Gate      [][3]e4.E4 // mu rounds of masked degree-3 Gruen evals (t1, t2, t3)
-	GateEvals [8]e4.E4   // qL, qR, qM, qO, qC, a, b, c at r
-	Root1     e4.E4      // masked num root
-	Root2     e4.E4      // masked den root
-	Layers    []LayerProof
-	WEval     e4.E4 // w(q)
-	SigmaEval e4.E4 // sigma(q)
-	Lookup    *LookupProof
-	Lin       []e4.E4
+	WCommit         whir.Digest
+	WOOD            e4.E4
+	Gate            [][3]e4.E4 // mu rounds of masked degree-3 Gruen evals (t1, t2, t3)
+	GateEvals       [8]e4.E4   // qL, qR, qM, qO, qC, a, b, c at r
+	GatePairedEvals *[8]e4.E4  // optional M2+M3: qLA, qRB, qOC, qD, d(r), a(rFlip), b(rFlip), c(rFlip)
+	Root1           e4.E4      // masked num root
+	Root2           e4.E4      // masked den root
+	Layers          []LayerProof
+	WEval           e4.E4 // w(q)
+	SigmaEval       e4.E4 // sigma(q)
+	Lookup          *LookupProof
+	Lin             []e4.E4
 }
 
 // padTape manages sequential consumption of E4 CBIP pad coordinates.
@@ -215,46 +208,84 @@ func Prove(
 		tau[i] = tr.Challenge("gate/tau")
 	}
 
-	// Build E4 working copies of selectors (patching QC with -public) and wires a, b, c.
-	qL := make([]e4.E4, n)
-	qR := make([]e4.E4, n)
-	qM := make([]e4.E4, n)
-	qO := make([]e4.E4, n)
-	qC := make([]e4.E4, n)
-	wa := make([]e4.E4, n)
-	wb := make([]e4.E4, n)
-	wc := make([]e4.E4, n)
-	defer func() {
-		clear(wa)
-		clear(wb)
-		clear(wc)
-	}()
-	gvec.FromBase(qL, idx.QL)
-	gvec.FromBase(qR, idx.QR)
-	gvec.FromBase(qM, idx.QM)
-	gvec.FromBase(qO, idx.QO)
-	gvec.FromBase(qC, idx.QC)
+	// Round 0 operates directly on base-field tables (patching QC with -public
+	// in a small pooled base-field copy) and folds directly into mu-1 E4 slabs.
+	qCBase := make([]fr.Element, n)
+	copy(qCBase, idx.QC)
 	for i := range idx.NbPublic {
-		qC[i].SubBase(&qC[i], &public[i])
+		qCBase[i].Sub(&qCBase[i], &public[i])
 	}
-	gvec.FromBase(wa, wCol[0:n])
-	gvec.FromBase(wb, wCol[n:2*n])
-	gvec.FromBase(wc, wCol[2*n:3*n])
 
-	// Precompute eq(tau[round+1..], ·) suffix tables for Gruen evaluation.
+	qL := whir.GetE4Slab(mu - 1)
+	qR := whir.GetE4Slab(mu - 1)
+	qM := whir.GetE4Slab(mu - 1)
+	qO := whir.GetE4Slab(mu - 1)
+	qC := whir.GetE4Slab(mu - 1)
+	wa := whir.GetE4Slab(mu - 1)
+	wb := whir.GetE4Slab(mu - 1)
+	wc := whir.GetE4Slab(mu - 1)
+	eqBuf := whir.GetE4Slab(mu - 1)
+	var qLA, qRB, qOC, qD, wd, waF, wbF, wcF []e4.E4
+	if idx.PairedGate {
+		qLA = whir.GetE4Slab(mu - 1)
+		qRB = whir.GetE4Slab(mu - 1)
+		qOC = whir.GetE4Slab(mu - 1)
+		qD = whir.GetE4Slab(mu - 1)
+		wd = whir.GetE4Slab(mu - 1)
+		waF = whir.GetE4Slab(mu - 1)
+		wbF = whir.GetE4Slab(mu - 1)
+		wcF = whir.GetE4Slab(mu - 1)
+	}
+	defer func() {
+		whir.PutE4Slab(qL[:cap(qL)], mu-1)
+		whir.PutE4Slab(qR[:cap(qR)], mu-1)
+		whir.PutE4Slab(qM[:cap(qM)], mu-1)
+		whir.PutE4Slab(qO[:cap(qO)], mu-1)
+		whir.PutE4Slab(qC[:cap(qC)], mu-1)
+		whir.PutE4Slab(wa[:cap(wa)], mu-1)
+		whir.PutE4Slab(wb[:cap(wb)], mu-1)
+		whir.PutE4Slab(wc[:cap(wc)], mu-1)
+		whir.PutE4Slab(eqBuf[:cap(eqBuf)], mu-1)
+		if idx.PairedGate {
+			whir.PutE4Slab(qLA[:cap(qLA)], mu-1)
+			whir.PutE4Slab(qRB[:cap(qRB)], mu-1)
+			whir.PutE4Slab(qOC[:cap(qOC)], mu-1)
+			whir.PutE4Slab(qD[:cap(qD)], mu-1)
+			whir.PutE4Slab(wd[:cap(wd)], mu-1)
+			whir.PutE4Slab(waF[:cap(waF)], mu-1)
+			whir.PutE4Slab(wbF[:cap(wbF)], mu-1)
+			whir.PutE4Slab(wcF[:cap(wcF)], mu-1)
+		}
+	}()
+
+	// Precompute eq(tau[round+1..], ·) suffix tables into eqBuf for Gruen evaluation.
 	rGate := make([]e4.E4, mu)
 	claimAff := constAffine(e4.Zero())
-	var claimVal e4.E4
 	for round := range mu {
-		eq := make([]e4.E4, 1<<(mu-1-round))
+		eq := eqBuf[:1<<(mu-1-round)]
 		gvec.Eq(eq, tau[round+1:])
-		t1, t2, t3 := gvec.GateGruenEval(qL, qR, qM, qO, qC, wa, wb, wc, eq)
+		var t1, t2, t3 e4.E4
+		if round == 0 {
+			if idx.PairedGate {
+				t1, t2, t3 = gvec.GateGruenEvalPairedBase(
+					idx.QL, idx.QR, idx.QM, idx.QO, qCBase,
+					idx.QLA, idx.QRB, idx.QOC, idx.QD,
+					wCol[0:n], wCol[n:2*n], wCol[2*n:3*n], wCol[3*n:4*n], eq,
+				)
+			} else {
+				t1, t2, t3 = gvec.GateGruenEvalBase(idx.QL, idx.QR, idx.QM, idx.QO, qCBase, wCol[0:n], wCol[n:2*n], wCol[2*n:3*n], eq)
+			}
+		} else {
+			if idx.PairedGate {
+				t1, t2, t3 = gvec.GateGruenEvalPaired(qL, qR, qM, qO, qC, qLA, qRB, qOC, qD, wa, wb, wc, wd, waF, wbF, wcF, eq)
+			} else {
+				t1, t2, t3 = gvec.GateGruenEval(qL, qR, qM, qO, qC, wa, wb, wc, eq)
+			}
+		}
 		m1, m2, m3 := tape.mask(t1), tape.mask(t2), tape.mask(t3)
 		proof.Gate[round] = [3]e4.E4{m1, m2, m3}
 		tr.AppendE4("gate/sc", m1, m2, m3)
 
-		// Verifier side tracking for linear constraint derivation:
-		// Recover unmasked affine maps using the exact same pad positions.
 		pos0 := tape.pos - 3
 		a1 := unmaskAt(m1, pos0)
 		a2 := unmaskAt(m2, pos0+1)
@@ -262,20 +293,51 @@ func Prove(
 		alpha := tr.Challenge("gate/alpha")
 		rGate[round] = alpha
 		claimAff = evalGruenDeg3Affine(claimAff, a1, a2, a3, tau[round], alpha)
-		claimVal = claimAff.eval(pad)
-		_ = claimVal
 
-		gvec.Fold(qL, qL, alpha)
-		gvec.Fold(qR, qR, alpha)
-		gvec.Fold(qM, qM, alpha)
-		gvec.Fold(qO, qO, alpha)
-		gvec.Fold(qC, qC, alpha)
-		gvec.Fold(wa, wa, alpha)
-		gvec.Fold(wb, wb, alpha)
-		gvec.Fold(wc, wc, alpha)
-		half := len(qL) / 2
-		qL, qR, qM, qO, qC = qL[:half], qR[:half], qM[:half], qO[:half], qC[:half]
-		wa, wb, wc = wa[:half], wb[:half], wc[:half]
+		if round == 0 {
+			gvec.FoldBase(qL, idx.QL, alpha)
+			gvec.FoldBase(qR, idx.QR, alpha)
+			gvec.FoldBase(qM, idx.QM, alpha)
+			gvec.FoldBase(qO, idx.QO, alpha)
+			gvec.FoldBase(qC, qCBase, alpha)
+			gvec.FoldBase(wa, wCol[0:n], alpha)
+			gvec.FoldBase(wb, wCol[n:2*n], alpha)
+			gvec.FoldBase(wc, wCol[2*n:3*n], alpha)
+			if idx.PairedGate {
+				gvec.FoldBase(qLA, idx.QLA, alpha)
+				gvec.FoldBase(qRB, idx.QRB, alpha)
+				gvec.FoldBase(qOC, idx.QOC, alpha)
+				gvec.FoldBase(qD, idx.QD, alpha)
+				gvec.FoldBase(wd, wCol[3*n:4*n], alpha)
+				gvec.FoldFlipBase(waF, wCol[0:n], alpha)
+				gvec.FoldFlipBase(wbF, wCol[n:2*n], alpha)
+				gvec.FoldFlipBase(wcF, wCol[2*n:3*n], alpha)
+			}
+		} else {
+			gvec.Fold(qL, qL, alpha)
+			gvec.Fold(qR, qR, alpha)
+			gvec.Fold(qM, qM, alpha)
+			gvec.Fold(qO, qO, alpha)
+			gvec.Fold(qC, qC, alpha)
+			gvec.Fold(wa, wa, alpha)
+			gvec.Fold(wb, wb, alpha)
+			gvec.Fold(wc, wc, alpha)
+			half := len(qL) / 2
+			qL, qR, qM, qO, qC = qL[:half], qR[:half], qM[:half], qO[:half], qC[:half]
+			wa, wb, wc = wa[:half], wb[:half], wc[:half]
+			if idx.PairedGate {
+				gvec.Fold(qLA, qLA, alpha)
+				gvec.Fold(qRB, qRB, alpha)
+				gvec.Fold(qOC, qOC, alpha)
+				gvec.Fold(qD, qD, alpha)
+				gvec.Fold(wd, wd, alpha)
+				gvec.Fold(waF, waF, alpha)
+				gvec.Fold(wbF, wbF, alpha)
+				gvec.Fold(wcF, wcF, alpha)
+				qLA, qRB, qOC, qD = qLA[:half], qRB[:half], qOC[:half], qD[:half]
+				wd, waF, wbF, wcF = wd[:half], waF[:half], wbF[:half], wcF[:half]
+			}
+		}
 	}
 
 	// Reveal raw (unpatched) qC(r) alongside qL, qR, qM, qO, a, b, c.
@@ -288,6 +350,20 @@ func Prove(
 	var qCEff e4.E4
 	qCEff.Sub(&qCRaw, &piR)
 	gVal := evalGatePoint(proof.GateEvals[0], proof.GateEvals[1], proof.GateEvals[2], proof.GateEvals[3], qCEff, proof.GateEvals[5], proof.GateEvals[6], proof.GateEvals[7])
+	if idx.PairedGate {
+		pe := [8]e4.E4{qLA[0], qRB[0], qOC[0], qD[0], wd[0], waF[0], wbF[0], wcF[0]}
+		proof.GatePairedEvals = &pe
+		tr.AppendE4("gate/paired_evals", pe[:]...)
+		var pt e4.E4
+		pt.Mul(&pe[0], &pe[5])
+		gVal.Add(&gVal, &pt)
+		pt.Mul(&pe[1], &pe[6])
+		gVal.Add(&gVal, &pt)
+		pt.Mul(&pe[2], &pe[7])
+		gVal.Add(&gVal, &pt)
+		pt.Mul(&pe[3], &pe[4])
+		gVal.Add(&gVal, &pt)
+	}
 	linear = append(linear, claimAff.sub(constAffine(gVal)))
 
 	// Record gate evaluation claims (column-last rotated points: [rGate..., b0, b1]).
@@ -301,6 +377,23 @@ func Prove(
 		Claim{Oracle: OracleW, Point: appendColBits(rGate, 1), Value: proof.GateEvals[6]},
 		Claim{Oracle: OracleW, Point: appendColBits(rGate, 2), Value: proof.GateEvals[7]},
 	)
+	if idx.PairedGate {
+		rFlip := make([]e4.E4, mu)
+		copy(rFlip, rGate)
+		one := e4.One()
+		rFlip[0].Sub(&one, &rGate[0])
+		pe := proof.GatePairedEvals
+		claims = append(claims,
+			Claim{Oracle: OracleQLA, Point: rGate, Value: pe[0]},
+			Claim{Oracle: OracleQRB, Point: rGate, Value: pe[1]},
+			Claim{Oracle: OracleQOC, Point: rGate, Value: pe[2]},
+			Claim{Oracle: OracleQD, Point: rGate, Value: pe[3]},
+			Claim{Oracle: OracleW, Point: appendColBits(rGate, 3), Value: pe[4]},
+			Claim{Oracle: OracleW, Point: appendColBits(rFlip, 0), Value: pe[5]},
+			Claim{Oracle: OracleW, Point: appendColBits(rFlip, 1), Value: pe[6]},
+			Claim{Oracle: OracleW, Point: appendColBits(rFlip, 2), Value: pe[7]},
+		)
+	}
 
 	// ── 2. Wiring Permutation Check (Grand-Product GKR) ──
 	beta := tr.Challenge("wiring/beta")
@@ -309,22 +402,33 @@ func Prove(
 	// Build binary product trees (layer d = leaves of len 4n, layer 0 = root of len 1).
 	numTree := make([][]e4.E4, d+1)
 	denTree := make([][]e4.E4, d+1)
-	numTree[d] = make([]e4.E4, 4*n)
-	denTree[d] = make([]e4.E4, 4*n)
+	numTree[d] = whir.GetE4Slab(d)
+	denTree[d] = whir.GetE4Slab(d)
 	defer func() {
 		for i := range numTree {
-			clear(numTree[i])
-			clear(denTree[i])
+			whir.PutE4Slab(numTree[i], i)
+			whir.PutE4Slab(denTree[i], i)
 		}
 	}()
 	gvec.WiringLeaves(numTree[d], denTree[d], wCol, idx.Sigma, 0, beta, gamma)
 	for lvl := d - 1; lvl >= 0; lvl-- {
 		sz := 1 << lvl
-		numTree[lvl] = make([]e4.E4, sz)
-		denTree[lvl] = make([]e4.E4, sz)
-		for i := range sz {
-			numTree[lvl][i].Mul(&numTree[lvl+1][2*i], &numTree[lvl+1][2*i+1])
-			denTree[lvl][i].Mul(&denTree[lvl+1][2*i], &denTree[lvl+1][2*i+1])
+		numTree[lvl] = whir.GetE4Slab(lvl)
+		denTree[lvl] = whir.GetE4Slab(lvl)
+		nDst, dDst := numTree[lvl], denTree[lvl]
+		nSrc, dSrc := numTree[lvl+1], denTree[lvl+1]
+		if sz >= 1024 && par.Workers() > 1 {
+			par.Range(sz, max(256, sz/par.Workers()), func(s, e int) {
+				for i := s; i < e; i++ {
+					nDst[i].Mul(&nSrc[2*i], &nSrc[2*i+1])
+					dDst[i].Mul(&dSrc[2*i], &dSrc[2*i+1])
+				}
+			})
+		} else {
+			for i := range sz {
+				nDst[i].Mul(&nSrc[2*i], &nSrc[2*i+1])
+				dDst[i].Mul(&dSrc[2*i], &dSrc[2*i+1])
+			}
 		}
 	}
 
@@ -347,16 +451,16 @@ func Prove(
 
 		// Extract left (even) and right (odd) halves of layer lvl+1 (length 2^lvl each).
 		sz := 1 << lvl
-		l1 := make([]e4.E4, sz)
-		r1 := make([]e4.E4, sz)
-		l2 := make([]e4.E4, sz)
-		r2 := make([]e4.E4, sz)
-		defer func(a, b, c, d []e4.E4) {
-			clear(a)
-			clear(b)
-			clear(c)
-			clear(d)
-		}(l1, r1, l2, r2)
+		l1 := whir.GetE4Slab(lvl)
+		r1 := whir.GetE4Slab(lvl)
+		l2 := whir.GetE4Slab(lvl)
+		r2 := whir.GetE4Slab(lvl)
+		defer func(a, b, c, d []e4.E4, lg int) {
+			whir.PutE4Slab(a[:cap(a)], lg)
+			whir.PutE4Slab(b[:cap(b)], lg)
+			whir.PutE4Slab(c[:cap(c)], lg)
+			whir.PutE4Slab(d[:cap(d)], lg)
+		}(l1, r1, l2, r2, lvl)
 		for i := range sz {
 			l1[i] = numTree[lvl+1][2*i]
 			r1[i] = numTree[lvl+1][2*i+1]
@@ -473,6 +577,7 @@ func Prove(
 // claims, CBIP linear constraints on the pad, and the advanced transcript.
 func Verify(
 	mu, nbPublic, kQ, kT int,
+	pairedGate bool,
 	vkDigest [sha256.Size]byte,
 	public []fr.Element,
 	proof *Proof,
@@ -482,6 +587,9 @@ func Verify(
 	}
 	d := mu + 2
 	if proof == nil || len(proof.Gate) != mu || len(proof.Layers) != d {
+		return nil, nil, nil, ErrProofShape
+	}
+	if pairedGate != (proof.GatePairedEvals != nil) {
 		return nil, nil, nil, ErrProofShape
 	}
 	for lvl := range d {
@@ -546,6 +654,19 @@ func Verify(
 	var qCEff e4.E4
 	qCEff.Sub(&proof.GateEvals[4], &piR)
 	gVal := evalGatePoint(proof.GateEvals[0], proof.GateEvals[1], proof.GateEvals[2], proof.GateEvals[3], qCEff, proof.GateEvals[5], proof.GateEvals[6], proof.GateEvals[7])
+	if pairedGate {
+		pe := proof.GatePairedEvals
+		tr.AppendE4("gate/paired_evals", pe[:]...)
+		var pt e4.E4
+		pt.Mul(&pe[0], &pe[5])
+		gVal.Add(&gVal, &pt)
+		pt.Mul(&pe[1], &pe[6])
+		gVal.Add(&gVal, &pt)
+		pt.Mul(&pe[2], &pe[7])
+		gVal.Add(&gVal, &pt)
+		pt.Mul(&pe[3], &pe[4])
+		gVal.Add(&gVal, &pt)
+	}
 	linear = append(linear, claimAff.sub(constAffine(gVal)))
 
 	claims = append(claims,
@@ -558,6 +679,23 @@ func Verify(
 		Claim{Oracle: OracleW, Point: appendColBits(rGate, 1), Value: proof.GateEvals[6]},
 		Claim{Oracle: OracleW, Point: appendColBits(rGate, 2), Value: proof.GateEvals[7]},
 	)
+	if pairedGate {
+		rFlip := make([]e4.E4, mu)
+		copy(rFlip, rGate)
+		one := e4.One()
+		rFlip[0].Sub(&one, &rGate[0])
+		pe := proof.GatePairedEvals
+		claims = append(claims,
+			Claim{Oracle: OracleQLA, Point: rGate, Value: pe[0]},
+			Claim{Oracle: OracleQRB, Point: rGate, Value: pe[1]},
+			Claim{Oracle: OracleQOC, Point: rGate, Value: pe[2]},
+			Claim{Oracle: OracleQD, Point: rGate, Value: pe[3]},
+			Claim{Oracle: OracleW, Point: appendColBits(rGate, 3), Value: pe[4]},
+			Claim{Oracle: OracleW, Point: appendColBits(rFlip, 0), Value: pe[5]},
+			Claim{Oracle: OracleW, Point: appendColBits(rFlip, 1), Value: pe[6]},
+			Claim{Oracle: OracleW, Point: appendColBits(rFlip, 2), Value: pe[7]},
+		)
+	}
 
 	// ── 2. Wiring Permutation Check ──
 	beta := tr.Challenge("wiring/beta")

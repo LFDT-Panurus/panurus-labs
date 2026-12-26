@@ -24,10 +24,11 @@ var (
 )
 
 type domainRoots struct {
-	logN   int
-	gen    fr.Element
-	genInv fr.Element
-	tw     []fr.Element // half-size twiddle table: tw[j] = gen^j for j in [0, N/2)
+	logN    int
+	gen     fr.Element
+	genInv  fr.Element
+	tw      []fr.Element   // half-size twiddle table: tw[j] = gen^j for j in [0, N/2)
+	stageTw [][]fr.Element // stageTw[s] has len 1<<s: stageTw[s][j] = tw[j * (N >> (s+1))] for stride-1 SIMD
 }
 
 func getDomainRoots(logN int) *domainRoots {
@@ -55,7 +56,22 @@ func getDomainRoots(logN int) *domainRoots {
 	for i := 1; i < half; i++ {
 		tw[i].Mul(&tw[i-1], &gen)
 	}
-	dr = &domainRoots{logN: logN, gen: gen, genInv: genInv, tw: tw}
+	stageTw := make([][]fr.Element, logN)
+	for s := range logN {
+		sz := 1 << s
+		if sz == half {
+			stageTw[s] = tw
+
+			continue
+		}
+		stride := half / sz
+		st := make([]fr.Element, sz)
+		for j := range sz {
+			st[j] = tw[j*stride]
+		}
+		stageTw[s] = st
+	}
+	dr = &domainRoots{logN: logN, gen: gen, genInv: genInv, tw: tw, stageTw: stageTw}
 	domainCache[logN] = dr
 
 	return dr
@@ -66,6 +82,18 @@ func bitReverseBase(s []fr.Element) {
 	n := len(s)
 	logN := bits.TrailingZeros(uint(n))
 	shift := uint(64 - logN)
+	if n >= 1<<14 && par.Workers() > 1 {
+		par.Range(n, max(2048, n/par.Workers()), func(start, end int) {
+			for i := start; i < end; i++ {
+				j := int(bits.Reverse64(uint64(i)) >> shift) //nolint:gosec // bounded
+				if i < j {
+					s[i], s[j] = s[j], s[i]
+				}
+			}
+		})
+
+		return
+	}
 	for i := range n {
 		j := int(bits.Reverse64(uint64(i)) >> shift) //nolint:gosec // bounded
 		if i < j {
@@ -79,6 +107,18 @@ func bitReverseE4(s []e4.E4) {
 	n := len(s)
 	logN := bits.TrailingZeros(uint(n))
 	shift := uint(64 - logN)
+	if n >= 1<<13 && par.Workers() > 1 {
+		par.Range(n, max(1024, n/par.Workers()), func(start, end int) {
+			for i := start; i < end; i++ {
+				j := int(bits.Reverse64(uint64(i)) >> shift) //nolint:gosec // bounded
+				if i < j {
+					s[i], s[j] = s[j], s[i]
+				}
+			}
+		})
+
+		return
+	}
 	for i := range n {
 		j := int(bits.Reverse64(uint64(i)) >> shift) //nolint:gosec // bounded
 		if i < j {
@@ -94,9 +134,23 @@ func multiLinToMonomialBase(c []fr.Element) {
 	n := len(c)
 	for half := n >> 1; half >= 1; half >>= 1 {
 		step := half << 1
-		for off := 0; off < n; off += step {
-			for i := range half {
-				c[off+half+i].Sub(&c[off+half+i], &c[off+i])
+		numBlocks := n / step
+		if numBlocks >= 4 && n >= 1<<14 && par.Workers() > 1 {
+			par.Range(numBlocks, max(1, numBlocks/par.Workers()), func(b0, b1 int) {
+				for blk := b0; blk < b1; blk++ {
+					off := blk * step
+					subVecBase(c[off+half:off+step], c[off:off+half])
+				}
+			})
+		} else if half >= 4096 && par.Workers() > 1 {
+			for off := 0; off < n; off += step {
+				par.Range(half, max(2048, half/par.Workers()), func(i0, i1 int) {
+					subVecBase(c[off+half+i0:off+half+i1], c[off+i0:off+i1])
+				})
+			}
+		} else {
+			for off := 0; off < n; off += step {
+				subVecBase(c[off+half:off+step], c[off:off+half])
 			}
 		}
 	}
@@ -108,9 +162,23 @@ func multiLinToMonomialE4(c []e4.E4) {
 	n := len(c)
 	for half := n >> 1; half >= 1; half >>= 1 {
 		step := half << 1
-		for off := 0; off < n; off += step {
-			for i := range half {
-				c[off+half+i].Sub(&c[off+half+i], &c[off+i])
+		numBlocks := n / step
+		if numBlocks >= 4 && n >= 1<<13 && par.Workers() > 1 {
+			par.Range(numBlocks, max(1, numBlocks/par.Workers()), func(b0, b1 int) {
+				for blk := b0; blk < b1; blk++ {
+					off := blk * step
+					subVecE4(c[off+half:off+step], c[off:off+half])
+				}
+			})
+		} else if half >= 2048 && par.Workers() > 1 {
+			for off := 0; off < n; off += step {
+				par.Range(half, max(1024, half/par.Workers()), func(i0, i1 int) {
+					subVecE4(c[off+half+i0:off+half+i1], c[off+i0:off+i1])
+				})
+			}
+		} else {
+			for off := 0; off < n; off += step {
+				subVecE4(c[off+half:off+step], c[off:off+half])
 			}
 		}
 	}
@@ -120,99 +188,57 @@ func multiLinToMonomialE4(c []e4.E4) {
 // producing output in bit-reversed order.
 func difFFTBase(a []fr.Element, dr *domainRoots) {
 	n := len(a)
-	tw := dr.tw
-	for size := n; size >= 2; size >>= 1 {
-		half := size >> 1
-		stride := n / size
+	for s := dr.logN - 1; s >= 0; s-- {
+		half := 1 << s
+		size := half << 1
+		st := dr.stageTw[s]
 		numBlocks := n / size
 		if numBlocks >= 4 && n >= 1<<12 && par.Workers() > 1 {
 			par.Range(numBlocks, max(1, numBlocks/par.Workers()), func(bStart, bEnd int) {
-				var diff fr.Element
 				for blk := bStart; blk < bEnd; blk++ {
 					off := blk * size
-					for j := range half {
-						u := a[off+j]
-						v := a[off+half+j]
-						a[off+j].Add(&u, &v)
-						diff.Sub(&u, &v)
-						a[off+half+j].Mul(&diff, &tw[j*stride])
-					}
+					difFFTBaseButterflies(a[off:off+half], a[off+half:off+size], st)
 				}
 			})
 		} else if half >= 2048 && par.Workers() > 1 {
 			for off := 0; off < n; off += size {
 				par.Range(half, max(1024, half/par.Workers()), func(jStart, jEnd int) {
-					var diff fr.Element
-					for j := jStart; j < jEnd; j++ {
-						u := a[off+j]
-						v := a[off+half+j]
-						a[off+j].Add(&u, &v)
-						diff.Sub(&u, &v)
-						a[off+half+j].Mul(&diff, &tw[j*stride])
-					}
+					difFFTBaseButterflies(a[off+jStart:off+jEnd], a[off+half+jStart:off+half+jEnd], st[jStart:jEnd])
 				})
 			}
 		} else {
-			var diff fr.Element
 			for off := 0; off < n; off += size {
-				for j := range half {
-					u := a[off+j]
-					v := a[off+half+j]
-					a[off+j].Add(&u, &v)
-					diff.Sub(&u, &v)
-					a[off+half+j].Mul(&diff, &tw[j*stride])
-				}
+				difFFTBaseButterflies(a[off:off+half], a[off+half:off+size], st)
 			}
 		}
 	}
 }
 
 // difFFTE4 runs an in-place DIF FFT over F_{p^4} using base-field twiddles
-// (MulByBase instead of full E4 multiplication!), producing bit-reversed output.
+// (8-wide AVX-512F on amd64), producing bit-reversed output.
 func difFFTE4(a []e4.E4, dr *domainRoots) {
 	n := len(a)
-	tw := dr.tw
-	for size := n; size >= 2; size >>= 1 {
-		half := size >> 1
-		stride := n / size
+	for s := dr.logN - 1; s >= 0; s-- {
+		half := 1 << s
+		size := half << 1
+		st := dr.stageTw[s]
 		numBlocks := n / size
 		if numBlocks >= 4 && n >= 1<<11 && par.Workers() > 1 {
 			par.Range(numBlocks, max(1, numBlocks/par.Workers()), func(bStart, bEnd int) {
-				var diff e4.E4
 				for blk := bStart; blk < bEnd; blk++ {
 					off := blk * size
-					for j := range half {
-						u := a[off+j]
-						v := a[off+half+j]
-						a[off+j].Add(&u, &v)
-						diff.Sub(&u, &v)
-						a[off+half+j].MulByBase(&diff, &tw[j*stride])
-					}
+					difFFTE4Butterflies(a[off:off+half], a[off+half:off+size], st)
 				}
 			})
 		} else if half >= 1024 && par.Workers() > 1 {
 			for off := 0; off < n; off += size {
 				par.Range(half, max(512, half/par.Workers()), func(jStart, jEnd int) {
-					var diff e4.E4
-					for j := jStart; j < jEnd; j++ {
-						u := a[off+j]
-						v := a[off+half+j]
-						a[off+j].Add(&u, &v)
-						diff.Sub(&u, &v)
-						a[off+half+j].MulByBase(&diff, &tw[j*stride])
-					}
+					difFFTE4Butterflies(a[off+jStart:off+jEnd], a[off+half+jStart:off+half+jEnd], st[jStart:jEnd])
 				})
 			}
 		} else {
-			var diff e4.E4
 			for off := 0; off < n; off += size {
-				for j := range half {
-					u := a[off+j]
-					v := a[off+half+j]
-					a[off+j].Add(&u, &v)
-					diff.Sub(&u, &v)
-					a[off+half+j].MulByBase(&diff, &tw[j*stride])
-				}
+				difFFTE4Butterflies(a[off:off+half], a[off+half:off+size], st)
 			}
 		}
 	}
@@ -256,6 +282,35 @@ func Pow(z e4.E4, m int) []e4.E4 {
 	}
 
 	return out
+}
+
+// PowBase returns [z, z^2, z^4, ..., z^{2^{m-1}}] in the Goldilocks base field.
+func PowBase(z fr.Element, m int) []fr.Element {
+	out := make([]fr.Element, m)
+	cur := z
+	for i := range m {
+		out[i] = cur
+		cur.Square(&cur)
+	}
+
+	return out
+}
+
+// eqBase fills dst (len = 2^len(pt)) with eq(pt, x) in the Goldilocks base field.
+func eqBase(dst []fr.Element, pt []fr.Element) {
+	dst[0].SetOne()
+	one := fr.One()
+	size := 1
+	var oneMinusR, v fr.Element
+	for _, r := range pt {
+		oneMinusR.Sub(&one, &r)
+		for i := size - 1; i >= 0; i-- {
+			v = dst[i]
+			dst[i].Mul(&v, &oneMinusR)
+			dst[i+size].Mul(&v, &r)
+		}
+		size <<= 1
+	}
 }
 
 // EvalMultiLinBase evaluates base-field multilinear table t at E4 point pt
@@ -391,11 +446,9 @@ func EvalMultiLinE4(t []e4.E4, pt []e4.E4) e4.E4 {
 	return total
 }
 
-// foldLeafE4 folds a coset leaf of 2^k evaluations at domain index idx
-// (coset {gen^(idx + j * leaves) : j ∈ [0, 2^k)}) using folding challenges
-// alpha[0..k-1] in O(2^k) field ops with cached inverse generators.
-func foldLeafE4(leaf []e4.E4, idx, logDomain, k int, alpha []e4.E4) e4.E4 {
-	cur := make([]e4.E4, len(leaf))
+// foldLeafE4Into folds a coset leaf into scratch buf (len >= len(leaf)) without allocating.
+func foldLeafE4Into(cur, leaf []e4.E4, idx, logDomain, k int, alpha []e4.E4) e4.E4 {
+	cur = cur[:len(leaf)]
 	copy(cur, leaf)
 	inv2 := fr.NewElement(2)
 	inv2.Inverse(&inv2)

@@ -686,6 +686,322 @@ def plot_sha256_full_verifier(data_dir: str, out_dir: str, filename: str) -> Non
     print(f"Wrote {out_path}")
 
 
+GOLDILOCKS_R1_FOLDER = "goldilocks-r1-sapphire-rapids"
+GOLDILOCKS_R2_FOLDER = "goldilocks-r2-sapphire-rapids"
+
+
+def _find_first(data_dir: str, folder: str, candidates: list[str]) -> str | None:
+    for name in candidates:
+        p = os.path.join(data_dir, folder, name)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def plot_goldilocks_prover(data_dir: str, out_dir: str, rate: int, filename: str) -> None:
+    r2_comp = _find_first(
+        data_dir,
+        GOLDILOCKS_R2_FOLDER,
+        [f"prover_sha256-compact_johnson_rate{rate}.txt", f"prover-sha256-compact-r{rate}.log"],
+    )
+    r2_full = _find_first(
+        data_dir,
+        GOLDILOCKS_R2_FOLDER,
+        [f"prover_sha256_johnson_rate{rate}.txt", f"prover-sha256-r{rate}.log"],
+    )
+    r1_comp = _find_first(
+        data_dir,
+        GOLDILOCKS_R1_FOLDER,
+        [f"prover_sha256-compact_johnson_rate{rate}.txt", f"prover-sha256-compact-r{rate}.log"],
+    )
+    r1_full = _find_first(
+        data_dir,
+        GOLDILOCKS_R1_FOLDER,
+        [f"prover_sha256_johnson_rate{rate}.txt", f"prover-sha256-r{rate}.log"],
+    )
+    if not (r2_comp and r2_full):
+        return
+
+    series = []
+    bn_comp = os.path.join(data_dir, SHA256_COMPACT_REF_FOLDER, f"prover_sha256-compact_johnson_rate{rate}.txt")
+    bn_full = os.path.join(data_dir, SHA256_FULL_FOLDER, f"prover_sha256_johnson_rate{rate}.txt")
+    if os.path.isfile(bn_comp):
+        series.append((parse_log(bn_comp), "BN254 r20 sha256-compact (μ=15, ref)", "#1f77b4", "s", "--", 1.9, False))
+    if os.path.isfile(bn_full):
+        series.append((parse_log(bn_full), "BN254 f5fdbb9 full sha256 (μ=17, ref)", "#9467bd", "^", "--", 1.9, False))
+    if r1_comp:
+        series.append((parse_log(r1_comp), "Goldilocks r1 sha256-compact (μ=17)", "#7f7f7f", "o", ":", 1.6, False))
+    if r1_full:
+        series.append((parse_log(r1_full), "Goldilocks r1 full sha256 (μ=18)", "#bcbd22", "v", ":", 1.6, False))
+    d_r2_comp = parse_log(r2_comp)
+    d_r2_full = parse_log(r2_full)
+    series.append((d_r2_comp, "Goldilocks r2 sha256-compact (μ=16, PairedGate+AVX-512)", "#d62728", "o", "-", 2.6, True))
+    series.append((d_r2_full, "Goldilocks r2 full sha256 (μ=17, PairedGate+AVX-512)", "#e67e22", "D", "-", 2.4, True))
+
+    fig, axes = plt.subplots(2, 2, figsize=(15.5, 11.2), dpi=180)
+    fig.suptitle(
+        f"Goldilocks F_p^4 HyperPlonk+WHIR Prover Scaling vs. BN254 Reference (whir_log_inv_rate={rate})\n"
+        "Intel Xeon Sapphire Rapids (32 vCPUs / 16 cores, linux/amd64) | 2-in / 2-out Transfer, 64-bit, idemixnym\n"
+        "proof_system=hyperplonk-goldilocks-johnson vs. hyperplonk-johnson, native_lookups=true, duration=30s/step",
+        fontsize=11.5,
+        fontweight="bold",
+        y=0.985,
+    )
+    ax_tput, ax_lat = axes[0]
+    ax_eff, ax_cv = axes[1]
+
+    for d, label, color, marker, ls, lw, show_p95 in series:
+        ws = [w for w in WORKERS if w in d and "tput" in d[w]]
+        tputs = [d[w]["tput"] for w in ws]
+        p50s = [d[w]["p50"] for w in ws]
+        p95s = [d[w]["p95"] for w in ws]
+        cvs = [d[w]["cv"] for w in ws]
+        effs = [1000.0 / t for t in tputs]
+
+        ax_tput.plot(ws, tputs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=5.8)
+        ax_eff.plot(ws, effs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=5.8)
+        ax_cv.plot(ws, cvs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=5.8)
+        ax_lat.plot(ws, p50s, label=f"{label} P50", color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=5.8)
+        if show_p95:
+            ax_lat.plot(
+                ws,
+                p95s,
+                label=f"{label} P95",
+                color=color,
+                marker=marker,
+                linestyle="--",
+                linewidth=max(1.2, lw - 0.8),
+                markersize=4.0,
+                alpha=0.8,
+            )
+
+    t32_c = d_r2_comp[32]["tput"]
+    t32_f = d_r2_full[32]["tput"]
+    ax_tput.annotate(
+        f"GL r2 compact: {t32_c:.1f} ops/s",
+        xy=(32, t32_c),
+        xytext=(19.5, t32_c * 1.45),
+        arrowprops={"arrowstyle": "->", "color": "#d62728", "lw": 1.1},
+        color="#d62728",
+        fontweight="bold",
+        fontsize=9.5,
+    )
+    ax_tput.annotate(
+        f"GL r2 full: {t32_f:.1f} ops/s",
+        xy=(32, t32_f),
+        xytext=(21.0, max(t32_f * 0.45, 2.0)),
+        arrowprops={"arrowstyle": "->", "color": "#e67e22", "lw": 1.1},
+        color="#e67e22",
+        fontweight="bold",
+        fontsize=9.5,
+    )
+
+    ax_lat.annotate(
+        f"GL r2 compact W=1: {d_r2_comp[1]['p50']:.0f} ms",
+        xy=(1, d_r2_comp[1]["p50"]),
+        xytext=(4.5, d_r2_comp[1]["p50"] * 0.58),
+        arrowprops={"arrowstyle": "->", "color": "#d62728", "lw": 1.1},
+        color="#d62728",
+        fontweight="bold",
+        fontsize=9.2,
+    )
+
+    ax_tput.set_title("Real Throughput (ops/s) vs. W (higher is better, log scale)", fontweight="bold", fontsize=11)
+    ax_tput.set_xlabel("Concurrent Workers (W)")
+    ax_tput.set_ylabel("Throughput (ops/s, log scale)")
+    ax_tput.set_yscale("log")
+    ax_tput.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{int(y)}" if y >= 1 and y == int(y) else f"{y:g}"))
+    ax_tput.set_xticks(WORKERS)
+    ax_tput.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_tput.grid(True, which="minor", linestyle=":", alpha=0.2)
+
+    ax_lat.set_title("P50 & P95 Latency (ms) vs. W (lower is better)", fontweight="bold", fontsize=11)
+    ax_lat.set_xlabel("Concurrent Workers (W)")
+    ax_lat.set_ylabel("Latency (ms, log scale)")
+    ax_lat.set_yscale("log")
+    ax_lat.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{int(y)}" if y >= 1 else f"{y:g}"))
+    ax_lat.set_xticks(WORKERS)
+    ax_lat.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_lat.grid(True, which="minor", linestyle=":", alpha=0.2)
+    ax_lat.legend(
+        handles=[
+            Line2D([0], [0], color="#222222", linestyle="-", linewidth=2.0, label="Solid: GL r2 P50"),
+            Line2D([0], [0], color="#222222", linestyle="--", linewidth=1.4, label="Dashed: GL r2 P95 / BN254 P50"),
+            Line2D([0], [0], color="#7f7f7f", linestyle=":", linewidth=1.6, label="Dotted: GL r1 P50"),
+        ],
+        loc="lower right",
+        fontsize=8.3,
+        framealpha=0.92,
+    )
+
+    ax_eff.set_title("Effective Amortized Time / Transfer (ms) vs. W (lower is better)", fontweight="bold", fontsize=11)
+    ax_eff.set_xlabel("Concurrent Workers (W)")
+    ax_eff.set_ylabel("Effective Time (ms/op, log scale)")
+    ax_eff.set_yscale("log")
+    ax_eff.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{int(y)}" if y >= 1 and y == int(y) else f"{y:g}"))
+    target50 = ax_eff.axhline(50.0, color="#333333", linestyle=":", linewidth=1.3, label="50 ms target")
+    ax_eff.set_xticks(WORKERS)
+    ax_eff.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_eff.grid(True, which="minor", linestyle=":", alpha=0.2)
+    ax_eff.legend(handles=[target50], loc="upper right", fontsize=8.5, framealpha=0.92)
+
+    ax_cv.set_title("Latency Coefficient of Variation CV (%) vs. W (lower is better)", fontweight="bold", fontsize=11)
+    ax_cv.set_xlabel("Concurrent Workers (W)")
+    ax_cv.set_ylabel("CV (%)")
+    target10 = ax_cv.axhline(10.0, color="#a02020", linestyle="--", linewidth=1.3, label="10% target ceiling")
+    ax_cv.axhspan(0, 10.0, color="#2ca02c", alpha=0.07)
+    ax_cv.set_ylim(bottom=0, top=14.0)
+    ax_cv.set_xticks(WORKERS)
+    ax_cv.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_cv.legend(handles=[target10], loc="upper right", fontsize=8.5, framealpha=0.92)
+
+    handles, labels = ax_tput.get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.01), ncol=2, fontsize=9.2, frameon=True)
+    fig.tight_layout(rect=[0, 0.085, 1, 0.905])
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, filename)
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
+def plot_goldilocks_verifier(data_dir: str, out_dir: str, filename: str) -> None:
+    r2_comp = _find_first(
+        data_dir,
+        GOLDILOCKS_R2_FOLDER,
+        ["verifier_sha256-compact_johnson_rate2.txt", "verifier-sha256-compact-r2.log"],
+    )
+    r2_full = _find_first(
+        data_dir,
+        GOLDILOCKS_R2_FOLDER,
+        ["verifier_sha256_johnson_rate2.txt", "verifier-sha256-r2.log"],
+    )
+    r1_comp = _find_first(
+        data_dir,
+        GOLDILOCKS_R1_FOLDER,
+        ["verifier_sha256-compact_johnson_rate2.txt", "verifier-sha256-compact-r2.log"],
+    )
+    r1_full = _find_first(
+        data_dir,
+        GOLDILOCKS_R1_FOLDER,
+        ["verifier_sha256_johnson_rate2.txt", "verifier-sha256-r2.log"],
+    )
+    if not (r2_comp and r2_full):
+        return
+
+    series = []
+    bn_comp = os.path.join(data_dir, SHA256_COMPACT_REF_FOLDER, "verifier_sha256-compact_johnson_rate2.txt")
+    bn_full = os.path.join(data_dir, SHA256_FULL_FOLDER, "verifier_sha256_johnson_rate2.txt")
+    if os.path.isfile(bn_comp):
+        series.append((parse_log(bn_comp), "BN254 r20 sha256-compact (ref)", "#1f77b4", "s", "--", 1.9, False))
+    if os.path.isfile(bn_full):
+        series.append((parse_log(bn_full), "BN254 f5fdbb9 full sha256 (ref)", "#9467bd", "^", "--", 1.9, False))
+    if r1_comp:
+        series.append((parse_log(r1_comp), "Goldilocks r1 sha256-compact", "#7f7f7f", "o", ":", 1.6, False))
+    if r1_full:
+        series.append((parse_log(r1_full), "Goldilocks r1 full sha256", "#bcbd22", "v", ":", 1.6, False))
+    d_r2_comp = parse_log(r2_comp)
+    d_r2_full = parse_log(r2_full)
+    series.append((d_r2_comp, "Goldilocks r2 sha256-compact (PairedGate+AVX-512)", "#d62728", "o", "-", 2.6, True))
+    series.append((d_r2_full, "Goldilocks r2 full sha256 (PairedGate+AVX-512)", "#e67e22", "D", "-", 2.4, True))
+
+    fig, axes = plt.subplots(1, 3, figsize=(16.0, 6.6), dpi=180)
+    fig.suptitle(
+        "Goldilocks F_p^4 HyperPlonk+WHIR Verifier Scaling vs. BN254 Reference (whir_log_inv_rate=2)\n"
+        "Intel Xeon Sapphire Rapids (32 vCPUs / 16 cores, linux/amd64) | 2-in / 2-out Transfer, 64-bit, idemixnym\n"
+        "proof_system=hyperplonk-goldilocks-johnson vs. hyperplonk-johnson, native_lookups=true, duration=30s/step",
+        fontsize=11.5,
+        fontweight="bold",
+        y=0.98,
+    )
+    ax_tput, ax_lat, ax_cv = axes
+    for d, label, color, marker, ls, lw, show_p95 in series:
+        ws = [w for w in WORKERS if w in d and "tput" in d[w]]
+        tputs = [d[w]["tput"] for w in ws]
+        p50s = [d[w]["p50"] for w in ws]
+        p95s = [d[w]["p95"] for w in ws]
+        cvs = [d[w]["cv"] for w in ws]
+
+        ax_tput.plot(ws, tputs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=5.8)
+        ax_cv.plot(ws, cvs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=5.8)
+        ax_lat.plot(ws, p50s, label=f"{label} P50", color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=5.8)
+        if show_p95:
+            ax_lat.plot(
+                ws,
+                p95s,
+                label=f"{label} P95",
+                color=color,
+                marker=marker,
+                linestyle="--",
+                linewidth=max(1.2, lw - 0.8),
+                markersize=4.0,
+                alpha=0.8,
+            )
+
+    ax_tput.annotate(
+        f"GL r2 compact: {d_r2_comp[32]['tput']:.0f} ops/s",
+        xy=(32, d_r2_comp[32]["tput"]),
+        xytext=(15.5, d_r2_comp[32]["tput"] * 1.18),
+        arrowprops={"arrowstyle": "->", "color": "#d62728", "lw": 1.1},
+        color="#d62728",
+        fontweight="bold",
+        fontsize=9.3,
+    )
+    ax_tput.annotate(
+        f"GL r2 full: {d_r2_full[32]['tput']:.0f} ops/s",
+        xy=(32, d_r2_full[32]["tput"]),
+        xytext=(18.5, d_r2_full[32]["tput"] * 0.48),
+        arrowprops={"arrowstyle": "->", "color": "#e67e22", "lw": 1.1},
+        color="#e67e22",
+        fontweight="bold",
+        fontsize=9.3,
+    )
+
+    ax_tput.set_title("Verifier Throughput (ops/s) vs. W", fontweight="bold", fontsize=11)
+    ax_tput.set_xlabel("Concurrent Workers (W)")
+    ax_tput.set_ylabel("Throughput (ops/s)")
+    ax_tput.set_xticks(WORKERS)
+    ax_tput.set_ylim(bottom=0)
+    ax_tput.grid(True, which="major", linestyle="--", alpha=0.4)
+
+    ax_lat.set_title("Verifier P50 & P95 Latency (ms) vs. W", fontweight="bold", fontsize=11)
+    ax_lat.set_xlabel("Concurrent Workers (W)")
+    ax_lat.set_ylabel("Latency (ms, log scale)")
+    ax_lat.set_yscale("log")
+    ax_lat.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{int(y)}" if y >= 1 else f"{y:g}"))
+    ax_lat.set_xticks(WORKERS)
+    ax_lat.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_lat.legend(
+        handles=[
+            Line2D([0], [0], color="#222222", linestyle="-", linewidth=2.0, label="Solid: GL r2 P50"),
+            Line2D([0], [0], color="#222222", linestyle="--", linewidth=1.4, label="Dashed: GL r2 P95 / BN254 P50"),
+            Line2D([0], [0], color="#7f7f7f", linestyle=":", linewidth=1.6, label="Dotted: GL r1 P50"),
+        ],
+        loc="center left",
+        fontsize=8.2,
+        framealpha=0.92,
+    )
+
+    ax_cv.set_title("Verifier Latency CV (%) vs. W", fontweight="bold", fontsize=11)
+    ax_cv.set_xlabel("Concurrent Workers (W)")
+    ax_cv.set_ylabel("CV (%)")
+    v_target10 = ax_cv.axhline(10.0, color="#a02020", linestyle="--", linewidth=1.3, label="10% target ceiling")
+    ax_cv.axhspan(0, 10.0, color="#2ca02c", alpha=0.07)
+    ax_cv.set_ylim(bottom=0)
+    ax_cv.set_xticks(WORKERS)
+    ax_cv.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_cv.legend(handles=[v_target10], loc="upper left", fontsize=8.5, framealpha=0.92)
+
+    handles, labels = ax_tput.get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.01), ncol=3, fontsize=8.8, frameon=True)
+    fig.tight_layout(rect=[0, 0.12, 1, 0.85])
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, filename)
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
 def main() -> int:
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", ".."))
     parser = argparse.ArgumentParser(description="Regenerate ZKAT-SNARK amd64 W-scaling plots.")
@@ -707,6 +1023,9 @@ def main() -> int:
     plot_sha256_full_prover(args.data_dir, args.out_dir, 1, "zkatsnark-amd64-sha256-full-prover-rate1-w-scaling.png")
     plot_sha256_full_prover(args.data_dir, args.out_dir, 2, "zkatsnark-amd64-sha256-full-prover-rate2-w-scaling.png")
     plot_sha256_full_verifier(args.data_dir, args.out_dir, "zkatsnark-amd64-sha256-full-verifier-rate2-w-scaling.png")
+    plot_goldilocks_prover(args.data_dir, args.out_dir, 1, "zkatsnark-amd64-goldilocks-prover-rate1-w-scaling.png")
+    plot_goldilocks_prover(args.data_dir, args.out_dir, 2, "zkatsnark-amd64-goldilocks-prover-rate2-w-scaling.png")
+    plot_goldilocks_verifier(args.data_dir, args.out_dir, "zkatsnark-amd64-goldilocks-verifier-rate2-w-scaling.png")
     return 0
 
 

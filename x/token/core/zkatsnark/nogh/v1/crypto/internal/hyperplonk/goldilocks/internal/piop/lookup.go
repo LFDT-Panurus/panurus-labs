@@ -12,6 +12,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/gvec"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/transcript"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/whir"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 )
 
 // LookupLayer holds the CBIP-masked sumcheck messages and leaf halves for one
@@ -42,22 +43,42 @@ func buildLogUpTree(pLeaves, qLeaves []e4.E4, depth int) (pTree, qTree [][]e4.E4
 	qTree[depth] = qLeaves
 	for lvl := depth - 1; lvl >= 0; lvl-- {
 		sz := 1 << lvl
-		pCur := make([]e4.E4, sz)
-		qCur := make([]e4.E4, sz)
+		pCur := whir.GetE4Slab(lvl)
+		qCur := whir.GetE4Slab(lvl)
 		pNext := pTree[lvl+1]
 		qNext := qTree[lvl+1]
-		var a, b e4.E4
-		for i := range sz {
-			a.Mul(&pNext[2*i], &qNext[2*i+1])
-			b.Mul(&pNext[2*i+1], &qNext[2*i])
-			pCur[i].Add(&a, &b)
-			qCur[i].Mul(&qNext[2*i], &qNext[2*i+1])
+		if sz >= 1024 && par.Workers() > 1 {
+			par.Range(sz, max(256, sz/par.Workers()), func(s, e int) {
+				var a, b e4.E4
+				for i := s; i < e; i++ {
+					a.Mul(&pNext[2*i], &qNext[2*i+1])
+					b.Mul(&pNext[2*i+1], &qNext[2*i])
+					pCur[i].Add(&a, &b)
+					qCur[i].Mul(&qNext[2*i], &qNext[2*i+1])
+				}
+			})
+		} else {
+			var a, b e4.E4
+			for i := range sz {
+				a.Mul(&pNext[2*i], &qNext[2*i+1])
+				b.Mul(&pNext[2*i+1], &qNext[2*i])
+				pCur[i].Add(&a, &b)
+				qCur[i].Mul(&qNext[2*i], &qNext[2*i+1])
+			}
 		}
 		pTree[lvl] = pCur
 		qTree[lvl] = qCur
 	}
 
 	return pTree, qTree
+}
+
+func releaseLogUpTree(pTree, qTree [][]e4.E4) {
+	// Levels 0..depth-1 were allocated via whir.GetE4Slab.
+	for lvl := 0; lvl+1 < len(pTree); lvl++ {
+		whir.PutE4Slab(pTree[lvl], lvl)
+		whir.PutE4Slab(qTree[lvl], lvl)
+	}
 }
 
 func proveLogUpTree(
@@ -80,21 +101,26 @@ func proveLogUpTree(
 		layerClaim := curPAff.add(curQAff.scale(lam))
 
 		sz := 1 << lvl
-		pL := make([]e4.E4, sz)
-		qL := make([]e4.E4, sz)
-		pR := make([]e4.E4, sz)
-		qR := make([]e4.E4, sz)
+		pL := whir.GetE4Slab(lvl)
+		qL := whir.GetE4Slab(lvl)
+		pR := whir.GetE4Slab(lvl)
+		qR := whir.GetE4Slab(lvl)
 		for i := range sz {
 			pL[i] = pTree[lvl+1][2*i]
 			qL[i] = qTree[lvl+1][2*i]
 			pR[i] = pTree[lvl+1][2*i+1]
 			qR[i] = qTree[lvl+1][2*i+1]
 		}
+		pLFull, qLFull, pRFull, qRFull := pL, qL, pR, qR
 
+		var eqBuf []e4.E4
+		if lvl > 0 {
+			eqBuf = whir.GetE4Slab(lvl - 1)
+		}
 		lp := LookupLayer{Rounds: make([][2]e4.E4, lvl)}
 		nextPt := make([]e4.E4, lvl)
 		for round := range lvl {
-			eq := make([]e4.E4, 1<<(lvl-1-round))
+			eq := eqBuf[:1<<(lvl-1-round)]
 			gvec.Eq(eq, curPoint[round+1:])
 			t1, t2 := gvec.LogUpLayerGruenEval(pL, qL, pR, qR, eq, lam)
 			m1, m2 := tape.mask(t1), tape.mask(t2)
@@ -150,10 +176,13 @@ func proveLogUpTree(
 		rhs := a1.add(a2).add(a3.scale(lam))
 		*linear = append(*linear, layerClaim.sub(rhs))
 
-		clear(pL)
-		clear(qL)
-		clear(pR)
-		clear(qR)
+		whir.PutE4Slab(pLFull, lvl)
+		whir.PutE4Slab(qLFull, lvl)
+		whir.PutE4Slab(pRFull, lvl)
+		whir.PutE4Slab(qRFull, lvl)
+		if eqBuf != nil {
+			whir.PutE4Slab(eqBuf, lvl-1)
+		}
 
 		tChal := tr.Challenge(domain + "/t")
 		var oneMinusT e4.E4
@@ -276,8 +305,8 @@ func proveLookup(
 	alphaSq.Square(&alphaChal)
 
 	// Build query leaf fractions (pQ, qQ) on rows [n-nQ, n).
-	pQLeaves := make([]e4.E4, nQ)
-	qQLeaves := make([]e4.E4, nQ)
+	pQLeaves := whir.GetE4Slab(kQ)
+	qQLeaves := whir.GetE4Slab(kQ)
 	qStart := n - nQ
 	var t1, t2, comb e4.E4
 	for i := range nQ {
@@ -291,15 +320,14 @@ func proveLookup(
 	}
 	pQTree, qQTree := buildLogUpTree(pQLeaves, qQLeaves, kQ)
 	defer func() {
-		for i := range pQTree {
-			clear(pQTree[i])
-			clear(qQTree[i])
-		}
+		releaseLogUpTree(pQTree, qQTree)
+		whir.PutE4Slab(pQLeaves, kQ)
+		whir.PutE4Slab(qQLeaves, kQ)
 	}()
 
 	// Build table leaf fractions (pT, qT) on Mult at col 3 rows [n-nT, n).
-	pTLeaves := make([]e4.E4, nT)
-	qTLeaves := make([]e4.E4, nT)
+	pTLeaves := whir.GetE4Slab(kT)
+	qTLeaves := whir.GetE4Slab(kT)
 	mStart := n - nT
 	for j := range nT {
 		pTLeaves[j].SetBase(&wCol[3*n+mStart+j])
@@ -312,10 +340,9 @@ func proveLookup(
 	}
 	pTTree, qTTree := buildLogUpTree(pTLeaves, qTLeaves, kT)
 	defer func() {
-		for i := range pTTree {
-			clear(pTTree[i])
-			clear(qTTree[i])
-		}
+		releaseLogUpTree(pTTree, qTTree)
+		whir.PutE4Slab(pTLeaves, kT)
+		whir.PutE4Slab(qTLeaves, kT)
 	}()
 
 	lp := &LookupProof{}
