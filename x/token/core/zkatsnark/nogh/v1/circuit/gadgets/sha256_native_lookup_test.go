@@ -282,8 +282,10 @@ func TestHashGadgets_SHA256NativeLookupRowBudget(t *testing.T) {
 		t.Logf("    table[%d] %-24s entries=%d", tbl.ID, tbl.Name, len(tbl.Entries))
 	}
 
-	require.Less(t, totalRows, 1<<17, "10-block SHA-256 must fit in mu = 17 (2^17 = 131,072 rows)")
-	require.LessOrEqual(t, totalTableEntries, 1<<15, "total table entries must fit in k_T <= 15 (2^15 = 32,768)")
+	require.Less(t, totalRows, 1<<17, "10-block SHA-256 must fit in mu = 17 unpacked")
+	require.Equal(t, 7928, totalTableEntries, "total table entries must stay at 7,928 (zero new tables)")
+	require.LessOrEqual(t, totalTableEntries, 1<<13, "total table entries must fit in k_T <= 13 (2^13 = 8,192)")
+	require.LessOrEqual(t, nbLookups, (1<<15)-6, "10-block SHA-256 lookup queries must fit in k_Q <= 15")
 }
 
 type compactMultiHashCircuit struct {
@@ -498,4 +500,245 @@ func TestHashGadgets_SHA256CompactNativeLookupRowBudget(t *testing.T) {
 
 	require.LessOrEqual(t, totalRows, (1<<16)-3, "5-block compact SHA-256 must fit in mu = 16 with >= 3 random rows")
 	require.LessOrEqual(t, totalTableEntries, 1<<14, "total table entries must fit in k_T <= 14 (2^14 = 16,384)")
+}
+
+type singleValueHashSHA256Circuit struct {
+	Value    frontend.Variable
+	Salt     frontend.Variable
+	Expected frontend.Variable `gnark:",public"`
+	HashOpts gadgets.HashOptions
+}
+
+func (c *singleValueHashSHA256Circuit) Define(api frontend.API) error {
+	vh, err := gadgets.ValueHashWithOptions(api, params.CommitmentSHA256, c.HashOpts, c.Value, c.Salt)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(vh, c.Expected)
+
+	return nil
+}
+
+type singleNoteCommitSHA256Circuit struct {
+	Value      frontend.Variable
+	TokenType  frontend.Variable
+	Randomness frontend.Variable
+	Expected   frontend.Variable `gnark:",public"`
+	HashOpts   gadgets.HashOptions
+}
+
+func (c *singleNoteCommitSHA256Circuit) Define(api frontend.API) error {
+	nc, err := gadgets.NoteCommitmentWithOptions(api, params.CommitmentSHA256, c.HashOpts, c.Value, c.TokenType, c.Randomness)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(nc, c.Expected)
+
+	return nil
+}
+
+type constInputsSHA256Circuit struct {
+	ExpectedNC frontend.Variable `gnark:",public"`
+	ExpectedVH frontend.Variable `gnark:",public"`
+	ExpectedTC frontend.Variable `gnark:",public"`
+	HashOpts   gadgets.HashOptions
+	TokenType  *big.Int `gnark:"-"`
+	Randomness *big.Int `gnark:"-"`
+}
+
+func (c *constInputsSHA256Circuit) Define(api frontend.API) error {
+	nc, err := gadgets.NoteCommitmentWithOptions(api, params.CommitmentSHA256, c.HashOpts, 0, c.TokenType, c.Randomness)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(nc, c.ExpectedNC)
+
+	vh, err := gadgets.ValueHashWithOptions(api, params.CommitmentSHA256, c.HashOpts, 0, c.Randomness)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(vh, c.ExpectedVH)
+
+	tc, err := gadgets.TypeCommitmentWithOptions(api, params.CommitmentSHA256, c.HashOpts, c.TokenType, c.Randomness)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(tc, c.ExpectedTC)
+
+	return nil
+}
+
+func TestHashGadgets_SHA256NativeLookupEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	for _, curve := range []ecc.ID{ecc.BN254, ecc.BLS12_381} {
+		t.Run(curve.String(), func(t *testing.T) {
+			t.Parallel()
+
+			suite, err := snarkhash.For(curve, params.CommitmentSHA256)
+			require.NoError(t, err)
+			field := curve.ScalarField()
+			rMinus1 := new(big.Int).Sub(field, big.NewInt(1))
+			rHiTimes2Pow128 := new(big.Int).Lsh(new(big.Int).Rsh(field, 128), 128)
+
+			// 1. Standalone TypeCommitment (TokenType at blk[0], must bind w[0].spreadLimbs)
+			//    exercising canonical < r boundaries: 0, r-1, rHi*2^128.
+			t.Run("standalone_type_commit_boundaries", func(t *testing.T) {
+				t.Parallel()
+				col := nativelookup.NewCollector()
+				cs, err := frontend.Compile(field, scs.NewBuilder, &singleTypeCommitCircuit{
+					HashOpts: gadgets.HashOptions{NativeLookup: col},
+				})
+				require.NoError(t, err)
+				spec, err := col.Spec()
+				require.NoError(t, err)
+				assertAllLookupWiresReferenced(t, cs, spec)
+				hintOpt := solver.OverrideHint(
+					solver.GetHintID(nativelookup.NativeLookupHintPlaceholder),
+					nativelookup.MakeSolverHint(spec),
+				)
+
+				for _, rnd := range []*big.Int{big.NewInt(0), big.NewInt(1), rMinus1, rHiTimes2Pow128} {
+					var rndBuf [32]byte
+					rnd.FillBytes(rndBuf[:])
+					tcBytes, err := suite.TypeCommitment("USD", rndBuf[:])
+					require.NoError(t, err)
+					w, err := frontend.NewWitness(&singleTypeCommitCircuit{
+						TokenType:      new(big.Int).SetBytes(poseidon2.TokenTypeBytes("USD")),
+						TypeRandomness: rnd,
+						ExpectedTC:     new(big.Int).SetBytes(tcBytes),
+					}, field)
+					require.NoError(t, err)
+					_, err = cs.Solve(w, hintOpt)
+					require.NoError(t, err, "rnd=%s failed Solve", rnd.String())
+				}
+			})
+
+			// 2. Standalone ValueHash + valBits edge cases (1, 16, 32, 33, 64, 0)
+			//    and out-of-range value rejection.
+			t.Run("value_bits_and_range_rejection", func(t *testing.T) {
+				t.Parallel()
+				for _, vb := range []int{1, 16, 32, 33, 64, 0} {
+					col := nativelookup.NewCollector()
+					cs, err := frontend.Compile(field, scs.NewBuilder, &singleValueHashSHA256Circuit{
+						HashOpts: gadgets.HashOptions{NativeLookup: col, ValueBits: vb},
+					})
+					require.NoError(t, err)
+					spec, err := col.Spec()
+					require.NoError(t, err)
+					assertAllLookupWiresReferenced(t, cs, spec)
+					hintOpt := solver.OverrideHint(
+						solver.GetHintID(nativelookup.NativeLookupHintPlaceholder),
+						nativelookup.MakeSolverHint(spec),
+					)
+
+					effBits := vb
+					if effBits == 0 {
+						effBits = 64
+					}
+					var maxVal uint64
+					if effBits == 64 {
+						maxVal = math.MaxUint64
+					} else {
+						maxVal = (uint64(1) << uint(effBits)) - 1
+					}
+
+					var saltBuf [32]byte
+					rMinus1.FillBytes(saltBuf[:])
+					vhBytes, err := suite.ValueHashUint64(maxVal, saltBuf[:])
+					require.NoError(t, err)
+					w, err := frontend.NewWitness(&singleValueHashSHA256Circuit{
+						Value:    maxVal,
+						Salt:     rMinus1,
+						Expected: new(big.Int).SetBytes(vhBytes),
+					}, field)
+					require.NoError(t, err)
+					_, err = cs.Solve(w, hintOpt)
+					require.NoError(t, err, "valBits=%d maxVal=%d failed", vb, maxVal)
+
+					// Out-of-range value (2^effBits) must be rejected.
+					over := new(big.Int).Lsh(big.NewInt(1), uint(effBits))
+					badW, err := frontend.NewWitness(&singleValueHashSHA256Circuit{
+						Value:    over,
+						Salt:     rMinus1,
+						Expected: new(big.Int).SetBytes(vhBytes),
+					}, field)
+					require.NoError(t, err)
+					_, err = cs.Solve(badW, hintOpt)
+					require.Error(t, err, "valBits=%d out-of-range value must fail", vb)
+				}
+			})
+
+			// 3. NoteCommitment with canonical < r boundary randomness (r-1, rHi*2^128).
+			t.Run("note_commit_r_boundaries", func(t *testing.T) {
+				t.Parallel()
+				col := nativelookup.NewCollector()
+				cs, err := frontend.Compile(field, scs.NewBuilder, &singleNoteCommitSHA256Circuit{
+					HashOpts: gadgets.HashOptions{NativeLookup: col, ValueBits: 32},
+				})
+				require.NoError(t, err)
+				spec, err := col.Spec()
+				require.NoError(t, err)
+				assertAllLookupWiresReferenced(t, cs, spec)
+				hintOpt := solver.OverrideHint(
+					solver.GetHintID(nativelookup.NativeLookupHintPlaceholder),
+					nativelookup.MakeSolverHint(spec),
+				)
+
+				for _, rnd := range []*big.Int{big.NewInt(0), rMinus1, rHiTimes2Pow128} {
+					var rndBuf [32]byte
+					rnd.FillBytes(rndBuf[:])
+					ncBytes, err := suite.NoteCommitment(42, "EUR", rndBuf[:])
+					require.NoError(t, err)
+					w, err := frontend.NewWitness(&singleNoteCommitSHA256Circuit{
+						Value:      uint64(42),
+						TokenType:  new(big.Int).SetBytes(poseidon2.TokenTypeBytes("EUR")),
+						Randomness: rnd,
+						Expected:   new(big.Int).SetBytes(ncBytes),
+					}, field)
+					require.NoError(t, err)
+					_, err = cs.Solve(w, hintOpt)
+					require.NoError(t, err)
+				}
+			})
+
+			// 4. Constant-folded inputs (value = 0, constant tokenType & randomness).
+			t.Run("constant_inputs", func(t *testing.T) {
+				t.Parallel()
+				tokInt := new(big.Int).SetBytes(poseidon2.TokenTypeBytes("USD"))
+				var rndBuf [32]byte
+				rMinus1.FillBytes(rndBuf[:])
+				ncBytes, err := suite.NoteCommitment(0, "USD", rndBuf[:])
+				require.NoError(t, err)
+				vhBytes, err := suite.ValueHashUint64(0, rndBuf[:])
+				require.NoError(t, err)
+				tcBytes, err := suite.TypeCommitment("USD", rndBuf[:])
+				require.NoError(t, err)
+
+				col := nativelookup.NewCollector()
+				cs, err := frontend.Compile(field, scs.NewBuilder, &constInputsSHA256Circuit{
+					HashOpts:   gadgets.HashOptions{NativeLookup: col, ValueBits: 32},
+					TokenType:  tokInt,
+					Randomness: rMinus1,
+				})
+				require.NoError(t, err)
+				spec, err := col.Spec()
+				require.NoError(t, err)
+				assertAllLookupWiresReferenced(t, cs, spec)
+				hintOpt := solver.OverrideHint(
+					solver.GetHintID(nativelookup.NativeLookupHintPlaceholder),
+					nativelookup.MakeSolverHint(spec),
+				)
+
+				w, err := frontend.NewWitness(&constInputsSHA256Circuit{
+					ExpectedNC: new(big.Int).SetBytes(ncBytes),
+					ExpectedVH: new(big.Int).SetBytes(vhBytes),
+					ExpectedTC: new(big.Int).SetBytes(tcBytes),
+				}, field)
+				require.NoError(t, err)
+				_, err = cs.Solve(w, hintOpt)
+				require.NoError(t, err)
+			})
+		})
+	}
 }

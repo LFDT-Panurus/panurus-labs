@@ -36,10 +36,10 @@ type HashOptions struct {
 	// lookups for supported hash functions (hyperplonk / hyperplonk-johnson).
 	// Mutually exclusive with UseLookups.
 	NativeLookup *nativelookup.Collector
-	// ValueBits, when in (0, 64], constrains value inputs in compact schemes
-	// (such as "sha256-compact") to [0, 2^ValueBits) instead of [0, 2^64),
-	// allowing callers like ActionCircuit to reuse the range check without
-	// duplicating ToBinary constraints. Zero defaults to 64.
+	// ValueBits, when in (0, 64], constrains value inputs in "sha256-compact"
+	// and native-lookup "sha256" commitments to [0, 2^ValueBits) instead of
+	// [0, 2^64), allowing callers like ActionCircuit to reuse the range check
+	// without duplicating ToBinary constraints. Zero defaults to 64.
 	ValueBits int
 }
 
@@ -72,6 +72,9 @@ func NoteCommitmentWithOptions(api frontend.API, hashFunc string, opts HashOptio
 	if hf == params.CommitmentSHA256Compact {
 		return sha256CompactNoteCommitment(api, opts, value, tokenType, randomness)
 	}
+	if hf == params.CommitmentSHA256 && opts.NativeLookup != nil {
+		return sha256NoteCommitmentNative(api, opts, value, tokenType, randomness)
+	}
 
 	return hashVariablesWithOptions(api, hf, opts, api.Add(value, poseidon2.DomainNoteCommitShift()), tokenType, randomness)
 }
@@ -100,6 +103,9 @@ func ValueHashWithOptions(api frontend.API, hashFunc string, opts HashOptions, v
 	}
 	if hf == params.CommitmentSHA256Compact {
 		return sha256CompactValueHash(api, opts, value, salt)
+	}
+	if hf == params.CommitmentSHA256 && opts.NativeLookup != nil {
+		return sha256ValueHashNative(api, opts, value, salt)
 	}
 
 	return hashVariablesWithOptions(api, hf, opts, api.Add(value, poseidon2.DomainValueHashShift()), salt)
@@ -130,6 +136,9 @@ func TypeCommitmentWithOptions(api frontend.API, hashFunc string, opts HashOptio
 	}
 	if hf == params.CommitmentSHA256Compact {
 		return sha256CompactTypeCommitment(api, opts, tokenType, typeRandomness)
+	}
+	if hf == params.CommitmentSHA256 && opts.NativeLookup != nil {
+		return sha256TypeCommitmentNative(api, opts, tokenType, typeRandomness)
 	}
 
 	return hashVariablesWithOptions(api, hf, opts, tokenType, typeRandomness)
