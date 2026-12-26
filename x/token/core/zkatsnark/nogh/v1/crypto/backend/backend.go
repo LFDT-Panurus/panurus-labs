@@ -299,6 +299,12 @@ func NewProofSystemBackendWithOptions(proofSystem string, curve ecc.ID, opts Bac
 		return newHyperPlonkJohnsonBackend(curve, opts.WHIRLogInvRate)
 	case systemHyperPlonkCapacity:
 		return newHyperPlonkCapacityBackend(curve, opts.WHIRLogInvRate)
+	case SystemHyperPlonkGoldilocks:
+		return newHyperPlonkGoldilocksBackend(SystemHyperPlonkGoldilocks, 0, opts.WHIRLogInvRate, curve)
+	case SystemHyperPlonkGoldilocksJohnson:
+		return newHyperPlonkGoldilocksBackend(SystemHyperPlonkGoldilocksJohnson, 1, opts.WHIRLogInvRate, curve)
+	case SystemHyperPlonkGoldilocksCapacity:
+		return newHyperPlonkGoldilocksBackend(SystemHyperPlonkGoldilocksCapacity, 2, opts.WHIRLogInvRate, curve)
 	default:
 		return nil, errors.Errorf("backend: unsupported proof system %q", proofSystem)
 	}

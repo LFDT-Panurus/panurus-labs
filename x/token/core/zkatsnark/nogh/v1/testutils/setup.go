@@ -14,6 +14,7 @@ import (
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/backend"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
@@ -212,6 +213,9 @@ func newSetupConfigurationsWithParams(params SetupParams, registerIssuer bool) (
 
 		p := pp.DefaultPublicParams()
 		p.Curve = curveID
+		if backend.IsGoldilocksProofSystem(proofSystem) {
+			p.Curve = ecc.UNKNOWN
+		}
 		p.ProofSystem = proofSystem
 		p.CommitmentScheme = hashFunction
 		p.UseLookups = params.UseLookups

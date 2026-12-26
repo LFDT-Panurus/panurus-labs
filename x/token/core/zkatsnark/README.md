@@ -2,8 +2,10 @@
 
 A Panurus token driver (`zkatsnark`, `nogh` v1) that proves transfers, issues and upgrades
 with SNARKs (gnark: plonk, and the transparent plonk-FRI and HyperPlonk + WHIR
-over BN254) and a setup-time configurable commitment scheme (`poseidon2` default, `mimc`,
-`sha256`, `sha256-compact`, `sha3`, `keccak256`, `pedersen`) with opt-in LogUp lookup acceleration:
+over BN254, plus optional opt-in Small-Field HyperPlonk + WHIR over Goldilocks
+$\mathbb{F}_{p^4}$ via `hyperplonk-goldilocks`, `hyperplonk-goldilocks-johnson`, and
+benchmark-only `hyperplonk-goldilocks-capacity` with `Curve = ecc.UNKNOWN`) and a setup-time configurable commitment scheme (`poseidon2` default, `mimc`,
+`sha256`, `sha256-compact`, `sha3`, `keccak256`, `pedersen`; Goldilocks supports `poseidon2`, `sha256-compact`, and `sha256`) with opt-in LogUp lookup acceleration:
 `PublicParams.UseLookups` (`-lookups` benchmark flag, default `false`; supported by
 `plonk`, `hyperplonk`, `hyperplonk-johnson`, and `hyperplonk-capacity`, rejected by `plonkfri`),
 protocol-level native LogUp-GKR lookups (`PublicParams.NativeLookups` / `-native_lookups`
@@ -65,5 +67,5 @@ make unit-tests-zkatsnark-regression
 go test ./...                                   # in this directory
 ```
 
-The module has 22 `FuzzXxx` targets. Run one with
+The module has 25 `FuzzXxx` targets. Run one with
 `go test <pkg> -run='^$' -fuzz='^FuzzXxx$' -fuzztime=20s`.

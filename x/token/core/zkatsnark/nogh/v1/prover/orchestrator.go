@@ -184,11 +184,10 @@ func (o *Orchestrator) BuildTransferAction(
 		}
 		desc := snarktoken.SpendDescription{CommitmentIn: cm}
 		if req.Upgraded {
-			r, err := snarktoken.FieldElementFromBytes(req.Note.Randomness, publicParams.Curve)
-			if err != nil {
-				return nil, nil, errors.Wrapf(err, "orchestrator: upgrade randomness %d failed", i)
+			if len(req.Note.Randomness) == 0 {
+				return nil, nil, errors.Errorf("orchestrator: upgrade randomness %d failed: empty randomness", i)
 			}
-			desc.UpgradeRandomness = r
+			desc.UpgradeRandomness = cc.suite.FieldElement(req.Note.Randomness)
 		}
 		inputDescs[i] = desc
 		inputResults[i] = ProofResult{Commitment: cm}
@@ -397,7 +396,11 @@ func (o *Orchestrator) buildIssueAction(
 		return nil, nil, nil, errors.Wrap(err, "orchestrator: action proof failed")
 	}
 
-	totalValueBytes := new(big.Int).SetUint64(totalValue).FillBytes(make([]byte, (cc.modulus.BitLen()+7)/8))
+	totalValueLen := 32
+	if cc.modulus != nil {
+		totalValueLen = (cc.modulus.BitLen() + 7) / 8
+	}
+	totalValueBytes := new(big.Int).SetUint64(totalValue).FillBytes(make([]byte, totalValueLen))
 
 	action := &snarktoken.IssueAction{
 		Issuer:         issuer,

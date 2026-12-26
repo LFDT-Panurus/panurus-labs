@@ -304,12 +304,13 @@ func (pp *PublicParams) Serialize() ([]byte, error) {
 		scheme = ""
 	}
 
-	// Omit the default WHIRLogInvRate (3) on the wire for HyperPlonk proof
-	// systems so WHIRLogInvRate=0 and WHIRLogInvRate=3 serialize identically
-	// and produce the same Hash(). Non-HyperPlonk proof systems preserve any
-	// non-zero value so DeserializePublicParams rejects invalid parameters.
+	// Omit the default WHIRLogInvRate on the wire for HyperPlonk proof
+	// systems (3 for BN254, 2 for Goldilocks) so WHIRLogInvRate=0 and the
+	// explicit default serialize identically and produce the same Hash().
+	// Non-HyperPlonk proof systems preserve any non-zero value so
+	// DeserializePublicParams rejects invalid parameters.
 	whirLogInvRate := pp.WHIRLogInvRate
-	if whirLogInvRate == 3 && isHyperPlonk(pp.ProofSystem) {
+	if defRate := defaultWHIRLogInvRate(pp.ProofSystem); defRate != 0 && whirLogInvRate == defRate {
 		whirLogInvRate = 0
 	}
 
@@ -380,8 +381,8 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 	if pb.WhirLogInvRate > 3 {
 		return nil, errors.Errorf("pp: WHIRLogInvRate must be 0 (default 3) or in [1, 3], got %d", pb.WhirLogInvRate)
 	}
-	if pb.WhirLogInvRate == 3 && isHyperPlonk(pb.ProofSystem) {
-		return nil, errors.New("pp: non-canonical wire encoding: default WHIRLogInvRate 3 must be omitted (0) on the wire")
+	if defRate := defaultWHIRLogInvRate(pb.ProofSystem); defRate != 0 && int(pb.WhirLogInvRate) == defRate {
+		return nil, errors.Errorf("pp: non-canonical wire encoding: default WHIRLogInvRate %d must be omitted (0) on the wire", defRate)
 	}
 
 	idemixKeys := make([]*IdemixIssuerPublicKey, len(pb.IdemixIssuerPublicKeys))
@@ -468,15 +469,33 @@ func (pp *PublicParams) Validate() error {
 		return errors.Errorf("pp: SchemeVersion must be positive, got %d", pp.SchemeVersion)
 	}
 	switch pp.ProofSystem {
-	case "plonk", "plonkfri", "hyperplonk", "hyperplonk-johnson", "hyperplonk-capacity":
+	case "plonk", "plonkfri", "hyperplonk", "hyperplonk-johnson", "hyperplonk-capacity",
+		"hyperplonk-goldilocks", "hyperplonk-goldilocks-johnson", "hyperplonk-goldilocks-capacity":
 	default:
 		return errors.Errorf("pp: unsupported ProofSystem %q", pp.ProofSystem)
 	}
-	if pp.Curve != ecc.BLS12_381 && pp.Curve != ecc.BN254 {
-		return errors.Errorf("pp: unsupported Curve %s", pp.Curve)
-	}
-	if bn254Only(pp.ProofSystem) && pp.Curve != ecc.BN254 {
-		return errors.Errorf("pp: ProofSystem %q supports only Curve %s, got %s", pp.ProofSystem, ecc.BN254, pp.Curve)
+	if isGoldilocksHyperPlonk(pp.ProofSystem) {
+		if pp.Curve != ecc.UNKNOWN {
+			return errors.Errorf("pp: Goldilocks ProofSystem %q requires Curve %s (fail-loud), got %s", pp.ProofSystem, ecc.UNKNOWN, pp.Curve)
+		}
+		if pp.CommitmentScheme != params.CommitmentPoseidon2 &&
+			pp.CommitmentScheme != params.CommitmentSHA256Compact &&
+			pp.CommitmentScheme != params.CommitmentSHA256 {
+			return errors.Errorf("pp: Goldilocks ProofSystem %q supports CommitmentScheme poseidon2, sha256-compact, or sha256; got %q", pp.ProofSystem, pp.CommitmentScheme)
+		}
+		if pp.UseLookups {
+			return errors.Errorf("pp: UseLookups (BSB22) is not supported by Goldilocks ProofSystem %q", pp.ProofSystem)
+		}
+		if len(pp.LegacyDLogPublicParams) > 0 || len(pp.PKMigration) > 0 || len(pp.VKMigration) > 0 {
+			return errors.Errorf("pp: ZKAT-DLOG migration is not supported by Goldilocks ProofSystem %q", pp.ProofSystem)
+		}
+	} else {
+		if pp.Curve != ecc.BLS12_381 && pp.Curve != ecc.BN254 {
+			return errors.Errorf("pp: unsupported Curve %s", pp.Curve)
+		}
+		if bn254Only(pp.ProofSystem) && pp.Curve != ecc.BN254 {
+			return errors.Errorf("pp: ProofSystem %q supports only Curve %s, got %s", pp.ProofSystem, ecc.BN254, pp.Curve)
+		}
 	}
 	switch pp.CommitmentScheme {
 	case params.CommitmentPoseidon2, params.CommitmentMiMC, params.CommitmentSHA256, params.CommitmentSHA256Compact, params.CommitmentSHA3, params.CommitmentKeccak256, params.CommitmentPedersen:
@@ -577,14 +596,42 @@ func DefaultPublicParams() *PublicParams {
 	}
 }
 
-// isHyperPlonk reports whether proofSystem is one of the HyperPlonk + WHIR backends.
+// defaultWHIRLogInvRate returns the default WHIRLogInvRate for proofSystem
+// (3 for BN254 HyperPlonk, 2 for Goldilocks HyperPlonk, 0 for non-HyperPlonk).
+func defaultWHIRLogInvRate(proofSystem string) int {
+	if isGoldilocksHyperPlonk(proofSystem) {
+		return 2
+	}
+	if isHyperPlonk(proofSystem) {
+		return 3
+	}
+
+	return 0
+}
+
+// isGoldilocksHyperPlonk reports whether proofSystem is an optional Goldilocks
+// HyperPlonk + WHIR backend.
+func isGoldilocksHyperPlonk(proofSystem string) bool {
+	return proofSystem == "hyperplonk-goldilocks" ||
+		proofSystem == "hyperplonk-goldilocks-johnson" ||
+		proofSystem == "hyperplonk-goldilocks-capacity"
+}
+
+// isHyperPlonk reports whether proofSystem is one of the HyperPlonk + WHIR backends
+// (either BN254 or optional Goldilocks).
 func isHyperPlonk(proofSystem string) bool {
-	return proofSystem == "hyperplonk" || proofSystem == "hyperplonk-johnson" || proofSystem == "hyperplonk-capacity"
+	return proofSystem == "hyperplonk" ||
+		proofSystem == "hyperplonk-johnson" ||
+		proofSystem == "hyperplonk-capacity" ||
+		isGoldilocksHyperPlonk(proofSystem)
 }
 
 // bn254Only reports whether the zkatsnark driver supports proofSystem only on
 // BN254: the transparent systems plonkfri, hyperplonk, hyperplonk-johnson, and
 // hyperplonk-capacity are vendored for that curve only.
 func bn254Only(proofSystem string) bool {
-	return proofSystem == "plonkfri" || isHyperPlonk(proofSystem)
+	return proofSystem == "plonkfri" ||
+		proofSystem == "hyperplonk" ||
+		proofSystem == "hyperplonk-johnson" ||
+		proofSystem == "hyperplonk-capacity"
 }

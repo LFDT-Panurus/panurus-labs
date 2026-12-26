@@ -291,6 +291,18 @@ jobs:
             dir: ./x/token/core/zkatsnark
             pkg: ./nogh/v1/audit
             func: FuzzAuditorCheckNoPanic
+          - name: zkatsnark-goldilocks-whir-verify
+            dir: ./x/token/core/zkatsnark
+            pkg: ./nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/whir
+            func: FuzzGoldilocksWhirUnmarshalAndVerify
+          - name: zkatsnark-goldilocks-hyperplonk-verify
+            dir: ./x/token/core/zkatsnark
+            pkg: ./nogh/v1/crypto/internal/hyperplonk/goldilocks
+            func: FuzzGoldilocksVerifyNoPanic
+          - name: zkatsnark-goldilocks-vk-unmarshal
+            dir: ./x/token/core/zkatsnark
+            pkg: ./nogh/v1/crypto/internal/hyperplonk/goldilocks
+            func: FuzzGoldilocksVKUnmarshalNoPanic
 
     steps:
       - name: Checkout code

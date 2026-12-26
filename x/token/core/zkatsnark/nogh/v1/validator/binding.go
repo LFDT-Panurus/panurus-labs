@@ -6,15 +6,20 @@ SPDX-License-Identifier: Apache-2.0
 package validator
 
 import (
+	"encoding/binary"
 	"math/big"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	glfr "github.com/consensys/gnark-crypto/field/goldilocks"
 	"github.com/consensys/gnark/backend/witness"
 	"github.com/consensys/gnark/frontend"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/backend"
+	snarkhash "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/hash"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
@@ -72,7 +77,79 @@ func verifyActionProof(
 	hashHi, hashLo := prover.SplitActionHash(actionHash)
 
 	var pw witness.Witness
-	if !params.IsPedersen(v.PP().CommitmentScheme) && curve == ecc.BN254 {
+	if backend.IsGoldilocksProofSystem(v.PP().ProofSystem) {
+		if len(migInputs) > 0 {
+			return errors.Wrapf(ErrMalformedAction, "validator: ZKAT-DLOG migration inputs (%d) are not supported on Goldilocks", len(migInputs))
+		}
+		if len(actionHash) != 32 {
+			return errors.Wrapf(ErrMalformedAction, "validator: expected 32-byte action hash, got %d", len(actionHash))
+		}
+		isSHA := v.PP().CommitmentScheme == params.CommitmentSHA256 || v.PP().CommitmentScheme == params.CommitmentSHA256Compact
+		var pubVec []glfr.Element
+		if isSHA {
+			pubVec = make([]glfr.Element, 0, 8*len(snarkInputs)+8*len(decodedOutputs)+8+2+5)
+			appendSHA := func(raw []byte, label string) error {
+				if len(raw) != 32 {
+					return errors.Wrapf(ErrInvalidEncoding, "validator: Goldilocks %s expected 32 bytes, got %d", label, len(raw))
+				}
+				for k := range 8 {
+					var e glfr.Element
+					e.SetUint64(uint64(binary.BigEndian.Uint32(raw[k*4 : (k+1)*4])))
+					pubVec = append(pubVec, e)
+				}
+
+				return nil
+			}
+			for i, d := range snarkInputs {
+				if err := appendSHA(d.CommitmentBytes, "input commitment"); err != nil {
+					return errors.Wrapf(err, "input %d", i)
+				}
+			}
+			for j, d := range decodedOutputs {
+				if err := appendSHA(d.CommitmentBytes, "output commitment"); err != nil {
+					return errors.Wrapf(err, "output %d", j)
+				}
+			}
+			if err := appendSHA(actionTCBytes, "type commitment"); err != nil {
+				return err
+			}
+		} else {
+			pubVec = make([]glfr.Element, 0, 4*len(snarkInputs)+4*len(decodedOutputs)+4+2+5)
+			for i, d := range snarkInputs {
+				cm, err := snarkhash.UnmarshalGoldilocks4Canonical(d.CommitmentBytes)
+				if err != nil {
+					return errors.Wrapf(ErrInvalidEncoding, "validator: Goldilocks input %d commitment: %s", i, err)
+				}
+				pubVec = append(pubVec, cm[:]...)
+			}
+			for j, d := range decodedOutputs {
+				cm, err := snarkhash.UnmarshalGoldilocks4Canonical(d.CommitmentBytes)
+				if err != nil {
+					return errors.Wrapf(ErrInvalidEncoding, "validator: Goldilocks output %d commitment: %s", j, err)
+				}
+				pubVec = append(pubVec, cm[:]...)
+			}
+			tc, err := snarkhash.UnmarshalGoldilocks4Canonical(actionTCBytes)
+			if err != nil {
+				return errors.Wrapf(ErrInvalidEncoding, "validator: Goldilocks type commitment: %s", err)
+			}
+			pubVec = append(pubVec, tc[:]...)
+		}
+		var dLo, dHi glfr.Element
+		dLo.SetUint64(publicValueDelta & 0xffffffff)
+		dHi.SetUint64(publicValueDelta >> 32)
+		pubVec = append(pubVec, dLo, dHi)
+		var h32 [32]byte
+		copy(h32[:], actionHash)
+		ahLimbs := gadgets.GoldilocksSplitActionHash(h32)
+		pubVec = append(pubVec, ahLimbs[:]...)
+
+		var werr error
+		pw, werr = backend.NewGoldilocksWitness(len(pubVec), 0, pubVec)
+		if werr != nil {
+			return errors.Wrapf(werr, "validator: building Goldilocks action public witness")
+		}
+	} else if !params.IsPedersen(v.PP().CommitmentScheme) && curve == ecc.BN254 {
 		// Zero-reflection BN254 public witness in ActionCircuit struct declaration order:
 		// CommitmentsIn, MigValueHashIn, CommitmentsOut, TypeCommitment,
 		// PublicValueDelta, ActionHashHi, ActionHashLo.

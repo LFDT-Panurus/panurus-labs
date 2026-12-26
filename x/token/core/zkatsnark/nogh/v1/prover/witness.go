@@ -30,8 +30,12 @@ func newCurveCtx(id ecc.ID, hashFunc string) (*curveCtx, error) {
 	if err != nil {
 		return nil, errors.Wrapf(err, "prover: unsupported curve %s or hash function %q", id, hashFunc)
 	}
+	var mod *big.Int
+	if id != ecc.UNKNOWN {
+		mod = id.ScalarField()
+	}
 
-	return &curveCtx{id: id, hashFunction: hashFunc, suite: suite, modulus: id.ScalarField()}, nil
+	return &curveCtx{id: id, hashFunction: hashFunc, suite: suite, modulus: mod}, nil
 }
 
 // fromBytes reduces arbitrary-length big-endian bytes into the scalar field.
@@ -55,6 +59,9 @@ func (c *curveCtx) canonical(b []byte) (*big.Int, error) {
 
 // randomFieldElement returns a uniform field element in canonical 32-byte encoding.
 func (c *curveCtx) randomFieldElement() ([]byte, error) {
+	if c.id == ecc.UNKNOWN {
+		return c.suite.RandomFieldElement()
+	}
 	v, err := rand.Int(rand.Reader, c.modulus)
 	if err != nil {
 		return nil, errors.Wrapf(err, "prover: field element generation failed")

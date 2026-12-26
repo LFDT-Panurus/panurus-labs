@@ -66,6 +66,10 @@ func For(curve ecc.ID, hashFunc string) (Suite, error) {
 	}
 
 	if hf == params.CommitmentPoseidon2 {
+		if curve == ecc.UNKNOWN {
+			return goldilocksPoseidon2Suite{}, nil
+		}
+
 		return poseidon2.ForCurve(curve)
 	}
 	if hf == params.CommitmentPedersen {
@@ -79,6 +83,8 @@ func For(curve ecc.ID, hashFunc string) (Suite, error) {
 
 	if hf == params.CommitmentSHA256Compact {
 		switch curve {
+		case ecc.UNKNOWN:
+			return goldilocksSHA256Suite{compact: true}, nil
 		case ecc.BLS12_381:
 			return sha256CompactSuite[bls12381fr.Element, *bls12381fr.Element]{}, nil
 		case ecc.BN254:
@@ -86,6 +92,10 @@ func For(curve ecc.ID, hashFunc string) (Suite, error) {
 		default:
 			return nil, errors.Errorf("hash: unsupported curve %s", curve)
 		}
+	}
+
+	if curve == ecc.UNKNOWN && hf == params.CommitmentSHA256 {
+		return goldilocksSHA256Suite{compact: false}, nil
 	}
 
 	switch curve {

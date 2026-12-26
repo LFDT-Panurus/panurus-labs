@@ -176,7 +176,7 @@ func sha256FieldElementsPlain(api frontend.API, inputs ...frontend.Variable) fro
 	return sha256CompressPlain(api, msgWords)
 }
 
-func sha256CompressPlain(api frontend.API, msgWords []packedWord32) frontend.Variable {
+func sha256CompressPlainWords(api frontend.API, msgWords []packedWord32) [8]frontend.Variable {
 	var h [8]packedWord32
 	for i := range 8 {
 		h[i] = constPackedWord32(sha256IV[i])
@@ -224,11 +224,22 @@ func sha256CompressPlain(api frontend.API, msgWords []packedWord32) frontend.Var
 		h[7] = reduceWord32(api, api.Add(h[7].val, hh.val), 2)
 	}
 
+	var out [8]frontend.Variable
+	for i := range 8 {
+		out[i] = h[i].val
+	}
+
+	return out
+}
+
+func sha256CompressPlain(api frontend.API, msgWords []packedWord32) frontend.Variable {
+	words := sha256CompressPlainWords(api, msgWords)
+
 	// Reduce 256-bit big-endian digest H[0..7] modulo the scalar field order.
 	twoPow32 := new(big.Int).Lsh(big.NewInt(1), 32)
 	var acc frontend.Variable = 0
 	for i := range 8 {
-		acc = api.Add(api.Mul(acc, twoPow32), h[i].val)
+		acc = api.Add(api.Mul(acc, twoPow32), words[i])
 	}
 
 	return acc
