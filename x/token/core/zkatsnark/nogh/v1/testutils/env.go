@@ -21,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 
 	zkatsnark "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/backend"
 	zkatsnarkdriver "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/driver"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
@@ -1202,7 +1203,7 @@ const (
 // frozen fixtures validate them under the same limits they were built with.
 func ResourceLimitsFor(proofSystem string) putils.ResourceLimits {
 	var l putils.ResourceLimits
-	if proofSystem == "plonkfri" || proofSystem == "hyperplonk" || proofSystem == "hyperplonk-johnson" || proofSystem == "hyperplonk-capacity" {
+	if proofSystem == "plonkfri" || proofSystem == "hyperplonk" || proofSystem == "hyperplonk-johnson" || proofSystem == "hyperplonk-capacity" || backend.IsGoldilocksProofSystem(proofSystem) {
 		l.MaxRequestBytes = 16 << 20
 		l.MaxActionBytes = 16 << 20
 		l.MaxProofBytes = 4 << 20

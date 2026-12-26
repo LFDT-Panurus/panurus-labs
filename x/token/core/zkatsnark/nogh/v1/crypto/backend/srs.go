@@ -261,6 +261,9 @@ func SetupWithSRS(b ProofSystemBackend, cs constraint.ConstraintSystem, srs *Uni
 			&VerifyingKey{system: impl.system, curve: impl.curve, key: vk},
 			nil
 
+	case *hyperPlonkGoldilocksBackend:
+		return impl.SetupHandles(cs)
+
 	default:
 		return nil, nil, errors.Errorf("backend: %T does not support dynamic setup with universal SRS", b)
 	}

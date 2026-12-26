@@ -247,7 +247,7 @@ func ledgerInputOwner(ctx *Context, i int, id token2.ID, raw []byte, spend snark
 	if fab.Value > ctx.PP.MaxTokenValue() {
 		return nil, errors.Wrapf(ErrMalformedAction, "input [%d]: fabtoken value exceeds the maximum token value", i)
 	}
-	if _, err := decodeScalar(ctx.PP.Curve, spend.UpgradeRandomness); err != nil {
+	if err := decodeRandomness(ctx.PP.Curve, ctx.PP.CommitmentScheme, spend.UpgradeRandomness); err != nil {
 		return nil, errors.Wrapf(err, "input [%d]: UpgradeRandomness", i)
 	}
 	note := &snarktoken.Note{Value: fab.Value, TokenType: string(fab.Type), Randomness: spend.UpgradeRandomness}

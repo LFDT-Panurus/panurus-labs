@@ -13,6 +13,7 @@ import (
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/backend"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus/token/driver"
@@ -20,11 +21,14 @@ import (
 
 // Supported proof system identifiers, as stored in pp.PublicParams.ProofSystem.
 const (
-	ProofSystemPlonk              = "plonk"
-	ProofSystemPlonkFRI           = "plonkfri"
-	ProofSystemHyperPlonk         = "hyperplonk"
-	ProofSystemHyperPlonkJohnson  = "hyperplonk-johnson"
-	ProofSystemHyperPlonkCapacity = "hyperplonk-capacity"
+	ProofSystemPlonk                        = "plonk"
+	ProofSystemPlonkFRI                     = "plonkfri"
+	ProofSystemHyperPlonk                   = "hyperplonk"
+	ProofSystemHyperPlonkJohnson            = "hyperplonk-johnson"
+	ProofSystemHyperPlonkCapacity           = "hyperplonk-capacity"
+	ProofSystemHyperPlonkGoldilocks         = backend.SystemHyperPlonkGoldilocks
+	ProofSystemHyperPlonkGoldilocksJohnson  = backend.SystemHyperPlonkGoldilocksJohnson
+	ProofSystemHyperPlonkGoldilocksCapacity = backend.SystemHyperPlonkGoldilocksCapacity
 )
 
 // Supported commitment scheme identifiers, as stored in
@@ -102,6 +106,8 @@ func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 	}
 	if opts.Curve != ecc.UNKNOWN {
 		p.Curve = opts.Curve
+	} else if backend.IsGoldilocksProofSystem(p.ProofSystem) {
+		p.Curve = ecc.UNKNOWN
 	}
 	if opts.CommitmentScheme != "" {
 		cs, err := ParseCommitmentScheme(opts.CommitmentScheme)
@@ -155,10 +161,15 @@ func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 func ParseProofSystem(s string) (string, error) {
 	ps := strings.ToLower(strings.TrimSpace(s))
 	switch ps {
-	case ProofSystemPlonk, ProofSystemPlonkFRI, ProofSystemHyperPlonk, ProofSystemHyperPlonkJohnson, ProofSystemHyperPlonkCapacity:
+	case ProofSystemPlonk, ProofSystemPlonkFRI, ProofSystemHyperPlonk, ProofSystemHyperPlonkJohnson, ProofSystemHyperPlonkCapacity,
+		ProofSystemHyperPlonkGoldilocks, ProofSystemHyperPlonkGoldilocksJohnson, ProofSystemHyperPlonkGoldilocksCapacity:
 		return ps, nil
 	default:
-		return "", errors.Errorf("setup: unsupported proof system [%s], expected one of plonk, plonkfri, hyperplonk, hyperplonk-johnson, hyperplonk-capacity", s)
+		return "", errors.Errorf(
+			"setup: unsupported proof system [%s], expected one of plonk, plonkfri, hyperplonk, "+
+				"hyperplonk-johnson, hyperplonk-capacity, hyperplonk-goldilocks, hyperplonk-goldilocks-johnson, hyperplonk-goldilocks-capacity",
+			s,
+		)
 	}
 }
 
