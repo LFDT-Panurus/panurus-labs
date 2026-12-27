@@ -23,10 +23,10 @@
 |---|---|---:|---:|---:|---:|
 | **`sha256-compact` Prover `rate=1`** (`r20`) | `15` / `true` / `13` / `15` | **45.56 ms** | **210.86 ops/s** (4.74 ms/op) | 2.4–6.5% / **~2.9%** | ~422 ops/s |
 | **`sha256-compact` Prover `rate=2`** (`r20`) | `15` / `true` / `13` / `15` | **46.61 ms** | **158.08 ops/s** (6.33 ms/op) | 2.9–8.4% / **3.00%** | ~316 ops/s |
-| **`sha256-compact` Verifier `rate=2`** (`r20`) | `15` / `true` / `13` / `15` | **7.51 ms** | **4,082.62 ops/s** (7.59 ms P50) | 3.2–7.8% / **14.59%** *(9.77 GB/s alloc)* | ~8,165 ops/s (<4 ms, CV<10%) |
-| **Full `sha256` Prover `rate=1`** (`r21`) | `16` / `true` / `13` / `15` | **63.88 ms** | **108.62 ops/s** (9.21 ms/op) | 3.2–7.3% / **2.14%** *(2.12× vs. `f5fdbb9`)* | ~217 ops/s |
-| **Full `sha256` Prover `rate=2`** (`r21`) | `16` / `true` / `13` / `15` | **68.19 ms** | **79.03 ops/s** (12.65 ms/op) | 2.9–9.5% / **1.81%** *(2.22× vs. `f5fdbb9`)* | ~158 ops/s |
-| **Full `sha256` Verifier `rate=2`** (`r21`) | `16` / `true` / `13` / `15` | **7.60 ms** | **4,054.24 ops/s** (7.70 ms P50, 8.68 ms P95) | 2.2–6.7% / **12.12%** *(+8.8% vs. `f5fdbb9`)* | ~6,500–8,500+ ops/s (CV<8%) |
+| **`sha256-compact` Verifier `rate=2`** (`r20` / `r22` opt-in `v12+Octopus`) | `15` / `true` / `13` / `15` | **7.51 ms** / **6.56 ms** | **4,082.6 ops/s** / **4,665.0 ops/s** (6.64 ms P50) | 3.2–8.0% / **14.6–15.3%** *(9.77 GB/s alloc)* | ~8,165 ops/s (<4 ms, CV<10%) |
+| **Full `sha256` Prover `rate=1`** (`r21` / `r22` `v12+Octopus`) | `16` / `true` / `13` / `15` | **63.88 ms** / **62.93 ms** | **108.62** / **107.85 ops/s** (9.27 ms/op) | 2.9–7.6% / **2.1–3.4%** *(2.12× vs. `f5fdbb9`)* | ~217 ops/s |
+| **Full `sha256` Prover `rate=2`** (`r21` / `r22` `v12+Octopus`) | `16` / `true` / `13` / `15` | **68.19 ms** / **67.60 ms** | **79.03** / **79.29 ops/s** (12.61 ms/op) | 2.8–9.5% / **1.8–2.1%** *(2.23× vs. `f5fdbb9`)* | ~158 ops/s |
+| **Full `sha256` Verifier `rate=2`** (`r21` / `r22` `v12+Octopus`) | `16` / `true` / `13` / `15` | **7.60 ms** / **6.67 ms** | **4,054.2** / **4,565.3 ops/s** (6.79 ms P50) | 2.8–7.0% / **12.1–16.8%** *(+22.5% vs. `f5fdbb9`)* | ~6,500–8,500+ ops/s (CV<8%) |
 
 *Apple M1 Max (10 cores) reference:* `poseidon2` ($\mu=12$, CPU `UniqueDecoding` `rate=3`) **16.0 ms** P50 `W=1`, **130 ops/s** at `W=4`; `sha256-compact` ($\mu=16$, `-tags metal`, `Johnson` `rate=2`, `W=10`) **30.62 ops/s** (+11.3% with `-max_final_vars=6 -octopus`).
 
@@ -52,7 +52,12 @@ Completed in `r21`: unified native LogUp-GKR SHA-256 on `K=6` (`k_T: 15 → 13`,
 ### 1B. Verifier 2× Path (`4,083 → 6,500–9,000 ops/s`, Crush `W=32` CV to `< 8%`)
 
 - [ ] **Upstream zero-copy `VerifyTokenRequestFromRaw`** ([panurus#3108](https://github.com/LFDT-Panurus/panurus/issues/3108)): **+15–25%** at `W=32`, cuts ~74% of allocs (`9.77 → ~2.5 GB/s`), eliminates `W=32` GC tail CV spikes (`14.6%` compact / `65%` full `sha256` → `< 8%`).
-- [ ] **Upgrade `verifyOctopusTree` internal Merkle climbing to 16-way AVX-512F** (`whir/merkle.go`, currently 2-way SHA-NI + scalar tail) **+ batched `bindStatementWithBuf`** (`whir/whir.go`, `versionV12` transcript bump eliminating ~2,888 SHA-256 calls on `padForm`) **+ A/B `Octopus` with `MaxFinalVars=5|6`**: **+12–18%** verifier, **+5–10%** prover, ~30% smaller proofs.
+- [x] **Upgrade `verifyOctopusTree` internal Merkle climbing to 16-way AVX-512F + batched `bindStatementV2` (`versionV12`) + A/B `Octopus` (`MaxFinalVars=5|6`)** (`whir/merkle.go`, `whir/whir.go`, `bn254/marshal.go`, **✅ DONE `r22`**):
+  - Verified Sapphire Rapids A/B (`sha256-compact`, `rate=2`, `30s`/step, `bits=64`):
+    - `base_v11`: Verifier `W=1` `7.43 ms`, `W=32` `4,098.6 ops/s` (CV `15.2%`) · Prover `W=1` `45.13 ms`, `W=32` `159.9 ops/s`
+    - `+v12` (`bindStatementV2` only): Verifier `W=1` `7.00 ms`, `W=32` **`4,344.5 ops/s`** (**+6.0%**, CV `14.2%`) · Prover `W=32` `160.5 ops/s` (+0.4%)
+    - **`+v12 + Octopus (16-way AVX-512F, MaxFinalVars=0)`**: Verifier `W=1` **`6.56 ms`** (-11.6%), `W=32` **`4,678.6 ops/s`** (**+14.2%**, P50 `6.63 ms`, CV `13.9%`) · Prover `W=1` `44.85 ms`, `W=32` `160.8 ops/s` (+0.6%)
+    - `+v12 + Octopus + MaxFinalVars=5|6`: Verifier `W=32` `4,666.7` / `4,658.3 ops/s` (+13.9% / +13.7%), Prover `W=1` `44.72` / `44.50 ms`, `W=32` `160.4` / `161.3 ops/s` (+0.3% / +0.9% — `MaxFinalVars=0` already wins on CPU verifier at $\mu=15$).
 - [ ] **Accelerate/replace `idemix.Signature.ver` (~30.8% of total verify)** (`driver/deserializer.go`): zero-alloc BN254 `MultiExp`/`fastsha256` fast path (**+15–25%**, combined **~1.6×–1.8×**), or non-pairing owner identities X.509/Lazer (**+40%**, combined **~1.9×–2.2×** / `7,700–9,000 ops/s`).
 
 ### 1C. Remaining BN254 CPU, GPU & Tooling Items
@@ -91,7 +96,7 @@ Completed in `r21`: unified native LogUp-GKR SHA-256 on `K=6` (`k_T: 15 → 13`,
 
 ## 3. Sapphire Rapids Scaling Plots
 
-### `sha256-compact` Evolution (`0a1c9fa` → `r20`)
+### `sha256-compact` Evolution (`0a1c9fa` → `r22`)
 
 ![Prover rate=1 scaling vs. W across optimization phases](images/zkatsnark-amd64-prover-rate1-w-scaling.png)
 
@@ -99,7 +104,7 @@ Completed in `r21`: unified native LogUp-GKR SHA-256 on `K=6` (`k_T: 15 → 13`,
 
 ![Verifier rate=2 scaling vs. W across optimization phases](images/zkatsnark-amd64-verifier-rate2-w-scaling.png)
 
-### Full `sha256` (`f5fdbb9` → `r21`) vs. `sha256-compact` (`r20`)
+### Full `sha256` (`f5fdbb9` → `r22`) vs. `sha256-compact` (`r20` / `r22`)
 
 ![Full sha256 vs sha256-compact prover rate=1 scaling](images/zkatsnark-amd64-sha256-full-prover-rate1-w-scaling.png)
 
@@ -133,6 +138,7 @@ Completed in `r21`: unified native LogUp-GKR SHA-256 on `K=6` (`k_T: 15 → 13`,
 | [**`r17`–`r18`** (M2+M3 Packer $\mu=16\to 15$ + Security Hardening)](zkatsnark-hyperplonk-optimizations-history.md#waves-r17r18-m2m3-packer-security-hardening) | Post-compilation M2+M3 `x ⊕ 1` paired-row + `col3` packer (`piop/packer.go`, `versionV11`, `OracleQ2`, `layerGruenEval12IFMAAsm`), `fastSolveSparseR1CSWithValues`, `TransferAction.DeserializeZeroCopy`, stack `vk.digest()`, intra-tx `(NymEID, sig.Creator)` IdemixNym dedup, cached X.509 verifier, full 4-agent security audit hardening (IFMA52 stack wipes, `v11` wire checks, error-path wipes). | `rate=1` `W=1` **46.04 ms**, `W=32` **212.43 ops/s** (+78.4%); `rate=2` `W=1` **47.22 ms**, `W=32` **157.08 ops/s** (+88.4%); Verifier `W=32` **3,356.53 ops/s**. |
 | [**`r19`–`r20`** (4K+ Verifier + Flat Scaling)](zkatsnark-hyperplonk-optimizations-history.md#waves-r19r20-4k-verifier-flat-scaling) | Capped `proofArena` by remaining bytes (-654 KB/op), zero-alloc streaming `fastBN254NymVerifier` w/ 2-way lockstep SHA-NI (`internal/fastsha256`), `fastECDSAVerifier`, 2-way `Sum256Pair` transcript, 16-way AVX-512F `verifyPaths16Fast` Merkle climbing, flat sequential `TransferSigAndZKValidate` (opt-in `SetParallelTransferVerify`), 8-aligned `par.Range` fixing `tw52` alignment. | **Verifier `W=32` 4,082.62 ops/s** (2.73× vs. `0a1c9fa`, P50 7.51–7.59 ms, 96.4% linear scaling); **Prover `W=1` 45.56 / 46.61 ms**, `W=32` **210.86 / 158.08 ops/s**. |
 | **`r21`** (Full `sha256` $\mu=17\to 16$ `PairedGate`) | Unified native LogUp-GKR SHA-256 on `K=6` (`k_T=13`, `7,928` entries), eliminated redundant 254-bit decompositions (`decomposeFullFieldWords` + cached `TokenType` + constant `v + Δ` prefix + `skipValueRangeCheck`), linear-batched `bindUnusedSpreadLimbs` (`circuit/gadgets/sha256_native_lookup.go`, `hash.go`, `action.go`). | Full `sha256` (`bits=64`): `rate=1` `W=32` **108.62 ops/s** (**2.12×**, `W=1` **63.88 ms**, CV 2.14%); `rate=2` `W=32` **79.03 ops/s** (**2.22×**, `W=1` **68.19 ms**, CV 1.81%); Verifier `W=32` **4,054.24 ops/s** (+8.8%). |
+| **`r22`** (16-way AVX-512F `Octopus` + `versionV12` Batched Statement) | 16-way AVX-512F `verifyOctopusClimb16` (`whir/merkle.go`, `whir/sha256_amd64.go`), single-absorb `bindStatementV2` (`whir/whir.go`, `bn254/marshal.go` `versionV12`, `ProofDecoder` reset), `SetHyperPlonkDefaultMaxFinalVars` + `SetHyperPlonkBatchedStatement` + A/B harness flags. | `sha256-compact` (`v12+Octopus`): Verifier `W=32` **4,665.0 ops/s (+14.2%)**, `W=1` **6.56 ms**; Prover `rate=1/2` **208.9 / 159.0 ops/s**. Full `sha256` (`v12+Octopus`): Verifier `W=32` **4,565.3 ops/s (+12.6% vs. `r21`)**, `W=1` **6.67 ms**; Prover `rate=1/2` **107.9 / 79.3 ops/s** (`W=1` **62.9 / 67.6 ms**). |
 
 ---
 

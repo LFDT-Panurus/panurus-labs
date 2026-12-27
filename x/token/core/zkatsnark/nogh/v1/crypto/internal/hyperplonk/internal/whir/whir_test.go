@@ -1745,3 +1745,109 @@ func TestOctopusTranscriptBindingAndNoMixedFormat(t *testing.T) {
 		}
 	}
 }
+
+// TestVerifyOctopusTree_16WayEquivalenceAndTailSizes exercises verifyOctopusTree
+// across query counts below, equal to, and above the 16-way AVX-512F batch
+// width, comparing AVX-512F against the 2-way/scalar path both with and without
+// a warmed RootCache (including cache-invariance tamper rejection).
+func TestVerifyOctopusTree_16WayEquivalenceAndTailSizes(t *testing.T) {
+	const (
+		nbLeaves = 256
+		leafSize = 4
+	)
+	codeword := make([]fr.Element, nbLeaves*leafSize)
+	for i := range codeword {
+		codeword[i].SetUint64(uint64(i*0x9e3779b9 + 7))
+	}
+	leafDigests := make([]Digest, nbLeaves)
+	var leafBuf [maxStackLeafBuf]byte
+	for i := range nbLeaves {
+		leafDigests[i] = hashLeafBuf(leafBuf[:], codeword[i*leafSize:(i+1)*leafSize], nil, nil, false)
+	}
+	tree := buildMerkleLevels(leafDigests)
+	root := tree.root()
+
+	queryCounts := []int{1, 2, 7, 15, 16, 17, 31, 32, 33, 64, 95}
+	for _, nq := range queryCounts {
+		// Deterministic ascending subset of [0, nbLeaves).
+		perm := make([]int, nq)
+		for i := range nq {
+			perm[i] = (i * nbLeaves) / nq
+		}
+		coPath := tree.octopusPath(nil, make([]int, len(perm)), perm)
+
+		queries := make([]Query, nq)
+		firstQ := make([]int, nq)
+		for i, idx := range perm {
+			firstQ[i] = i
+			queries[i] = Query{
+				Leaves: [][]fr.Element{codeword[idx*leafSize : (idx+1)*leafSize]},
+			}
+		}
+
+		for _, useRC := range []bool{false, true} {
+			var rc *RootCache
+			if useRC {
+				rc = NewRootCache(root, nbLeaves)
+			}
+			var bufA, bufB [maxPaddedLeafBuf]byte
+			// Run twice when useRC=true so the second call hits warmed cached nodes.
+			reps := 1
+			if useRC {
+				reps = 2
+			}
+			for range reps {
+				_, _, _, ok := verifyOctopusTree(rc, bufA[:], bufB[:], nil, nil, nil, root, nbLeaves, perm, firstQ, queries, 0, false, coPath, true)
+				if !ok {
+					t.Fatalf("nq=%d useRC=%v: valid Octopus proof rejected (batch=true)", nq, useRC)
+				}
+				_, _, _, okScalar := verifyOctopusTree(rc, bufA[:], bufB[:], nil, nil, nil, root, nbLeaves, perm, firstQ, queries, 0, false, coPath, false)
+				if !okScalar {
+					t.Fatalf("nq=%d useRC=%v: valid Octopus proof rejected (batch=false)", nq, useRC)
+				}
+			}
+
+			// Corrupting any co-path digest must be rejected even with a warmed RootCache.
+			if len(coPath) > 0 {
+				bad := append([]Digest(nil), coPath...)
+				bad[len(bad)-1][0] ^= 0x01
+				_, _, _, ok := verifyOctopusTree(rc, bufA[:], bufB[:], nil, nil, nil, root, nbLeaves, perm, firstQ, queries, 0, false, bad, true)
+				if ok {
+					t.Fatalf("nq=%d useRC=%v: tampered coPath accepted", nq, useRC)
+				}
+			}
+		}
+	}
+}
+
+func TestBatchedStatementV2_RoundTripAndCrossTranscriptRejected(t *testing.T) {
+	p := mustParams(t, 8, Johnson)
+	c, err := Commit(p, randomTable(8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forms := []Form{At(randomPoint(8)), {{Coef: fr.NewElement(3), AtIndex: true, Index: 5}}}
+	values := Evaluations([]*Committed{c}, forms)
+
+	prev := BatchedStatement()
+	SetBatchedStatement(true)
+	t.Cleanup(func() { SetBatchedStatement(prev) })
+
+	proof, err := OpenBatch(transcript.New("v12-test"), p, []*Committed{c}, forms, values)
+	if err != nil {
+		t.Fatalf("OpenBatch v12: %v", err)
+	}
+	if !proof.BatchedStatement {
+		t.Fatal("expected proof.BatchedStatement == true")
+	}
+	if err := VerifyBatch(transcript.New("v12-test"), p, []Digest{c.Root}, []int{1}, []bool{false}, forms, values, proof); err != nil {
+		t.Fatalf("VerifyBatch v12: %v", err)
+	}
+
+	// Flipping BatchedStatement to false must fail verification (disjoint transcript).
+	wrong := *proof
+	wrong.BatchedStatement = false
+	if err := VerifyBatch(transcript.New("v12-test"), p, []Digest{c.Root}, []int{1}, []bool{false}, forms, values, &wrong); err == nil {
+		t.Fatal("expected cross-transcript proof with BatchedStatement=false to be rejected")
+	}
+}

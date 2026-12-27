@@ -458,3 +458,19 @@ func verifyPaths16WithRootCache(
 
 	return true
 }
+
+func hasFastSHA256() bool {
+	return hasHWSHA256 || hasAVX512SHA256
+}
+
+func canHashNodes16Fast() bool {
+	return hasAVX512SHA256 && (preferAVX512SHA256.Load() || !hasHWSHA256)
+}
+
+func hashNodes16Fast(dst []Digest, slots *[16]int, nodeBufs *[16 * 128]byte) {
+	var out [16]Digest
+	sha256SixteenBlocksAVX512Asm(&out[0][0], &nodeBufs[0], 128, 2)
+	for k := range 16 {
+		dst[slots[k]] = out[k]
+	}
+}

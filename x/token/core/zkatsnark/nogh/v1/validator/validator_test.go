@@ -27,6 +27,7 @@ import (
 	mathlib "github.com/IBM/mathlib"
 	"github.com/consensys/gnark-crypto/ecc"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/backend"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
@@ -1171,6 +1172,11 @@ const idemixTestdataPath = "../testutils/testdata"
 // bit width selected by the benchmark cases (shared -bits and -curves flags)
 // and the proof system selected via -proof_system (default plonk).
 func testutilsConfigurations(cases []benchmark2.TestCase) (map[uint64]*testutils.SetupConfigurations, error) {
+	backend.SetHyperPlonkOctopusProofs(*benchOctopus)
+	backend.SetHyperPlonkBatchedStatement(*benchBatchedStatement)
+	if err := backend.SetHyperPlonkDefaultMaxFinalVars(*benchMaxFinalVars); err != nil {
+		return nil, err
+	}
 	proofSystem, err := benchmarkProofSystem()
 	if err != nil {
 		return nil, err

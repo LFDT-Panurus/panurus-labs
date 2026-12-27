@@ -1079,3 +1079,123 @@ func TestVerifyRejectsImpossibleLookupQueryVars(t *testing.T) {
 		t.Fatalf("paired kQ=2: got %v, want ErrInvalidKey", err)
 	}
 }
+
+func TestVersionV12_RoundTripFlagsAndDecoderReuse(t *testing.T) {
+	prevOcto := whir.OctopusProofs()
+	prevBatch := BatchedStatement()
+	t.Cleanup(func() {
+		SetOctopusProofs(prevOcto)
+		SetBatchedStatement(prevBatch)
+	})
+
+	// 1. Plain circuit: v12 (with and without Octopus) + alternating v12/v5 ProofDecoder reuse.
+	fx := newLargerFixture(t, Johnson)
+
+	SetOctopusProofs(false)
+	SetBatchedStatement(false)
+	pLegacy, err := proveWires(fx.pk, fx.public, fx.w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encLegacy := encodeProof(t, pLegacy)
+
+	var dec ProofDecoder
+	for _, octo := range []bool{false, true} {
+		SetOctopusProofs(octo)
+		SetBatchedStatement(true)
+		pV12, err := proveWires(fx.pk, fx.public, fx.w)
+		if err != nil {
+			t.Fatalf("proveWires v12 octo=%v: %v", octo, err)
+		}
+		encV12 := encodeProof(t, pV12)
+		if encV12[4] != versionV12 {
+			t.Fatalf("octo=%v: version byte = %d, want %d", octo, encV12[4], versionV12)
+		}
+
+		// Decode v12 then legacy through the SAME ProofDecoder to verify BatchedStatement reset.
+		dp12, _, err := dec.DecodeForVerify(encV12)
+		if err != nil {
+			t.Fatalf("DecodeForVerify v12 octo=%v: %v", octo, err)
+		}
+		if !dp12.Opening.BatchedStatement {
+			t.Fatalf("octo=%v: expected dp12.Opening.BatchedStatement=true", octo)
+		}
+		if err := Verify(dp12, fx.vk, fx.public); err != nil {
+			t.Fatalf("Verify v12 octo=%v: %v", octo, err)
+		}
+
+		// Cross-transcript tamper: flipping BatchedStatement on the v12 proof must fail Verify.
+		bad := *dp12
+		badOpening := *dp12.Opening
+		badOpening.BatchedStatement = false
+		bad.Opening = &badOpening
+		if err := Verify(&bad, fx.vk, fx.public); err == nil {
+			t.Fatalf("octo=%v: tampered BatchedStatement=false accepted", octo)
+		}
+
+		// Now decode legacy through the SAME ProofDecoder to verify BatchedStatement reset.
+		dpLeg, _, err := dec.DecodeForVerify(encLegacy)
+		if err != nil {
+			t.Fatalf("DecodeForVerify legacy after v12: %v", err)
+		}
+		if dpLeg.Opening.BatchedStatement {
+			t.Fatal("stale BatchedStatement=true leaked across ProofDecoder reuse")
+		}
+		if err := Verify(dpLeg, fx.vk, fx.public); err != nil {
+			t.Fatalf("Verify legacy after v12: %v", err)
+		}
+	}
+
+	// 2. Native lookup circuit (v12 with lookup mode 2 + Octopus).
+	sprLu, specLu := compileNativeLookupCircuit(t)
+	pkLu, vkLu, err := SetupWithOptions(sprLu, specLu, SetupOptions{Regime: Johnson, LogInvRate: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wLu, err := frontend.NewWitness(&nativeLookupCircuit{K1: 5, K2: 5, K3: 3, Sum: 56, KeySum: 13}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubLu, err := wLu.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetOctopusProofs(true)
+	SetBatchedStatement(true)
+	pLuV12, err := Prove(sprLu, pkLu, wLu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encLuV12 := encodeProof(t, pLuV12)
+	if encLuV12[4] != versionV12 {
+		t.Fatalf("lookup v12 version = %d, want %d", encLuV12[4], versionV12)
+	}
+	var gotLu Proof
+	if _, err := gotLu.ReadFrom(bytes.NewReader(encLuV12)); err != nil {
+		t.Fatalf("ReadFrom lookup v12: %v", err)
+	}
+	if err := Verify(&gotLu, vkLu, pubLu.Vector().(fr.Vector)); err != nil {
+		t.Fatalf("Verify lookup v12: %v", err)
+	}
+
+	// 3. Malformed v12 headers must be rejected with ErrInvalidProof.
+	badCases := []struct {
+		name  string
+		flags byte
+	}{
+		{"missing_batched_bit", 0},
+		{"invalid_mode_3", 16 | 3},
+		{"paired_without_lookup_mode_0", 16 | 8},
+		{"paired_without_lookup_mode_1", 16 | 8 | 1},
+		{"unknown_flag_bit_5", 32 | 16},
+	}
+	for _, bc := range badCases {
+		raw := append(append([]byte(nil), magicProof[:]...), versionV12, 0, 0, 0, bc.flags)
+		if _, err := new(Proof).ReadFromBytes(raw); !errors.Is(err, ErrInvalidProof) {
+			t.Fatalf("%s: expected ErrInvalidProof, got %v", bc.name, err)
+		}
+		if _, _, err := dec.Decode(raw); !errors.Is(err, ErrInvalidProof) {
+			t.Fatalf("%s (decoder): expected ErrInvalidProof, got %v", bc.name, err)
+		}
+	}
+}

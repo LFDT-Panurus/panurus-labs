@@ -46,6 +46,7 @@ const (
 	versionV9  = 9
 	versionV10 = 10
 	versionV11 = 11
+	versionV12 = 12
 )
 
 var (
@@ -233,6 +234,7 @@ func (d *ProofDecoder) Reset() {
 	d.proof.Values = d.proof.Values[:0]
 	clear(d.opening.Rounds)
 	d.opening.Rounds = d.opening.Rounds[:0]
+	d.opening.BatchedStatement = false
 	d.opening.FinalOctopusPaths = nil
 }
 
@@ -628,7 +630,7 @@ func (r *reader) rounds() [][]fr.Element {
 
 func (r *reader) header(magic [4]byte) byte {
 	r.bytes(r.buf[:5])
-	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV9 && r.buf[4] != versionV11)) {
+	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV9 && r.buf[4] != versionV11 && r.buf[4] != versionV12)) {
 		r.fail("wrong magic or version")
 
 		return 0
@@ -1581,8 +1583,14 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	hasComms := numComms > 0
 	hasLookups := p.Lookup != nil
 	hasPaired := p.PairedGateEvals != nil
+	if hasPaired && !hasLookups {
+		return 0, ErrInvalidProof
+	}
+	hasBatchedStmt := proof.Opening.BatchedStatement
 	ver := byte(version)
 	switch {
+	case hasBatchedStmt:
+		ver = versionV12
 	case hasPaired:
 		ver = versionV11
 	case hasOctopus:
@@ -1595,6 +1603,20 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	w := &writer{w: out}
 	w.bytes(append(magicProof[:], ver))
 	switch ver {
+	case versionV12:
+		flags := 16 // bit 4: batched statement binding
+		if hasLookups {
+			flags |= 2
+		} else if hasComms {
+			flags |= 1
+		}
+		if hasOctopus {
+			flags |= 4
+		}
+		if hasPaired {
+			flags |= 8
+		}
+		w.u32(flags)
 	case versionV11:
 		flags := 0
 		if hasLookups {
@@ -1749,6 +1771,7 @@ func (d *ProofDecoder) decode(raw []byte, stdLeaves bool) (*Proof, int64, error)
 	d.proof.Values = d.proof.Values[:0]
 	d.opening.Rounds = d.opening.Rounds[:0]
 	d.opening.FinalOctopusPaths = nil
+	d.opening.BatchedStatement = false
 	d.proof.PIOP = &d.piop
 	d.proof.Opening = &d.opening
 
@@ -1796,11 +1819,30 @@ func (proof *Proof) ReadFromBytes(raw []byte) (int64, error) {
 func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *ProofDecoder) (int64, error) {
 	ver := r.header(magicProof)
 
+	isV12 := ver == versionV12
 	isOctopus := ver == versionV9
 	hasPaired := ver == versionV11
 	hasComms := ver == versionV6
 	hasLookups := ver == versionV7
-	if hasPaired && r.err == nil {
+	batchedStmt := false
+	if isV12 && r.err == nil {
+		flags := r.u32(31)
+		mode := flags & 3
+		if r.err == nil && mode == 3 {
+			r.fail("v12 proof has invalid mode 3")
+		}
+		if r.err == nil && (flags&16) == 0 {
+			r.fail("v12 proof must set batched statement flag (bit 4)")
+		}
+		hasComms = mode == 1
+		hasLookups = mode == 2
+		isOctopus = (flags & 4) != 0
+		hasPaired = (flags & 8) != 0
+		if r.err == nil && hasPaired && mode != 2 {
+			r.fail("v12 proof with PairedGate must have lookup mode 2, got %d", mode)
+		}
+		batchedStmt = true
+	} else if hasPaired && r.err == nil {
 		flags := r.u32(7)
 		mode := flags & 3
 		if r.err == nil && mode != 2 {
@@ -1814,6 +1856,7 @@ func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *Proof
 		hasComms = mode == 1
 		hasLookups = mode == 2
 	}
+	o.BatchedStatement = batchedStmt
 
 	numComms := 0
 	if hasComms && r.err == nil {

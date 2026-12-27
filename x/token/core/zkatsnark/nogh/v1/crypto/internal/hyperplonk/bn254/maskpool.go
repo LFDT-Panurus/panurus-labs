@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/whir"
 )
@@ -60,9 +62,39 @@ func SetGPUMinDomainSize(minSize int) {
 }
 
 // SetOctopusProofs toggles optional Octopus batched Merkle multi-proofs
-// (versionV9 compact wire format). Disabled by default.
+// (versionV9/v11/v12 compact wire format). Disabled by default.
 func SetOctopusProofs(enabled bool) {
 	whir.SetOctopusProofs(enabled)
+}
+
+// SetBatchedStatement toggles optional single-absorb batched WHIR statement
+// binding (versionV12 wire format). Disabled by default.
+func SetBatchedStatement(enabled bool) {
+	whir.SetBatchedStatement(enabled)
+}
+
+// BatchedStatement reports whether batched WHIR statement binding is enabled.
+func BatchedStatement() bool {
+	return whir.BatchedStatement()
+}
+
+var defaultMaxFinalVars atomic.Int32
+
+// SetDefaultMaxFinalVars configures the default WHIR MaxFinalVars used when
+// SetupOptions.MaxFinalVars == 0. Valid values are 0..whir.MaxFinalVars (0
+// selects the legacy folding-1 = 3 stopping threshold).
+func SetDefaultMaxFinalVars(n int) error {
+	if n < 0 || n > whir.MaxFinalVars {
+		return errors.Wrapf(ErrInvalidMaxFinalVars, "got %d, want [0, %d]", n, whir.MaxFinalVars)
+	}
+	defaultMaxFinalVars.Store(int32(n))
+
+	return nil
+}
+
+// DefaultMaxFinalVars returns the current default WHIR MaxFinalVars.
+func DefaultMaxFinalVars() int {
+	return int(defaultMaxFinalVars.Load())
 }
 
 // EnableMaskPool starts or resizes a bounded background pool of freshly
