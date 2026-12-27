@@ -1,0 +1,205 @@
+/*
+Copyright IBM Corp. All Rights Reserved.
+
+SPDX-License-Identifier: Apache-2.0
+*/
+
+package pqidemix
+
+import (
+	"crypto/hkdf"
+	"crypto/sha256"
+	"encoding/binary"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/anoncreds"
+)
+
+// Attribute layout of a credential. All attributes are 32 bytes.
+//
+//	0: usk  random user secret, hidden at issuance
+//	1: OU   SHA-256 of the organizational unit
+//	2: EID  SHA-256 of the enrollment id
+//	3: RH   SHA-256 of the revocation handle
+//	4: role SHA-256 of the role
+const (
+	IdxUSK  uint32 = 0
+	IdxOU   uint32 = 1
+	IdxEID  uint32 = 2
+	IdxRH   uint32 = 3
+	IdxRole uint32 = 4
+)
+
+var (
+	// idxCom are the attributes committed to by an identity: (nymEID, nymRH).
+	// Verifiers MUST use exactly these, they never take them from an identity.
+	idxCom = []uint32{IdxEID, IdxRH}
+)
+
+const (
+	attrDomain  = "panurus/pqidemix/attr/v1"
+	idCtxDomain = "panurus/pqidemix/id/v1"
+	sigDomain   = "panurus/pqidemix/sig/v1"
+	skiDomain   = "panurus/pqidemix/ski/v1"
+	// signerInfoKeyDomain separates the key that encrypts the signer infos at rest.
+	signerInfoKeyDomain = "panurus/pqidemix/signerinfo/v1"
+	// signerInfoADDomain separates the additional data of the encrypted ephemeral seed in a signer info.
+	signerInfoADDomain = "panurus/pqidemix/signerinfo/ad/v1"
+)
+
+// signerInfoKeyLen is the length of the AES-256-GCM key of the signer infos.
+const signerInfoKeyLen = 32
+
+// hashAttr maps a string value of the attribute idx to its 32 byte encoding.
+func hashAttr(idx uint32, v string) []byte {
+	h := sha256.New()
+	h.Write([]byte(attrDomain))
+	h.Write([]byte{byte(idx & 0xff)})
+	h.Write([]byte(v))
+
+	return h.Sum(nil)
+}
+
+// attributes returns the five attributes of a credential.
+func attributes(usk []byte, ou, eid, rh, role string) [][]byte {
+	return [][]byte{
+		usk,
+		hashAttr(IdxOU, ou),
+		hashAttr(IdxEID, eid),
+		hashAttr(IdxRH, rh),
+		hashAttr(IdxRole, role),
+	}
+}
+
+// readOnlyZeroAttrs is an immutable zero-filled attribute matrix for
+// presentations that hide all attributes. Callers must never mutate it.
+var readOnlyZeroAttrs = func() [][]byte {
+	out := make([][]byte, anoncreds.NAttrs)
+	for i := range out {
+		out[i] = make([]byte, anoncreds.AttrLen)
+	}
+
+	return out
+}()
+
+// zeroAttributes returns attributes where nothing is revealed (a presentation
+// of an identity hides all attributes).
+func zeroAttributes() [][]byte {
+	return readOnlyZeroAttrs
+}
+
+// appendLenPrefixed appends uint32 big-endian len(b) followed by b.
+func appendLenPrefixed(dst, b []byte) []byte {
+	var lenBuf [4]byte
+	n := len(b)
+	if n < 0 || n > 0xffffffff {
+		panic("pqidemix: field length exceeds uint32")
+	}
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(n))
+	dst = append(dst, lenBuf[:]...)
+
+	return append(dst, b...)
+}
+
+// writeLenPrefixed writes uint32 big-endian len(b) followed by b to h.
+func writeLenPrefixed(write func([]byte) (int, error), b []byte) {
+	var lenBuf [4]byte
+	n := len(b)
+	if n < 0 || n > 0xffffffff {
+		panic("pqidemix: field length exceeds uint32")
+	}
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(n))
+	_, _ = write(lenBuf[:])
+	_, _ = write(b)
+}
+
+// ctxP2 builds the canonical Fiat-Shamir context for P2 presentations:
+//
+//	"panurus/pqidemix/id/v1" || byte(profileID) || byte(ephemAlgID) || SHA-256(ipk) ||
+//	len32(nymEID) || nymEID || len32(nymRH) || nymRH || len32(epk) || epk
+func ctxP2(profileID, ephemAlgID uint8, ipk, nymEID, nymRH, epk []byte) []byte {
+	return ctxP2Hashed(profileID, ephemAlgID, sha256.Sum256(ipk), nymEID, nymRH, epk)
+}
+
+func ctxP2Hashed(profileID, ephemAlgID uint8, ipkHash [32]byte, nymEID, nymRH, epk []byte) []byte {
+	total := len(idCtxDomain) + 2 + len(ipkHash) + 4 + len(nymEID) + 4 + len(nymRH) + 4 + len(epk)
+	ctx := make([]byte, 0, total)
+	ctx = append(ctx, idCtxDomain...)
+	ctx = append(ctx, profileID, ephemAlgID)
+	ctx = append(ctx, ipkHash[:]...)
+	ctx = appendLenPrefixed(ctx, nymEID)
+	ctx = appendLenPrefixed(ctx, nymRH)
+	ctx = appendLenPrefixed(ctx, epk)
+
+	return ctx
+}
+
+// ctxSigLen is the exact byte length of the FIPS 204 ML-DSA signature context.
+const ctxSigLen = len(sigDomain) + 2 + sha256.Size + sha256.Size
+
+// ctxSig builds the 89-byte FIPS 204 ML-DSA signature context (<= 255 B):
+//
+//	"panurus/pqidemix/sig/v1" || byte(profileID) || byte(ephemAlgID) ||
+//	SHA-256(ipk) || SHA-256(nymEID || nymRH)
+func ctxSig(profileID, ephemAlgID uint8, ipk, nymEID, nymRH []byte) []byte {
+	return ctxSigHashed(profileID, ephemAlgID, sha256.Sum256(ipk), nymEID, nymRH)
+}
+
+func ctxSigHashedInto(dst *[ctxSigLen]byte, profileID, ephemAlgID uint8, ipkHash [32]byte, nymEID, nymRH []byte) []byte {
+	nh := sha256.New()
+	nh.Write(nymEID)
+	nh.Write(nymRH)
+	var nymHash [32]byte
+	nh.Sum(nymHash[:0])
+
+	off := copy(dst[:], sigDomain)
+	dst[off] = profileID
+	dst[off+1] = ephemAlgID
+	off += 2
+	off += copy(dst[off:], ipkHash[:])
+	off += copy(dst[off:], nymHash[:])
+
+	return dst[:off]
+}
+
+func ctxSigHashed(profileID, ephemAlgID uint8, ipkHash [32]byte, nymEID, nymRH []byte) []byte {
+	var buf [ctxSigLen]byte
+	ctxSigHashedInto(&buf, profileID, ephemAlgID, ipkHash, nymEID, nymRH)
+
+	return append([]byte(nil), buf[:]...)
+}
+
+// signerInfoAD computes the canonical length-prefixed additional data for the
+// AES-256-GCM encrypted ephemeral seed in SignerInfo:
+//
+//	SHA-256("panurus/pqidemix/signerinfo/ad/v1" || len32(nymEID) || nymEID ||
+//	byte(profileID) || byte(ephemAlgID) || len32(epk) || epk ||
+//	len32(nymRH) || nymRH || len32(pres) || pres)
+func signerInfoAD(nymEID []byte, profileID, ephemAlgID uint8, epk, nymRH, pres []byte) []byte {
+	h := sha256.New()
+	h.Write([]byte(signerInfoADDomain))
+	writeLenPrefixed(h.Write, nymEID)
+	h.Write([]byte{profileID, ephemAlgID})
+	writeLenPrefixed(h.Write, epk)
+	writeLenPrefixed(h.Write, nymRH)
+	writeLenPrefixed(h.Write, pres)
+
+	return h.Sum(nil)
+}
+
+// secretKeyIdentifier is the identifier of the wallet secret in the keystore.
+func secretKeyIdentifier(ipk, usk []byte) []byte {
+	h := sha256.New()
+	h.Write([]byte(skiDomain))
+	h.Write(ipk)
+	h.Write(usk)
+
+	return h.Sum(nil)
+}
+
+// signerInfoKey derives the key that encrypts the signer infos of a wallet at
+// rest from the wallet secret (usk and the user state), bound to the issuer.
+func signerInfoKey(ipk, secret []byte) ([]byte, error) {
+	salt := sha256.Sum256(ipk)
+
+	return hkdf.Key(sha256.New, secret, salt[:], signerInfoKeyDomain, signerInfoKeyLen)
+}

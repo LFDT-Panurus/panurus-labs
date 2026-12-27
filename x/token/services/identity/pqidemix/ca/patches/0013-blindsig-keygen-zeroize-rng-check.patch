@@ -1,0 +1,51 @@
+From: Panurus maintainers
+Subject: [PATCH 13/13] blindsig: check OS RNG init and wipe falcon_keygen temporaries
+
+1. Check the return value of shake256_init_prng_from_system(&rng) in both
+   falcon_keygen and falcon_preimage_sample_chk so OS entropy failure never
+   proceeds with an uninitialized stack RNG state.
+2. Zeroize shake256_context rng and tmpkg in falcon_keygen before returning
+   (or exiting on error), matching falcon_check_keypair and
+   falcon_preimage_sample_chk.
+
+Panurus-local patch, applied by `make pqidemix-ca-install` (pqidemix.mk).
+
+diff --git a/src/blindsig.c b/src/blindsig.c
+index 1111111..2222222 100644
+--- a/src/blindsig.c
++++ b/src/blindsig.c
+@@ -47,15 +47,23 @@ falcon_keygen (uint8_t sk[PRIVKEYLEN], uint8_t pk[PUBKEYLEN])
+   uint8_t tmpkg[TMPKGLEN];
+   int r;
+ 
+-  shake256_init_prng_from_system (&rng);
++  if (shake256_init_prng_from_system (&rng) != 0)
++    {
++      fprintf (stderr, "falcon keygen: system RNG init failed.\n");
++      exit (EXIT_FAILURE);
++    }
+ 
+   r = falcon_keygen_make (&rng, SIGNER_LOGN, (void *)sk, PRIVKEYLEN,
+                           (void *)pk, PUBKEYLEN, tmpkg, TMPKGLEN);
++  bytes_clear ((uint8_t *)&rng, sizeof (rng));
++  bytes_clear (tmpkg, sizeof (tmpkg));
+   if (r != 0)
+     {
++      bytes_clear (sk, PRIVKEYLEN);
+       fprintf (stderr, "falcon keygen failed: %d.\n", r);
+       exit (EXIT_FAILURE);
+     }
++  return;
+ }
+ 
+ /*
+@@ -174,7 +182,8 @@ falcon_preimage_sample_chk (int16_t s1[DEG_], int16_t s2[DEG_],
+   unsigned oldcw;
+   int u, rv = -1;
+ 
+-  shake256_init_prng_from_system (&rng);
++  if (shake256_init_prng_from_system (&rng) != 0)
++    return -1;
+ 
+   if (_falcon_decode_privkey (f, g, F, G, sk, tmp) != 0)
+     goto err;

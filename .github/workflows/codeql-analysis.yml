@@ -63,7 +63,10 @@ jobs:
         shell: bash
         run: |
           make lazer-install
-          cd x/token/services/identity/lazer && go build -o /dev/null ./...
+          (cd x/token/services/identity/lazer && go build -o /dev/null ./...)
+          (cd x/token/services/identity/pqidemix && CGO_ENABLED=0 go build -o /dev/null ./...)
+          make pqidemix-ca-install
+          (cd x/token/services/identity/pqidemix/ca && go build -o /dev/null ./...)
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6

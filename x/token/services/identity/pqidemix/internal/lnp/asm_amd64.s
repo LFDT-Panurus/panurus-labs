@@ -1,0 +1,795 @@
+//go:build amd64 && !purego
+
+/*
+Copyright IBM Corp. All Rights Reserved.
+
+SPDX-License-Identifier: Apache-2.0
+*/
+
+#include "textflag.h"
+
+// Registers reserved across MONTMUL52 / CT_BFLY / GS_BFLY macros:
+//   Z28 = broadcast(p)
+//   Z29 = broadcast(pinvNeg52)
+//   Z24, Z25, Z26, Z27 = scratch registers
+
+// MONTMUL52(A, B, DST) computes DST = (A * B * 2^-52) mod p in [0, p)
+// for 8 lanes in [0, p), p < 2^50, using AVX-512IFMA.
+// Clobbers Z24, Z25, Z26, Z27. DST may alias A or B.
+#define MONTMUL52(A, B, DST) \
+	VPXORQ      Z24, Z24, Z24 \
+	VPXORQ      Z25, Z25, Z25 \
+	VPMADD52LUQ A, B, Z24 \
+	VPMADD52HUQ A, B, Z25 \
+	VPXORQ      Z26, Z26, Z26 \
+	VPMADD52LUQ Z24, Z29, Z26 \
+	VPMADD52LUQ Z26, Z28, Z24 \
+	VPSRLQ      $52, Z24, Z24 \
+	VPADDQ      Z24, Z25, Z25 \
+	VPMADD52HUQ Z26, Z28, Z25 \
+	VPSUBQ      Z28, Z25, Z27 \
+	VPMINUQ     Z27, Z25, DST
+
+// CT_BFLY(U, V, ROOT) computes Cooley-Tukey butterfly in place:
+//   T = montMul52(ROOT, V)
+//   U' = (U + T) mod p
+//   V' = (U - T) mod p
+// Clobbers Z23, Z24, Z25, Z26, Z27.
+#define CT_BFLY(U, V, ROOT) \
+	MONTMUL52(ROOT, V, Z23) \
+	VPADDQ  Z23, U, Z24 \
+	VPSUBQ  Z28, Z24, Z25 \
+	VPSUBQ  Z23, U, Z26 \
+	VPADDQ  Z28, Z26, Z27 \
+	VPMINUQ Z25, Z24, U \
+	VPMINUQ Z27, Z26, V
+
+// GS_BFLY(U, V, NEGROOT) computes Gentleman-Sande butterfly in place:
+//   U' = (U + V) mod p
+//   V' = montMul52(NEGROOT, (U - V) mod p)
+// Clobbers Z23, Z24, Z25, Z26, Z27.
+#define GS_BFLY(U, V, NEGROOT) \
+	VPADDQ  V, U, Z24 \
+	VPSUBQ  Z28, Z24, Z25 \
+	VPSUBQ  V, U, Z26 \
+	VPADDQ  Z28, Z26, Z27 \
+	VPMINUQ Z25, Z24, U \
+	VPMINUQ Z27, Z26, Z23 \
+	MONTMUL52(NEGROOT, Z23, V)
+
+// TRANSPOSE8X8 transposes the 8x8 matrix of uint64 in Z0..Z7 in place.
+// Clobbers Z8..Z23.
+#define TRANSPOSE8X8 \
+	VPUNPCKLQDQ Z1, Z0, Z8 \
+	VPUNPCKHQDQ Z1, Z0, Z9 \
+	VPUNPCKLQDQ Z3, Z2, Z10 \
+	VPUNPCKHQDQ Z3, Z2, Z11 \
+	VPUNPCKLQDQ Z5, Z4, Z12 \
+	VPUNPCKHQDQ Z5, Z4, Z13 \
+	VPUNPCKLQDQ Z7, Z6, Z14 \
+	VPUNPCKHQDQ Z7, Z6, Z15 \
+	VSHUFI64X2  $0x88, Z10, Z8, Z16 \
+	VSHUFI64X2  $0xDD, Z10, Z8, Z18 \
+	VSHUFI64X2  $0x88, Z14, Z12, Z20 \
+	VSHUFI64X2  $0xDD, Z14, Z12, Z22 \
+	VSHUFI64X2  $0x88, Z11, Z9, Z17 \
+	VSHUFI64X2  $0xDD, Z11, Z9, Z19 \
+	VSHUFI64X2  $0x88, Z15, Z13, Z21 \
+	VSHUFI64X2  $0xDD, Z15, Z13, Z23 \
+	VSHUFI64X2  $0x88, Z20, Z16, Z0 \
+	VSHUFI64X2  $0xDD, Z20, Z16, Z4 \
+	VSHUFI64X2  $0x88, Z22, Z18, Z2 \
+	VSHUFI64X2  $0xDD, Z22, Z18, Z6 \
+	VSHUFI64X2  $0x88, Z21, Z17, Z1 \
+	VSHUFI64X2  $0xDD, Z21, Z17, Z5 \
+	VSHUFI64X2  $0x88, Z23, Z19, Z3 \
+	VSHUFI64X2  $0xDD, Z23, Z19, Z7
+
+// func crtPolyMACIFMA(acc, a, b *[D]int64, p, pinvNeg52 uint64)
+TEXT ·crtPolyMACIFMA(SB), NOSPLIT, $0-40
+	MOVQ acc+0(FP), DI
+	MOVQ a+8(FP), SI
+	MOVQ b+16(FP), DX
+
+	VPBROADCASTQ p+24(FP), Z28
+	VPBROADCASTQ pinvNeg52+32(FP), Z29
+
+	XORQ CX, CX
+
+mac_loop:
+	VMOVDQU64 (SI)(CX*1), Z0
+	VMOVDQU64 (DX)(CX*1), Z1
+	VMOVDQU64 (DI)(CX*1), Z2
+
+	MONTMUL52(Z0, Z1, Z3)
+
+	VPADDQ    Z3, Z2, Z4
+	VPSUBQ    Z28, Z4, Z5
+	VPMINUQ   Z5, Z4, Z4
+	VMOVDQU64 Z4, (DI)(CX*1)
+
+	ADDQ $64, CX
+	CMPQ CX, $512
+	JL   mac_loop
+
+	VZEROUPPER
+	RET
+
+// func nttForwardIFMA(c *[D]int64, tbl *nttFwdTable52)
+TEXT ·nttForwardIFMA(SB), NOSPLIT, $0-16
+	MOVQ c+0(FP), DI
+	MOVQ tbl+8(FP), SI
+
+	VPBROADCASTQ 0(SI), Z28   // p
+	VPBROADCASTQ 8(SI), Z29   // pinvNeg52
+	VPBROADCASTQ 16(SI), Z30  // R2_52
+
+	// Load 64 coefficients into Z0..Z7 and convert to 52-bit Montgomery domain.
+	VMOVDQU64 0(DI), Z0
+	VMOVDQU64 64(DI), Z1
+	VMOVDQU64 128(DI), Z2
+	VMOVDQU64 192(DI), Z3
+	VMOVDQU64 256(DI), Z4
+	VMOVDQU64 320(DI), Z5
+	VMOVDQU64 384(DI), Z6
+	VMOVDQU64 448(DI), Z7
+
+	MONTMUL52(Z0, Z30, Z0)
+	MONTMUL52(Z1, Z30, Z1)
+	MONTMUL52(Z2, Z30, Z2)
+	MONTMUL52(Z3, Z30, Z3)
+	MONTMUL52(Z4, Z30, Z4)
+	MONTMUL52(Z5, Z30, Z5)
+	MONTMUL52(Z6, Z30, Z6)
+	MONTMUL52(Z7, Z30, Z7)
+
+	// Stage 1 (length = 32): S1 at offset 24
+	VPBROADCASTQ 24(SI), Z30
+	CT_BFLY(Z0, Z4, Z30)
+	CT_BFLY(Z1, Z5, Z30)
+	CT_BFLY(Z2, Z6, Z30)
+	CT_BFLY(Z3, Z7, Z30)
+
+	// Stage 2 (length = 16): S2[0..1] at offset 32, 40
+	VPBROADCASTQ 32(SI), Z30
+	CT_BFLY(Z0, Z2, Z30)
+	CT_BFLY(Z1, Z3, Z30)
+	VPBROADCASTQ 40(SI), Z30
+	CT_BFLY(Z4, Z6, Z30)
+	CT_BFLY(Z5, Z7, Z30)
+
+	// Stage 3 (length = 8): S3[0..3] at offset 48, 56, 64, 72
+	VPBROADCASTQ 48(SI), Z30
+	CT_BFLY(Z0, Z1, Z30)
+	VPBROADCASTQ 56(SI), Z30
+	CT_BFLY(Z2, Z3, Z30)
+	VPBROADCASTQ 64(SI), Z30
+	CT_BFLY(Z4, Z5, Z30)
+	VPBROADCASTQ 72(SI), Z30
+	CT_BFLY(Z6, Z7, Z30)
+
+	// 8x8 Transpose Z0..Z7
+	TRANSPOSE8X8
+
+	// Stage 4 (length = 4): S4 at offset 80
+	VMOVDQU64 80(SI), Z30
+	CT_BFLY(Z0, Z4, Z30)
+	CT_BFLY(Z1, Z5, Z30)
+	CT_BFLY(Z2, Z6, Z30)
+	CT_BFLY(Z3, Z7, Z30)
+
+	// Stage 5 (length = 2): S5a at offset 144, S5b at offset 208
+	VMOVDQU64 144(SI), Z30
+	CT_BFLY(Z0, Z2, Z30)
+	CT_BFLY(Z1, Z3, Z30)
+	VMOVDQU64 208(SI), Z30
+	CT_BFLY(Z4, Z6, Z30)
+	CT_BFLY(Z5, Z7, Z30)
+
+	// Stage 6 (length = 1): S6a..S6d at offsets 272, 336, 400, 464
+	VMOVDQU64 272(SI), Z30
+	CT_BFLY(Z0, Z1, Z30)
+	VMOVDQU64 336(SI), Z30
+	CT_BFLY(Z2, Z3, Z30)
+	VMOVDQU64 400(SI), Z30
+	CT_BFLY(Z4, Z5, Z30)
+	VMOVDQU64 464(SI), Z30
+	CT_BFLY(Z6, Z7, Z30)
+
+	// Store in transposed order (pointwise CRT ops are permutation-invariant).
+	VMOVDQU64 Z0, 0(DI)
+	VMOVDQU64 Z1, 64(DI)
+	VMOVDQU64 Z2, 128(DI)
+	VMOVDQU64 Z3, 192(DI)
+	VMOVDQU64 Z4, 256(DI)
+	VMOVDQU64 Z5, 320(DI)
+	VMOVDQU64 Z6, 384(DI)
+	VMOVDQU64 Z7, 448(DI)
+
+	VZEROUPPER
+	RET
+
+// func nttInverseScaledIFMA(out *[D]uint64, in *[D]int64, tbl *nttInvTable52, scaleConst uint64)
+TEXT ·nttInverseScaledIFMA(SB), NOSPLIT, $0-32
+	MOVQ out+0(FP), DI
+	MOVQ in+8(FP), DX
+	MOVQ tbl+16(FP), SI
+
+	VPBROADCASTQ 0(SI), Z28   // p
+	VPBROADCASTQ 8(SI), Z29   // pinvNeg52
+
+	// Load 64 elements in transposed order.
+	VMOVDQU64 0(DX), Z0
+	VMOVDQU64 64(DX), Z1
+	VMOVDQU64 128(DX), Z2
+	VMOVDQU64 192(DX), Z3
+	VMOVDQU64 256(DX), Z4
+	VMOVDQU64 320(DX), Z5
+	VMOVDQU64 384(DX), Z6
+	VMOVDQU64 448(DX), Z7
+
+	// Stage 1 (length = 1): S1a..S1d at offsets 16, 80, 144, 208
+	VMOVDQU64 16(SI), Z30
+	GS_BFLY(Z0, Z1, Z30)
+	VMOVDQU64 80(SI), Z30
+	GS_BFLY(Z2, Z3, Z30)
+	VMOVDQU64 144(SI), Z30
+	GS_BFLY(Z4, Z5, Z30)
+	VMOVDQU64 208(SI), Z30
+	GS_BFLY(Z6, Z7, Z30)
+
+	// Stage 2 (length = 2): S2a at offset 272, S2b at offset 336
+	VMOVDQU64 272(SI), Z30
+	GS_BFLY(Z0, Z2, Z30)
+	GS_BFLY(Z1, Z3, Z30)
+	VMOVDQU64 336(SI), Z30
+	GS_BFLY(Z4, Z6, Z30)
+	GS_BFLY(Z5, Z7, Z30)
+
+	// Stage 3 (length = 4): S3 at offset 400
+	VMOVDQU64 400(SI), Z30
+	GS_BFLY(Z0, Z4, Z30)
+	GS_BFLY(Z1, Z5, Z30)
+	GS_BFLY(Z2, Z6, Z30)
+	GS_BFLY(Z3, Z7, Z30)
+
+	// 8x8 Transpose back to standard coefficient order.
+	TRANSPOSE8X8
+
+	// Stage 4 (length = 8): S4[0..3] at offsets 464, 472, 480, 488
+	VPBROADCASTQ 464(SI), Z30
+	GS_BFLY(Z0, Z1, Z30)
+	VPBROADCASTQ 472(SI), Z30
+	GS_BFLY(Z2, Z3, Z30)
+	VPBROADCASTQ 480(SI), Z30
+	GS_BFLY(Z4, Z5, Z30)
+	VPBROADCASTQ 488(SI), Z30
+	GS_BFLY(Z6, Z7, Z30)
+
+	// Stage 5 (length = 16): S5[0..1] at offsets 496, 504
+	VPBROADCASTQ 496(SI), Z30
+	GS_BFLY(Z0, Z2, Z30)
+	GS_BFLY(Z1, Z3, Z30)
+	VPBROADCASTQ 504(SI), Z30
+	GS_BFLY(Z4, Z6, Z30)
+	GS_BFLY(Z5, Z7, Z30)
+
+	// Stage 6 (length = 32): S6 at offset 512
+	VPBROADCASTQ 512(SI), Z30
+	GS_BFLY(Z0, Z4, Z30)
+	GS_BFLY(Z1, Z5, Z30)
+	GS_BFLY(Z2, Z6, Z30)
+	GS_BFLY(Z3, Z7, Z30)
+
+	// Scale by scaleConst and leave 52-bit Montgomery domain.
+	VPBROADCASTQ scaleConst+24(FP), Z30
+	MONTMUL52(Z0, Z30, Z0)
+	MONTMUL52(Z1, Z30, Z1)
+	MONTMUL52(Z2, Z30, Z2)
+	MONTMUL52(Z3, Z30, Z3)
+	MONTMUL52(Z4, Z30, Z4)
+	MONTMUL52(Z5, Z30, Z5)
+	MONTMUL52(Z6, Z30, Z6)
+	MONTMUL52(Z7, Z30, Z7)
+
+	VMOVDQU64 Z0, 0(DI)
+	VMOVDQU64 Z1, 64(DI)
+	VMOVDQU64 Z2, 128(DI)
+	VMOVDQU64 Z3, 192(DI)
+	VMOVDQU64 Z4, 256(DI)
+	VMOVDQU64 Z5, 320(DI)
+	VMOVDQU64 Z6, 384(DI)
+	VMOVDQU64 Z7, 448(DI)
+
+	VZEROUPPER
+	RET
+
+// func szAcc4RowsFromBitsAVX512(acc0, acc1, acc2, acc3 *int64, pBits, nBits *byte, s0, s1, s2, s3 int64, nbytes int)
+// Fused BrandomK1 + 4-row accumulation: reads 1 byte of pBits and 1 byte of nBits
+// directly into AVX-512 opmasks K1 = p & ^n (+1) and K2 = n & ^p (-1).
+TEXT ·szAcc4RowsFromBitsAVX512(SB), NOSPLIT, $0-88
+	MOVQ acc0+0(FP), R8
+	MOVQ acc1+8(FP), R9
+	MOVQ acc2+16(FP), R10
+	MOVQ acc3+24(FP), R11
+	MOVQ pBits+32(FP), SI
+	MOVQ nBits+40(FP), DI
+	MOVQ nbytes+80(FP), R12
+	TESTQ R12, R12
+	JLE   bits_done
+
+	VPBROADCASTQ s0+48(FP), Z0
+	VPBROADCASTQ s1+56(FP), Z1
+	VPBROADCASTQ s2+64(FP), Z2
+	VPBROADCASTQ s3+72(FP), Z3
+
+	XORQ BX, BX               // byte index b = 0
+
+bits_loop:
+	MOVBLZX (SI)(BX*1), AX    // p byte
+	MOVBLZX (DI)(BX*1), DX    // n byte
+	MOVL    DX, CX
+	NOTL    CX
+	ANDL    AX, CX            // p & ^n -> +1 mask
+	KMOVB   CX, K1
+	NOTL    AX
+	ANDL    DX, AX            // n & ^p -> -1 mask
+	KMOVB   AX, K2
+
+	MOVQ BX, CX
+	SHLQ $6, CX               // byte offset = b * 64 (8 int64s)
+
+	VMOVDQU64 (R8)(CX*1), Z6
+	VPADDQ    Z0, Z6, K1, Z6
+	VPSUBQ    Z0, Z6, K2, Z6
+	VMOVDQU64 Z6, (R8)(CX*1)
+
+	VMOVDQU64 (R9)(CX*1), Z7
+	VPADDQ    Z1, Z7, K1, Z7
+	VPSUBQ    Z1, Z7, K2, Z7
+	VMOVDQU64 Z7, (R9)(CX*1)
+
+	VMOVDQU64 (R10)(CX*1), Z8
+	VPADDQ    Z2, Z8, K1, Z8
+	VPSUBQ    Z2, Z8, K2, Z8
+	VMOVDQU64 Z8, (R10)(CX*1)
+
+	VMOVDQU64 (R11)(CX*1), Z9
+	VPADDQ    Z3, Z9, K1, Z9
+	VPSUBQ    Z3, Z9, K2, Z9
+	VMOVDQU64 Z9, (R11)(CX*1)
+
+	INCQ BX
+	CMPQ BX, R12
+	JL   bits_loop
+
+	VZEROUPPER
+bits_done:
+	RET
+
+// func dotFromBitsAVX512(sFlat *int64, pBits, nBits *byte, nbytes int) int64
+// Fused BrandomK1 + dot product: computes sum_j (p_j - n_j) * sFlat[j].
+TEXT ·dotFromBitsAVX512(SB), NOSPLIT, $0-40
+	MOVQ sFlat+0(FP), R8
+	MOVQ pBits+8(FP), SI
+	MOVQ nBits+16(FP), DI
+	MOVQ nbytes+24(FP), R12
+	TESTQ R12, R12
+	JLE   dot_bits_zero
+
+	VPXORQ Z0, Z0, Z0
+	XORQ   BX, BX
+
+dot_bits_loop:
+	MOVBLZX (SI)(BX*1), AX
+	MOVBLZX (DI)(BX*1), DX
+	MOVL    DX, CX
+	NOTL    CX
+	ANDL    AX, CX
+	KMOVB   CX, K1
+	NOTL    AX
+	ANDL    DX, AX
+	KMOVB   AX, K2
+
+	MOVQ      BX, CX
+	SHLQ      $6, CX
+	VMOVDQU64 (R8)(CX*1), Z1
+	VPADDQ    Z1, Z0, K1, Z0
+	VPSUBQ    Z1, Z0, K2, Z0
+
+	INCQ BX
+	CMPQ BX, R12
+	JL   dot_bits_loop
+
+	// Horizontal sum of 8 int64 lanes in Z0.
+	VEXTRACTI64X4 $1, Z0, Y1
+	VPADDQ        Y1, Y0, Y0
+	VEXTRACTI128  $1, Y0, X1
+	VPADDQ        X1, X0, X0
+	VPSRLDQ       $8, X0, X1
+	VPADDQ        X1, X0, X0
+	MOVQ          X0, ret+32(FP)
+
+	VZEROUPPER
+	RET
+
+dot_bits_zero:
+	MOVQ $0, ret+32(FP)
+	RET
+
+// CRT_DOT_CHUNK(OFF, ZACC) accumulates a[OFF..OFF+63] * b[OFF..OFF+63] into ZACC.
+#define CRT_DOT_CHUNK(OFF, ZACC) \
+	VMOVDQU64 OFF(SI), Z8 \
+	VMOVDQU64 OFF(DX), Z9 \
+	MONTMUL52(Z8, Z9, Z10) \
+	VPADDQ    Z10, ZACC, Z11 \
+	VPSUBQ    Z28, Z11, Z12 \
+	VPMINUQ   Z12, Z11, ZACC
+
+// func crtPolyDotIFMA(acc *[D]int64, aBase, bBase *int64, n int, p, pinvNeg52 uint64)
+// Computes acc[j] = (acc[j] + sum_{k=0..n-1} montMul52(a[k][j], b[k][j])) mod p
+// where consecutive polynomials in a and b are separated by stride 1536 bytes (sizeof(CRTPoly)).
+TEXT ·crtPolyDotIFMA(SB), NOSPLIT, $0-48
+	MOVQ acc+0(FP), DI
+	MOVQ aBase+8(FP), SI
+	MOVQ bBase+16(FP), DX
+	MOVQ n+24(FP), CX
+
+	TESTQ CX, CX
+	JLE   dot_done
+
+	VPBROADCASTQ p+32(FP), Z28
+	VPBROADCASTQ pinvNeg52+40(FP), Z29
+
+	// Load acc[0..63] into Z0..Z7 once.
+	VMOVDQU64 0(DI), Z0
+	VMOVDQU64 64(DI), Z1
+	VMOVDQU64 128(DI), Z2
+	VMOVDQU64 192(DI), Z3
+	VMOVDQU64 256(DI), Z4
+	VMOVDQU64 320(DI), Z5
+	VMOVDQU64 384(DI), Z6
+	VMOVDQU64 448(DI), Z7
+
+dot_loop:
+	CRT_DOT_CHUNK(0, Z0)
+	CRT_DOT_CHUNK(64, Z1)
+	CRT_DOT_CHUNK(128, Z2)
+	CRT_DOT_CHUNK(192, Z3)
+	CRT_DOT_CHUNK(256, Z4)
+	CRT_DOT_CHUNK(320, Z5)
+	CRT_DOT_CHUNK(384, Z6)
+	CRT_DOT_CHUNK(448, Z7)
+
+	ADDQ $1536, SI
+	ADDQ $1536, DX
+	DECQ CX
+	JNZ  dot_loop
+
+	// Store acc[0..63] back once.
+	VMOVDQU64 Z0, 0(DI)
+	VMOVDQU64 Z1, 64(DI)
+	VMOVDQU64 Z2, 128(DI)
+	VMOVDQU64 Z3, 192(DI)
+	VMOVDQU64 Z4, 256(DI)
+	VMOVDQU64 Z5, 320(DI)
+	VMOVDQU64 Z6, 384(DI)
+	VMOVDQU64 Z7, 448(DI)
+
+	VZEROUPPER
+dot_done:
+	RET
+
+// REDUCE_TO_P(Z) reduces 8 signed int64s in (-2p, 2p) into [0, p) using Z28=p, Z27=0.
+// Clobbers Z24, K1, K2.
+#define REDUCE_TO_P(Z) \
+	VPCMPQ  $1, Z27, Z, K1 \
+	VPADDQ  Z28, Z, K1, Z \
+	VPCMPQ  $1, Z27, Z, K1 \
+	VPADDQ  Z28, Z, K1, Z \
+	VPSUBQ  Z28, Z, Z24 \
+	VPMINUQ Z24, Z, Z \
+	VPSUBQ  Z28, Z, Z24 \
+	VPMINUQ Z24, Z, Z
+
+// func nttForwardFromPolyIFMA(dst *[D]int64, src *Poly, tbl *nttFwdTable52)
+// Reduces src[0..63] (each in (-2p, 2p)) mod p into [0, p), converts to 52-bit
+// Montgomery domain, runs forward 64-pt negacyclic NTT, and stores to dst.
+TEXT ·nttForwardFromPolyIFMA(SB), NOSPLIT, $0-24
+	MOVQ dst+0(FP), DI
+	MOVQ src+8(FP), DX
+	MOVQ tbl+16(FP), SI
+
+	VPBROADCASTQ 0(SI), Z28   // p
+	VPBROADCASTQ 8(SI), Z29   // pinvNeg52
+	VPBROADCASTQ 16(SI), Z30  // R2_52
+	VPXORQ       Z27, Z27, Z27 // zero
+
+	VMOVDQU64 0(DX), Z0
+	VMOVDQU64 64(DX), Z1
+	VMOVDQU64 128(DX), Z2
+	VMOVDQU64 192(DX), Z3
+	VMOVDQU64 256(DX), Z4
+	VMOVDQU64 320(DX), Z5
+	VMOVDQU64 384(DX), Z6
+	VMOVDQU64 448(DX), Z7
+
+	REDUCE_TO_P(Z0)
+	REDUCE_TO_P(Z1)
+	REDUCE_TO_P(Z2)
+	REDUCE_TO_P(Z3)
+	REDUCE_TO_P(Z4)
+	REDUCE_TO_P(Z5)
+	REDUCE_TO_P(Z6)
+	REDUCE_TO_P(Z7)
+
+	MONTMUL52(Z0, Z30, Z0)
+	MONTMUL52(Z1, Z30, Z1)
+	MONTMUL52(Z2, Z30, Z2)
+	MONTMUL52(Z3, Z30, Z3)
+	MONTMUL52(Z4, Z30, Z4)
+	MONTMUL52(Z5, Z30, Z5)
+	MONTMUL52(Z6, Z30, Z6)
+	MONTMUL52(Z7, Z30, Z7)
+
+	// Stage 1 (length = 32): S1 at offset 24
+	VPBROADCASTQ 24(SI), Z30
+	CT_BFLY(Z0, Z4, Z30)
+	CT_BFLY(Z1, Z5, Z30)
+	CT_BFLY(Z2, Z6, Z30)
+	CT_BFLY(Z3, Z7, Z30)
+
+	// Stage 2 (length = 16): S2[0..1] at offset 32, 40
+	VPBROADCASTQ 32(SI), Z30
+	CT_BFLY(Z0, Z2, Z30)
+	CT_BFLY(Z1, Z3, Z30)
+	VPBROADCASTQ 40(SI), Z30
+	CT_BFLY(Z4, Z6, Z30)
+	CT_BFLY(Z5, Z7, Z30)
+
+	// Stage 3 (length = 8): S3[0..3] at offset 48, 56, 64, 72
+	VPBROADCASTQ 48(SI), Z30
+	CT_BFLY(Z0, Z1, Z30)
+	VPBROADCASTQ 56(SI), Z30
+	CT_BFLY(Z2, Z3, Z30)
+	VPBROADCASTQ 64(SI), Z30
+	CT_BFLY(Z4, Z5, Z30)
+	VPBROADCASTQ 72(SI), Z30
+	CT_BFLY(Z6, Z7, Z30)
+
+	// 8x8 Transpose Z0..Z7
+	TRANSPOSE8X8
+
+	// Stage 4 (length = 4): S4 at offset 80
+	VMOVDQU64 80(SI), Z30
+	CT_BFLY(Z0, Z4, Z30)
+	CT_BFLY(Z1, Z5, Z30)
+	CT_BFLY(Z2, Z6, Z30)
+	CT_BFLY(Z3, Z7, Z30)
+
+	// Stage 5 (length = 2): S5a at offset 144, S5b at offset 208
+	VMOVDQU64 144(SI), Z30
+	CT_BFLY(Z0, Z2, Z30)
+	CT_BFLY(Z1, Z3, Z30)
+	VMOVDQU64 208(SI), Z30
+	CT_BFLY(Z4, Z6, Z30)
+	CT_BFLY(Z5, Z7, Z30)
+
+	// Stage 6 (length = 1): S6a..S6d at offsets 272, 336, 400, 464
+	VMOVDQU64 272(SI), Z30
+	CT_BFLY(Z0, Z1, Z30)
+	VMOVDQU64 336(SI), Z30
+	CT_BFLY(Z2, Z3, Z30)
+	VMOVDQU64 400(SI), Z30
+	CT_BFLY(Z4, Z5, Z30)
+	VMOVDQU64 464(SI), Z30
+	CT_BFLY(Z6, Z7, Z30)
+
+	VMOVDQU64 Z0, 0(DI)
+	VMOVDQU64 Z1, 64(DI)
+	VMOVDQU64 Z2, 128(DI)
+	VMOVDQU64 Z3, 192(DI)
+	VMOVDQU64 Z4, 256(DI)
+	VMOVDQU64 Z5, 320(DI)
+	VMOVDQU64 Z6, 384(DI)
+	VMOVDQU64 Z7, 448(DI)
+
+	VZEROUPPER
+	RET
+
+// func polyAddQAVX512(dst, a, b *Poly, q, qHalf int64)
+// Computes dst[i] = redC(a[i] + b[i], q) for |a[i]|, |b[i]| <= qHalf (branchless AVX-512).
+TEXT ·polyAddQAVX512(SB), NOSPLIT, $0-40
+	MOVQ dst+0(FP), DI
+	MOVQ a+8(FP), SI
+	MOVQ b+16(FP), DX
+	VPBROADCASTQ q+24(FP), Z28
+	VPBROADCASTQ qHalf+32(FP), Z29
+	VPXORQ       Z30, Z30, Z30
+	VPSUBQ       Z29, Z30, Z30  // -qHalf
+
+	XORQ CX, CX
+addq_loop:
+	VMOVDQU64 (SI)(CX*1), Z0
+	VMOVDQU64 (DX)(CX*1), Z1
+	VPADDQ    Z1, Z0, Z0
+	// If Z0 > qHalf (i.e. qHalf < Z0): Z0 -= q
+	VPCMPQ    $1, Z0, Z29, K1
+	VPSUBQ    Z28, Z0, K1, Z0
+	// If Z0 < -qHalf: Z0 += q
+	VPCMPQ    $1, Z30, Z0, K2
+	VPADDQ    Z28, Z0, K2, Z0
+	VMOVDQU64 Z0, (DI)(CX*1)
+	ADDQ      $64, CX
+	CMPQ      CX, $512
+	JL        addq_loop
+
+	VZEROUPPER
+	RET
+
+// func polySubQAVX512(dst, a, b *Poly, q, qHalf int64)
+// Computes dst[i] = redC(a[i] - b[i], q) for |a[i]|, |b[i]| <= qHalf (branchless AVX-512).
+TEXT ·polySubQAVX512(SB), NOSPLIT, $0-40
+	MOVQ dst+0(FP), DI
+	MOVQ a+8(FP), SI
+	MOVQ b+16(FP), DX
+	VPBROADCASTQ q+24(FP), Z28
+	VPBROADCASTQ qHalf+32(FP), Z29
+	VPXORQ       Z30, Z30, Z30
+	VPSUBQ       Z29, Z30, Z30  // -qHalf
+
+	XORQ CX, CX
+subq_loop:
+	VMOVDQU64 (SI)(CX*1), Z0
+	VMOVDQU64 (DX)(CX*1), Z1
+	VPSUBQ    Z1, Z0, Z0
+	VPCMPQ    $1, Z0, Z29, K1
+	VPSUBQ    Z28, Z0, K1, Z0
+	VPCMPQ    $1, Z30, Z0, K2
+	VPADDQ    Z28, Z0, K2, Z0
+	VMOVDQU64 Z0, (DI)(CX*1)
+	ADDQ      $64, CX
+	CMPQ      CX, $512
+	JL        subq_loop
+
+	VZEROUPPER
+	RET
+
+// func polyDiv2QAVX512(dst, src *Poly, q int64)
+// Computes dst[i] = src[i] * 2^-1 mod q in [-(q-1)/2, (q-1)/2] for |src[i]| < q.
+TEXT ·polyDiv2QAVX512(SB), NOSPLIT, $0-24
+	MOVQ dst+0(FP), DI
+	MOVQ src+8(FP), SI
+	VPBROADCASTQ q+16(FP), Z28
+	VPXORQ       Z29, Z29, Z29  // zero
+	MOVQ         $1, AX
+	VPBROADCASTQ AX, Z30        // 1
+
+	XORQ CX, CX
+div2q_loop:
+	VMOVDQU64 (SI)(CX*1), Z0
+	// K1 = (Z0 & 1) != 0 (odd)
+	VPTESTMQ  Z30, Z0, K1
+	// K2 = (0 < Z0) && odd -> subtract q
+	VPCMPQ    $1, Z0, Z29, K1, K2
+	// K3 = (Z0 <= 0) && odd -> add q (note 0 is even so Z0 < 0 when odd)
+	VPCMPQ    $2, Z29, Z0, K1, K3
+	VPSUBQ    Z28, Z0, K2, Z0
+	VPADDQ    Z28, Z0, K3, Z0
+	VPSRAQ    $1, Z0, Z0
+	VMOVDQU64 Z0, (DI)(CX*1)
+	ADDQ      $64, CX
+	CMPQ      CX, $512
+	JL        div2q_loop
+
+	VZEROUPPER
+	RET
+
+// crtP2CombineArgs layout (all 8-byte aligned):
+//   0:  Q           uint64
+//   8:  QInvNeg52   uint64
+//   16: QHalf       int64
+//   24: PModQ       int64
+//   32: P0, P1, P2  [3]int64
+//   56: P0H, P1H, P2H [3]int64
+//   80: PpMont52    [3]uint64
+//  104: InvPF64     [3]float64
+//
+// func crtCombineP2IFMA(dst *Poly, r0, r1, r2 *[D]uint64, args *crtP2CombineArgs)
+TEXT ·crtCombineP2IFMA(SB), NOSPLIT, $0-40
+	MOVQ dst+0(FP), DI
+	MOVQ r0+8(FP), R8
+	MOVQ r1+16(FP), R9
+	MOVQ r2+24(FP), R10
+	MOVQ args+32(FP), SI
+
+	VPBROADCASTQ 0(SI), Z28    // Q
+	VPBROADCASTQ 8(SI), Z29    // QInvNeg52
+	VPBROADCASTQ 16(SI), Z22   // QHalf
+	VPXORQ       Z21, Z21, Z21 // zero
+	VPSUBQ       Z22, Z21, Z20 // -QHalf
+	VPBROADCASTQ 24(SI), Z19   // PModQ
+
+	VPBROADCASTQ 32(SI), Z10   // P0
+	VPBROADCASTQ 40(SI), Z11   // P1
+	VPBROADCASTQ 48(SI), Z12   // P2
+	VPBROADCASTQ 56(SI), Z13   // P0Half
+	VPBROADCASTQ 64(SI), Z14   // P1Half
+	VPBROADCASTQ 72(SI), Z15   // P2Half
+
+	VPBROADCASTQ 80(SI), Z16   // PpMont52[0]
+	VPBROADCASTQ 88(SI), Z17   // PpMont52[1]
+	VPBROADCASTQ 96(SI), Z18   // PpMont52[2]
+
+	XORQ CX, CX
+
+crt_comb_loop:
+	// Center r0, r1, r2 mod p0, p1, p2 into x0 (Z0), x1 (Z1), x2 (Z2).
+	VMOVDQU64 (R8)(CX*1), Z0
+	VPCMPQ    $1, Z0, Z13, K1
+	VPSUBQ    Z10, Z0, K1, Z0
+
+	VMOVDQU64 (R9)(CX*1), Z1
+	VPCMPQ    $1, Z1, Z14, K1
+	VPSUBQ    Z11, Z1, K1, Z1
+
+	VMOVDQU64 (R10)(CX*1), Z2
+	VPCMPQ    $1, Z2, Z15, K1
+	VPSUBQ    Z12, Z2, K1, Z2
+
+	// Compute float64 z = x0*invP0 + x1*invP1 + x2*invP2 -> roundZ in Z6.
+	VCVTQQ2PD    Z0, Z3
+	VBROADCASTSD 104(SI), Z4
+	VMULPD       Z4, Z3, Z3
+	VCVTQQ2PD    Z1, Z5
+	VBROADCASTSD 112(SI), Z4
+	VFMADD231PD  Z4, Z5, Z3
+	VCVTQQ2PD    Z2, Z5
+	VBROADCASTSD 120(SI), Z4
+	VFMADD231PD  Z4, Z5, Z3
+	VCVTPD2QQ    Z3, Z6       // roundZ (exact: z is within 2^-15 of integer)
+
+	// Map x0, x1, x2 from (-Q/2, Q/2) to [0, Q): if x < 0, u = x + Q.
+	VPCMPQ $1, Z21, Z0, K1
+	VPADDQ Z28, Z0, K1, Z0
+	VPCMPQ $1, Z21, Z1, K1
+	VPADDQ Z28, Z1, K1, Z1
+	VPCMPQ $1, Z21, Z2, K1
+	VPADDQ Z28, Z2, K1, Z2
+
+	// sumModQ = (montMul52(u0, pp0) + montMul52(u1, pp1) + montMul52(u2, pp2)) mod Q.
+	MONTMUL52(Z0, Z16, Z3)
+	MONTMUL52(Z1, Z17, Z4)
+	VPADDQ  Z4, Z3, Z3
+	VPSUBQ  Z28, Z3, Z5
+	VPMINUQ Z5, Z3, Z3
+	MONTMUL52(Z2, Z18, Z4)
+	VPADDQ  Z4, Z3, Z3
+	VPSUBQ  Z28, Z3, Z5
+	VPMINUQ Z5, Z3, Z3
+
+	// val = sumModQ - roundZ * PModQ, then center into [-QHalf, QHalf].
+	VPMULLQ Z19, Z6, Z6
+	VPSUBQ  Z6, Z3, Z3
+
+	// Center val (|val| < 2*Q): at most 2 adjustments in either direction.
+	VPCMPQ $1, Z3, Z22, K1
+	VPSUBQ Z28, Z3, K1, Z3
+	VPCMPQ $1, Z3, Z22, K1
+	VPSUBQ Z28, Z3, K1, Z3
+	VPCMPQ $1, Z20, Z3, K1
+	VPADDQ Z28, Z3, K1, Z3
+	VPCMPQ $1, Z20, Z3, K1
+	VPADDQ Z28, Z3, K1, Z3
+
+	VMOVDQU64 Z3, (DI)(CX*1)
+
+	ADDQ $64, CX
+	CMPQ CX, $512
+	JL   crt_comb_loop
+
+	VZEROUPPER
+	RET
+
+
+

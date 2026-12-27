@@ -5,6 +5,7 @@
 
 go.work
 /.lazer/
+/.pqidemix-lazer/
 go.work.sum
 /.antigravitycli/
 /site/

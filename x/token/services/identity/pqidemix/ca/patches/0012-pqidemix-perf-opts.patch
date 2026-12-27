@@ -1,0 +1,1140 @@
+From: Panurus maintainers
+Subject: [PATCH 12/12] pqidemix: AES-CTR key-schedule reuse, branchless JL, statement cache
+
+Performance optimizations for pqidemix linear proof generation and verification,
+portable across amd64 and arm64 (and RNG_AES256CTR / RNG_SHAKE128):
+
+1. AES-256-CTR key-schedule reuse (_aes256ctr_set_nonce, _rng_reinit_dom) and
+   4-block parallel AES-CTR stream on ARMv8 crypto extensions (aes256_4x).
+   Avoids 512 redundant AES-256 key expansions per proof/verification in the
+   256-row JL matrix expansions for z3 and z4.
+2. Fast branchless k=1 binomial sampler (_brandom_k1_state) and branchless JL
+   accumulation in ___schwartz_zippel_accumulate_z4,
+   ___schwartz_zippel_accumulate_z3, and __lnp_tbox_compute_z34, using int64_t
+   accumulators when q < 2^55 (eliminating 50%-mispredicted branches and
+   enabling auto-vectorization on both amd64 and arm64).
+3. Read-only linear statement cache API (lin_stmt_cache_t, lin_stmt_cache_init,
+   lin_stmt_cache_clear, lin_verifier_set_statement_cached): precomputes Ds
+   (and Dm if l > 0) reduced mod q, their automorphisms oDs/oDm in the CRT
+   domain, and the partial SHAKE128 state after absorbing Ds (and Dm). The
+   cache is strictly read-only and safe to share across concurrent verifiers;
+   each verification only updates u from t and resumes SHAKE128 from the
+   snapshot (handling nrev >= 0).
+
+All proofs, transcripts, and verification results are bit-for-bit identical.
+
+Panurus-local patch, applied by `make pqidemix-install` (pqidemix.mk).
+
+diff --git a/src/aes256ctr.h b/src/aes256ctr.h
+index 9c1b5b4..8f2d3a1 100644
+--- a/src/aes256ctr.h
++++ b/src/aes256ctr.h
+@@ -8,6 +8,8 @@
+ 
+ static void _aes256ctr_init (aes256ctr_state_t state, const uint8_t key[32],
+                              const uint8_t nonce[16]);
++static void _aes256ctr_set_nonce (aes256ctr_state_t state,
++                                  const uint8_t nonce[16]);
+ static void _aes256ctr_stream (aes256ctr_state_t state, uint8_t *out,
+                                size_t outlen);
+ static void _aes256ctr_clear (aes256ctr_state_t state);
+diff --git a/src/aes256ctr.c b/src/aes256ctr.c
+index 47d19b5..d2e4c9a 100644
+--- a/src/aes256ctr.c
++++ b/src/aes256ctr.c
+@@ -161,6 +161,41 @@ aes256 (aes256ctr_state_t state, unsigned char *out, const unsigned char *in)
+ #endif
+ }
+ 
++#if defined(__ARM_FEATURE_AES)
++/* Encrypt 4 counter blocks in parallel using ARMv8 AES instructions (panurus
++   patch). */
++static void
++aes256_4x (aes256ctr_state_t state, unsigned char *out,
++           const unsigned char n0[16], const unsigned char n1[16],
++           const unsigned char n2[16], const unsigned char n3[16])
++{
++  uint8x16_t b0 = vld1q_u8 (n0);
++  uint8x16_t b1 = vld1q_u8 (n1);
++  uint8x16_t b2 = vld1q_u8 (n2);
++  uint8x16_t b3 = vld1q_u8 (n3);
++  int r;
++
++  for (r = 0; r < 13; ++r)
++    {
++      uint8x16_t rk = vld1q_u8 (state->rkeys[r]);
++      b0 = vaesmcq_u8 (vaeseq_u8 (b0, rk));
++      b1 = vaesmcq_u8 (vaeseq_u8 (b1, rk));
++      b2 = vaesmcq_u8 (vaeseq_u8 (b2, rk));
++      b3 = vaesmcq_u8 (vaeseq_u8 (b3, rk));
++    }
++  uint8x16_t rk13 = vld1q_u8 (state->rkeys[13]);
++  uint8x16_t rk14 = vld1q_u8 (state->rkeys[14]);
++  b0 = veorq_u8 (vaeseq_u8 (b0, rk13), rk14);
++  b1 = veorq_u8 (vaeseq_u8 (b1, rk13), rk14);
++  b2 = veorq_u8 (vaeseq_u8 (b2, rk13), rk14);
++  b3 = veorq_u8 (vaeseq_u8 (b3, rk13), rk14);
++  vst1q_u8 (out, b0);
++  vst1q_u8 (out + 16, b1);
++  vst1q_u8 (out + 32, b2);
++  vst1q_u8 (out + 48, b3);
++}
++#endif
++
+ static void
+ _aes256ctr_init (aes256ctr_state_t state, const uint8_t key[32],
+                  const uint8_t nonce[16])
+@@ -203,6 +238,16 @@ _aes256ctr_init (aes256ctr_state_t state, const uint8_t key[32],
+       state->rkeys[j / 4][(j % 4) * 4 + i] = state->expanded[i][j];
+ }
+ 
++/* Reset nonce and stream cache while reusing the expanded key schedule
++   (panurus patch). */
++static void
++_aes256ctr_set_nonce (aes256ctr_state_t state, const uint8_t nonce[16])
++{
++  state->cache_ptr = NULL;
++  state->nbytes = 0;
++  memcpy (state->nonce, nonce, 16);
++}
++
+ static void
+ _aes256ctr_stream (aes256ctr_state_t state, uint8_t *out, size_t outlen)
+ {
+@@ -217,6 +262,23 @@ _aes256ctr_stream (aes256ctr_state_t state, uint8_t *out, size_t outlen)
+   out += len;
+   outlen -= len;
+ 
++#if defined(__ARM_FEATURE_AES)
++  while (outlen >= 64)
++    {
++      uint8_t n0[16], n1[16], n2[16], n3[16];
++      memcpy (n0, state->nonce, 16);
++      incbe (state->nonce);
++      memcpy (n1, state->nonce, 16);
++      incbe (state->nonce);
++      memcpy (n2, state->nonce, 16);
++      incbe (state->nonce);
++      memcpy (n3, state->nonce, 16);
++      incbe (state->nonce);
++      aes256_4x (state, out, n0, n1, n2, n3);
++      out += 64;
++      outlen -= 64;
++    }
++#endif
+   while (outlen >= 16)
+     {
+       aes256 (state, out, state->nonce);
+diff --git a/src/aes256ctr-amd64.c b/src/aes256ctr-amd64.c
+index 8e1a32c..7c4d19f 100644
+--- a/src/aes256ctr-amd64.c
++++ b/src/aes256ctr-amd64.c
+@@ -257,6 +257,23 @@ _aes256ctr_init (aes256ctr_state_t state, const uint8_t key[32],
+       = BSWAP64 ((*(unsigned long long *)&nonce[0]));
+ }
+ 
++/* Reset nonce and stream cache while reusing the expanded AES-NI key schedule
++   (panurus patch). */
++static void
++_aes256ctr_set_nonce (aes256ctr_state_t state, const uint8_t nonce[16])
++{
++  uint64_t n0, n1;
++
++  state->cache_ptr = NULL;
++  state->nbytes = 0;
++  memcpy (&n0, nonce, 8);
++  memcpy (&n1, nonce + 8, 8);
++  n0 = BSWAP64 (n0);
++  n1 = BSWAP64 (n1);
++  memcpy (&state->n2[0], &n0, 8);
++  memcpy (&state->n2[8], &n1, 8);
++}
++
+ static void
+ _aes256ctr_stream (aes256ctr_state_t state, uint8_t *out, size_t outlen)
+ {
+diff --git a/src/rng.h b/src/rng.h
+index 2e94c8a..c1a7f02 100644
+--- a/src/rng.h
++++ b/src/rng.h
+@@ -4,6 +4,8 @@
+ 
+ static void _rng_init (rng_state_t state, const uint8_t seed[32],
+                        uint64_t dom);
++static void _rng_reinit_dom (rng_state_t state, const uint8_t seed[32],
++                             uint64_t dom);
+ static void _rng_urandom (rng_state_t state, uint8_t *out, size_t outlen);
+ static void _rng_clear (rng_state_t state);
+ 
+diff --git a/src/rng.c b/src/rng.c
+index 6f1a230..9d4c81e 100644
+--- a/src/rng.c
++++ b/src/rng.c
+@@ -40,6 +40,27 @@ _rng_init (rng_state_t state, const uint8_t seed[32], uint64_t dom)
+ #endif
+ }
+ 
++/* Re-key only the domain counter on an already-initialized rng_state_t with
++   the same seed, reusing the AES-256 key schedule (panurus patch). */
++static void
++_rng_reinit_dom (rng_state_t state, UNUSED const uint8_t seed[32],
++                 uint64_t dom)
++{
++  dom = htole64 (dom);
++
++#if RNG == RNG_SHAKE128
++  _shake128_init (state->state);
++  _shake128_absorb (state->state, seed, 32);
++  _shake128_absorb (state->state, (uint8_t *)&dom, sizeof (dom));
++#elif RNG == RNG_AES256CTR
++  {
++    uint64_t nonce[2] = { dom, 0 };
++
++    _aes256ctr_set_nonce (state->state, (uint8_t *)&nonce);
++  }
++#endif
++}
++
+ static void
+ _rng_urandom (rng_state_t state, uint8_t *out, size_t outlen)
+ {
+diff --git a/src/brandom.h b/src/brandom.h
+index 5c1d02a..8a4b21f 100644
+--- a/src/brandom.h
++++ b/src/brandom.h
+@@ -1,7 +1,10 @@
+ #ifndef BRANDOM_H
+ #define BRANDOM_H
++#include "lazer.h"
+ #include <stdint.h>
+ 
+ static void _brandom (int8_t *vec, unsigned int nelems, unsigned int k,
+                       const uint8_t seed[32], const uint64_t dom);
++static void _brandom_k1_state (int8_t *vec, unsigned int nelems,
++                               rng_state_t state);
+ #endif
+diff --git a/src/brandom.c b/src/brandom.c
+index 9e4b1a3..6f8c2d1 100644
+--- a/src/brandom.c
++++ b/src/brandom.c
+@@ -1,6 +1,51 @@
+ #include "lazer.h"
+ #include "rng.h"
+ 
++/* Branchless k=1 centered binomial sampler using an already-initialized RNG
++   stream (panurus patch). */
++static void
++_brandom_k1_state (int8_t *vec, unsigned int nelems, rng_state_t state)
++{
++  unsigned int outlen = CEIL (2 * nelems, 8);
++  uint8_t out[outlen];
++
++  _rng_urandom (state, out, outlen);
++
++  if ((nelems & 7) == 0)
++    {
++      const unsigned int half = nelems >> 3;
++      unsigned int b;
++
++      for (b = 0; b < half; b++)
++        {
++          const uint8_t p = out[b];
++          const uint8_t n = out[b + half];
++          int8_t *v = vec + (b << 3);
++
++          v[0] = (int8_t)((p & 1) - (n & 1));
++          v[1] = (int8_t)(((p >> 1) & 1) - ((n >> 1) & 1));
++          v[2] = (int8_t)(((p >> 2) & 1) - ((n >> 2) & 1));
++          v[3] = (int8_t)(((p >> 3) & 1) - ((n >> 3) & 1));
++          v[4] = (int8_t)(((p >> 4) & 1) - ((n >> 4) & 1));
++          v[5] = (int8_t)(((p >> 5) & 1) - ((n >> 5) & 1));
++          v[6] = (int8_t)(((p >> 6) & 1) - ((n >> 6) & 1));
++          v[7] = (int8_t)(((p >> 7) & 1) - ((n >> 7) & 1));
++        }
++    }
++  else
++    {
++      unsigned int i;
++
++      for (i = 0; i < nelems; i++)
++        {
++          const unsigned int q2 = (nelems + i) >> 3;
++          const unsigned int r2 = (nelems + i) & 7;
++          vec[i] = (int8_t)(((out[i >> 3] >> (i & 7)) & 1)
++                            - ((out[q2] >> r2) & 1));
++        }
++    }
++}
++
+ static void
+ _brandom (int8_t *vec, unsigned int nelems, unsigned int k,
+           const uint8_t seed[32], uint64_t dom)
+@@ -9,6 +54,14 @@ _brandom (int8_t *vec, unsigned int nelems, unsigned int k,
+   unsigned int i, j;
+   unsigned int outlen = CEIL (2 * k * nelems, 8);
+   uint8_t out[outlen];
++
++  if (k == 1)
++    {
++      _rng_init (state, seed, dom);
++      _brandom_k1_state (vec, nelems, state);
++      _rng_clear (state);
++      return;
++    }
+ 
+   _rng_init (state, seed, dom);
+   _rng_urandom (state, out, outlen);
+diff --git a/src/lazer-in2.h b/src/lazer-in2.h
+index a0498bb..f1c8e2d 100644
+--- a/src/lazer-in2.h
++++ b/src/lazer-in2.h
+@@ -690,6 +690,8 @@ typedef struct
+   int statement_arp_set;
+   /* A1, A2prime, Bprime are borrowed from a lin_pp_t (panurus patch) */
+   int pp_borrowed;
++  /* read-only statement cache for Ds/oDs/SHAKE128 (panurus patch) */
++  const struct _lin_stmt_cache_struct *stmt_cache;
+ } __lnp_state_struct;
+ typedef __lnp_state_struct __lnp_state_t[1];
+ typedef __lnp_state_struct *__lnp_state_ptr;
+@@ -1652,6 +1654,36 @@ void lin_pp_init (lin_pp_t pp, const uint8_t ppseed[32],
+ void lin_pp_clear (lin_pp_t pp);
+ void lin_prover_init_pp (lin_prover_state_t state, lin_pp_srcptr pp);
+ void lin_verifier_init_pp (lin_verifier_state_t state, lin_pp_srcptr pp);
++
++/*
++ * Read-only statement cache for linear matrix A (panurus patch): precomputes
++ * Ds (and Dm if l > 0) reduced mod q, their automorphisms oDs/oDm in the CRT
++ * domain, and the partial SHAKE128 state after absorbing Ds (and Dm). Once
++ * initialized by lin_stmt_cache_init, a lin_stmt_cache_t is strictly
++ * read-only and may be shared across concurrent verifiers via
++ * lin_verifier_set_statement_cached. A lin_stmt_cache_t must outlive any
++ * verifier that references it; release with lin_stmt_cache_clear.
++ */
++typedef struct _lin_stmt_cache_struct
++{
++  lin_params_srcptr params;
++  polymat_t Ds;
++  polymat_t oDs;
++  polymat_t Dm;
++  polymat_t oDm;
++  int has_Dm;
++  shake128_state_t hstate_Ds;
++} lin_stmt_cache_struct;
++typedef lin_stmt_cache_struct lin_stmt_cache_t[1];
++typedef lin_stmt_cache_struct *lin_stmt_cache_ptr;
++typedef const lin_stmt_cache_struct *lin_stmt_cache_srcptr;
++
++void lin_stmt_cache_init (lin_stmt_cache_t cache, polymat_t A,
++                          const lin_params_t params);
++void lin_stmt_cache_clear (lin_stmt_cache_t cache);
++void lin_verifier_set_statement_cached (lin_verifier_state_t state,
++                                        lin_stmt_cache_srcptr cache,
++                                        polyvec_t t);
+ void lin_verifier_init (lin_verifier_state_t state, const uint8_t ppseed[32],
+                         const lin_params_t params);
+ void lin_verifier_set_statement_A (lin_verifier_state_t state, polymat_t A);
+diff --git a/src/lin-proofs.c b/src/lin-proofs.c
+index b646437..e4c9a12 100644
+--- a/src/lin-proofs.c
++++ b/src/lin-proofs.c
+@@ -786,16 +786,20 @@ _lnp_tbox_prove (uint8_t hash[32], polyvec_t tB, polyvec_t h, poly_t c,
+   DEBUG_PRINTF (DEBUG_PRINT_FUNCTION_RETURN, "%s", "_lnp_tbox_prove end");
+ }
+ 
+-int
+-_lnp_tbox_verify (uint8_t hash[32], polyvec_t h, poly_t c, polyvec_t z1,
+-                  polyvec_t z21, polyvec_t hint, polyvec_t z3, polyvec_t z4,
+-                  polyvec_t tA1, polyvec_t tB, polymat_t A1, polymat_t A2prime,
+-                  polymat_t Bprime, const unsigned int *const *const Es,
+-                  const unsigned int *Es_nrows,
+-                  const unsigned int *const *const Em,
+-                  const unsigned int *Em_nrows, const unsigned int *const Ps,
+-                  const unsigned int Ps_nrows, polymat_t Ds, polymat_t Dm,
+-                  polyvec_t u, const lnp_tbox_params_t params)
++static int
++_lnp_tbox_verify_cached (uint8_t hash[32], polyvec_t h, poly_t c, polyvec_t z1,
++                         polyvec_t z21, polyvec_t hint, polyvec_t z3,
++                         polyvec_t z4, polyvec_t tA1, polyvec_t tB,
++                         polymat_t A1, polymat_t A2prime, polymat_t Bprime,
++                         const unsigned int *const *const Es,
++                         const unsigned int *Es_nrows,
++                         const unsigned int *const *const Em,
++                         const unsigned int *Em_nrows,
++                         const unsigned int *const Ps,
++                         const unsigned int Ps_nrows, polymat_t Ds,
++                         polymat_t Dm, polyvec_t u,
++                         const lnp_tbox_params_t params,
++                         polymat_ptr precomp_oDs, polymat_ptr precomp_oDm)
+ {
+   abdlop_params_srcptr tbox = params->tbox;
+   abdlop_params_srcptr quad_eval = params->quad_eval->quad_eval;
+@@ -838,7 +842,6 @@ _lnp_tbox_verify (uint8_t hash[32], polyvec_t h, poly_t c, polyvec_t z1,
+   uint8_t hashr[32]; /* cseed: seed of R, R' (panurus patch) */
+   polymat_t oDs;
+   polymat_t oDm;
+-  polyvec_t ou;
+   spolyvec_t u0, u1, u2;
+   spolymat_t t0, t1, t2;
+ 
+@@ -932,20 +935,15 @@ _lnp_tbox_verify (uint8_t hash[32], polyvec_t h, poly_t c, polyvec_t z1,
+     }
+ 
+   /* precompute automorphisms */
+-  if (Ds != NULL)
++  if (Ds != NULL && precomp_oDs == NULL)
+     {
+       polymat_alloc (oDs, Rq, nprime, m1);
+       polymat_auto (oDs, Ds);
+     }
+-  if (l > 0 && Dm != NULL)
++  if (l > 0 && Dm != NULL && precomp_oDm == NULL)
+     {
+       polymat_alloc (oDm, Rq, nprime, l);
+       polymat_auto (oDm, Dm);
+     }
+-  if (u != NULL)
+-    {
+-      polyvec_alloc (ou, Rq, nprime);
+-      polyvec_auto (ou, u);
+-    }
+ 
+   // allocate 2 eqs in beta,o(beta):
+@@ -1120,7 +1118,9 @@ _lnp_tbox_verify (uint8_t hash[32], polyvec_t h, poly_t c, polyvec_t z1,
+     {
+       ___schwartz_zippel_accumulate_z4 (
+           R2prime_sz, r1prime_sz, r0prime_sz, R2prime_sz2, r1prime_sz2,
+-          r0prime_sz2, R2t, r1t, r0t, Ds, Dm, u, oDs, oDm, z4, hash, hashr,
++          r0prime_sz2, R2t, r1t, r0t, Ds, Dm, u,
++          precomp_oDs != NULL ? precomp_oDs : oDs,
++          precomp_oDm != NULL ? precomp_oDm : oDm, z4, hash, hashr,
+           lambda * (2 * (d - 1) + 2 + Z), params, u0, u1, t0, t1);
+     }
+   STOPWATCH_STOP (stopwatch_lnp_tbox_verify_sz_z4);
+@@ -1211,12 +1211,10 @@ ret:
+   spolyvec_free (r1t);
+   poly_free (r0t);
+ 
+-  if (Ds != NULL)
++  if (Ds != NULL && precomp_oDs == NULL)
+     polymat_free (oDs);
+-  if (l > 0 && Dm != NULL)
++  if (l > 0 && Dm != NULL && precomp_oDm == NULL)
+     polymat_free (oDm);
+-  if (u != NULL)
+-    polyvec_free (ou);
+ 
+   spolyvec_free (u0);
+   spolyvec_free (u1);
+@@ -1229,6 +1227,23 @@ ret:
+   return b;
+ }
+ 
++int
++_lnp_tbox_verify (uint8_t hash[32], polyvec_t h, poly_t c, polyvec_t z1,
++                  polyvec_t z21, polyvec_t hint, polyvec_t z3, polyvec_t z4,
++                  polyvec_t tA1, polyvec_t tB, polymat_t A1, polymat_t A2prime,
++                  polymat_t Bprime, const unsigned int *const *const Es,
++                  const unsigned int *Es_nrows,
++                  const unsigned int *const *const Em,
++                  const unsigned int *Em_nrows, const unsigned int *const Ps,
++                  const unsigned int Ps_nrows, polymat_t Ds, polymat_t Dm,
++                  polyvec_t u, const lnp_tbox_params_t params)
++{
++  return _lnp_tbox_verify_cached (hash, h, c, z1, z21, hint, z3, z4, tA1, tB,
++                                  A1, A2prime, Bprime, Es, Es_nrows, Em,
++                                  Em_nrows, Ps, Ps_nrows, Ds, Dm, u, params,
++                                  NULL, NULL);
++}
++
+ static void
+ __lnp_tbox_compute_z34 (uint8_t hash[32], polyvec_t tB, polyvec_t z3,
+                         polyvec_t z4, polyvec_t s1, polyvec_t m, polyvec_t s2,
+@@ -1566,47 +1580,50 @@ __lnp_tbox_compute_z34 (uint8_t hash[32], polyvec_t tB, polyvec_t z3,
+ 
+           if (Rq->q->nlimbs == 1)
+             {
++              const unsigned int ncols = nex * d;
++              int64_t s3_i64[ncols];
+               int64_t sRs3coeff[256];
+               int64_t scoeff;
+               int_ptr iptr;
++              rng_state_t rstate;
+ 
+-              memset (sRs3coeff, 0, sizeof (sRs3coeff));
++              for (j = 0; j < ncols; j++)
++                s3_i64[j] = int_get_i64 (intvec_get_elem (s3coeffs, j));
+ 
++              _rng_init (rstate, cseed, 0);
+               for (i = 0; i < 256; i++)
+                 {
+-                  __expand_R_i (Ri, nex * d, i, cseed);
++                  int64_t acc = 0;
++                  if (i > 0)
++                    _rng_reinit_dom (rstate, cseed, i);
++                  _brandom_k1_state (Ri, ncols, rstate);
+ 
+-                  for (j = 0; j < nex * d; j++)
+-                    {
+-                      if (Ri[j] == 0)
+-                        {
+-                        }
+-                      else
+-                        {
+-                          ASSERT_ERR (Ri[j] == 1 || Ri[j] == -1);
+-
+-                          s3coeff = intvec_get_elem (s3coeffs, j);
+-                          scoeff = int_get_i64 (s3coeff);
+-
+-                          sRs3coeff[i] += Ri[j] * scoeff;
+-                        }
+-                    }
++                  for (j = 0; j < ncols; j++)
++                    acc += (int64_t)Ri[j] * s3_i64[j];
++                  sRs3coeff[i] = acc;
+                 }
++              _rng_clear (rstate);
++              bytes_clear ((uint8_t *)s3_i64, sizeof (s3_i64));
++
+               for (i = 0; i < 256; i++)
+                 {
+                   iptr = intvec_get_elem (z3coeffs, i);
+                   scoeff = int_get_i64 (iptr);
+                   scoeff += beta3 * sRs3coeff[i];
+                   int_set_i64 (iptr, scoeff);
+                 }
+             }
+           else
+             {
++              rng_state_t rstate;
++              _rng_init (rstate, cseed, 0);
+               for (i = 0; i < 256; i++)
+                 {
+                   Rs3coeff = intvec_get_elem (y3coeffs, i);
+ 
+-                  __expand_R_i (Ri, nex * d, i, cseed);
++                  if (i > 0)
++                    _rng_reinit_dom (rstate, cseed, i);
++                  _brandom_k1_state (Ri, nex * d, rstate);
+ 
+                   for (j = 0; j < nex * d; j++)
+                     {
+@@ -1627,6 +1644,7 @@ __lnp_tbox_compute_z34 (uint8_t hash[32], polyvec_t tB, polyvec_t z3,
+                         }
+                     }
+                 }
++              _rng_clear (rstate);
+               intvec_mul_sgn_self (y3coeffs, beta3);
+               intvec_add (z3coeffs, z3coeffs, y3coeffs);
+             }
+@@ -1645,47 +1663,50 @@ __lnp_tbox_compute_z34 (uint8_t hash[32], polyvec_t tB, polyvec_t z3,
+ 
+           if (Rq->q->nlimbs == 1)
+             {
++              const unsigned int ncols = nprime * d;
++              int64_t s4_i64[ncols];
+               int64_t sRs4coeff[256];
+               int64_t scoeff;
+               int_ptr iptr;
++              rng_state_t rstate;
+ 
+-              memset (sRs4coeff, 0, sizeof (sRs4coeff));
++              for (j = 0; j < ncols; j++)
++                s4_i64[j] = int_get_i64 (intvec_get_elem (s4coeffs, j));
+ 
++              _rng_init (rstate, cseed, 256);
+               for (i = 0; i < 256; i++)
+                 {
+-                  __expand_Rprime_i (Rprimei, nprime * d, i, cseed);
++                  int64_t acc = 0;
++                  if (i > 0)
++                    _rng_reinit_dom (rstate, cseed, 256 + i);
++                  _brandom_k1_state (Rprimei, ncols, rstate);
+ 
+-                  for (j = 0; j < nprime * d; j++)
+-                    {
+-                      if (Rprimei[j] == 0)
+-                        {
+-                        }
+-                      else
+-                        {
+-                          ASSERT_ERR (Rprimei[j] == 1 || Rprimei[j] == -1);
+-
+-                          s4coeff = intvec_get_elem (s4coeffs, j);
+-                          scoeff = int_get_i64 (s4coeff);
+-
+-                          sRs4coeff[i] += Rprimei[j] * scoeff;
+-                        }
+-                    }
++                  for (j = 0; j < ncols; j++)
++                    acc += (int64_t)Rprimei[j] * s4_i64[j];
++                  sRs4coeff[i] = acc;
+                 }
++              _rng_clear (rstate);
++              bytes_clear ((uint8_t *)s4_i64, sizeof (s4_i64));
++
+               for (i = 0; i < 256; i++)
+                 {
+                   iptr = intvec_get_elem (z4coeffs, i);
+                   scoeff = int_get_i64 (iptr);
+                   scoeff += beta4 * sRs4coeff[i];
+                   int_set_i64 (iptr, scoeff);
+                 }
+             }
+           else
+             {
++              rng_state_t rstate;
++              _rng_init (rstate, cseed, 256);
+               for (i = 0; i < 256; i++)
+                 {
+                   Rs4coeff = intvec_get_elem (y4coeffs, i);
+ 
+-                  __expand_Rprime_i (Rprimei, nprime * d, i, cseed);
++                  if (i > 0)
++                    _rng_reinit_dom (rstate, cseed, 256 + i);
++                  _brandom_k1_state (Rprimei, nprime * d, rstate);
+ 
+                   for (j = 0; j < nprime * d; j++)
+                     {
+@@ -1706,6 +1727,7 @@ __lnp_tbox_compute_z34 (uint8_t hash[32], polyvec_t tB, polyvec_t z3,
+                         }
+                     }
+                 }
++              _rng_clear (rstate);
+               intvec_mul_sgn_self (y4coeffs, beta4);
+               intvec_add (z4coeffs, z4coeffs, y4coeffs);
+             }
+@@ -3012,54 +3034,86 @@ ___schwartz_zippel_accumulate_z4 (
+   if (Rq->q->nlimbs == 1 && 1) // XXX add condition on q
+     {
+       const limb_t sq = Rq->q->limbs[0];
+-      __int128 svR[lambda * nprime * d];
+-      __int128 *sacc;
+-      int64_t schal;
+-
+-      memset (&svR, 0, sizeof (svR));
+-
+-      for (i = 0; i < 256; i++)
+-        {
+-          __expand_Rprime_i (Rprimei, nprime * d, i, rseed);
+-
+-          for (k = 0; k < lambda; k++)
+-            {
+-              chal = intmat_get_elem (V, k, i);
+-              schal = int_get_i64 (chal);
+-
+-              for (j = 0; j < nprime * d; j++)
+-                {
+-                  if (Rprimei[j] == 0)
+-                    {
+-                    }
+-                  else
+-                    {
+-                      ASSERT_ERR (Rprimei[j] == 1 || Rprimei[j] == -1);
+-
+-                      sacc = svR + (k * nprime * d) + j;
+-
+-                      *sacc += schal * Rprimei[j];
+-                    }
+-                }
+-            }
+-        }
+-
+-      for (k = 0; k < lambda; k++)
+-        {
+-          for (j = 0; j < nprime * d; j++)
+-            {
+-              coeff2 = intmat_get_elem (vR_, k, j); // XXX correct
+-              int_set_i64 (coeff2, svR[(k * nprime * d) + j] % sq);
+-            }
+-        }
++      const unsigned int ncols = nprime * d;
++      rng_state_t rstate;
++
++      _rng_init (rstate, rseed, 256);
++      if (sq < ((limb_t)1 << 55))
++        {
++          const int64_t sq64 = (int64_t)sq;
++          int64_t svR[lambda * ncols];
++
++          memset (svR, 0, sizeof (svR));
++          for (i = 0; i < 256; i++)
++            {
++              if (i > 0)
++                _rng_reinit_dom (rstate, rseed, 256 + i);
++              _brandom_k1_state (Rprimei, ncols, rstate);
++
++              for (k = 0; k < lambda; k++)
++                {
++                  const int64_t schal
++                      = int_get_i64 (intmat_get_elem (V, k, i));
++                  int64_t *sacc = svR + (k * ncols);
++
++                  for (j = 0; j < ncols; j++)
++                    sacc[j] += schal * (int64_t)Rprimei[j];
++                }
++            }
++          for (k = 0; k < lambda; k++)
++            {
++              const int64_t *srow = svR + (k * ncols);
++
++              for (j = 0; j < ncols; j++)
++                {
++                  coeff2 = intmat_get_elem (vR_, k, j);
++                  int_set_i64 (coeff2, srow[j] % sq64);
++                }
++            }
++        }
++      else
++        {
++          __int128 svR[lambda * ncols];
++
++          memset (svR, 0, sizeof (svR));
++          for (i = 0; i < 256; i++)
++            {
++              if (i > 0)
++                _rng_reinit_dom (rstate, rseed, 256 + i);
++              _brandom_k1_state (Rprimei, ncols, rstate);
++
++              for (k = 0; k < lambda; k++)
++                {
++                  const int64_t schal
++                      = int_get_i64 (intmat_get_elem (V, k, i));
++                  __int128 *sacc = svR + (k * ncols);
++
++                  for (j = 0; j < ncols; j++)
++                    sacc[j] += (__int128)schal * Rprimei[j];
++                }
++            }
++          for (k = 0; k < lambda; k++)
++            {
++              for (j = 0; j < ncols; j++)
++                {
++                  coeff2 = intmat_get_elem (vR_, k, j); // XXX correct
++                  int_set_i64 (coeff2, svR[(k * ncols) + j] % sq);
++                }
++            }
++        }
++      _rng_clear (rstate);
+     }
+   else
+     {
++      rng_state_t rstate;
+       intmat_set_zero (vR);
+ 
++      _rng_init (rstate, rseed, 256);
+       for (i = 0; i < 256; i++)
+         {
+-          __expand_Rprime_i (Rprimei, nprime * d, i, rseed);
++          if (i > 0)
++            _rng_reinit_dom (rstate, rseed, 256 + i);
++          _brandom_k1_state (Rprimei, nprime * d, rstate);
+ 
+           for (k = 0; k < lambda; k++)
+             {
+@@ -3079,6 +3138,7 @@ ___schwartz_zippel_accumulate_z4 (
+                 }
+             }
+         }
++      _rng_clear (rstate);
+ 
+       _MAT_FOREACH_ELEM (vR, i, j)
+       {
+@@ -3415,54 +3475,86 @@ ___schwartz_zippel_accumulate_z3 (
+   if (Rq->q->nlimbs == 1 && 1) // XXX add condition on q
+     {
+       const limb_t sq = Rq->q->limbs[0];
+-      __int128 svR[lambda * nex * d];
+-      __int128 *sacc;
+-      int64_t schal;
+-
+-      memset (&svR, 0, sizeof (svR));
+-
+-      for (i = 0; i < 256; i++)
+-        {
+-          __expand_R_i (Ri, nex * d, i, rseed);
+-
+-          for (k = 0; k < lambda; k++)
+-            {
+-              chal = intmat_get_elem (V, k, i);
+-              schal = int_get_i64 (chal);
+-
+-              for (j = 0; j < nex * d; j++)
+-                {
+-                  if (Ri[j] == 0)
+-                    {
+-                    }
+-                  else
+-                    {
+-                      ASSERT_ERR (Ri[j] == 1 || Ri[j] == -1);
+-
+-                      sacc = svR + (k * nex * d) + j;
+-
+-                      *sacc += schal * Ri[j];
+-                    }
+-                }
+-            }
+-        }
+-
+-      for (k = 0; k < lambda; k++)
+-        {
+-          for (j = 0; j < nex * d; j++)
+-            {
+-              coeff2 = intmat_get_elem (vR_, k, j); // XXX correct
+-              int_set_i64 (coeff2, svR[(k * nex * d) + j] % sq);
+-            }
+-        }
++      const unsigned int ncols = nex * d;
++      rng_state_t rstate;
++
++      _rng_init (rstate, rseed, 0);
++      if (sq < ((limb_t)1 << 55))
++        {
++          const int64_t sq64 = (int64_t)sq;
++          int64_t svR[lambda * ncols];
++
++          memset (svR, 0, sizeof (svR));
++          for (i = 0; i < 256; i++)
++            {
++              if (i > 0)
++                _rng_reinit_dom (rstate, rseed, i);
++              _brandom_k1_state (Ri, ncols, rstate);
++
++              for (k = 0; k < lambda; k++)
++                {
++                  const int64_t schal
++                      = int_get_i64 (intmat_get_elem (V, k, i));
++                  int64_t *sacc = svR + (k * ncols);
++
++                  for (j = 0; j < ncols; j++)
++                    sacc[j] += schal * (int64_t)Ri[j];
++                }
++            }
++          for (k = 0; k < lambda; k++)
++            {
++              const int64_t *srow = svR + (k * ncols);
++
++              for (j = 0; j < ncols; j++)
++                {
++                  coeff2 = intmat_get_elem (vR_, k, j);
++                  int_set_i64 (coeff2, srow[j] % sq64);
++                }
++            }
++        }
++      else
++        {
++          __int128 svR[lambda * ncols];
++
++          memset (svR, 0, sizeof (svR));
++          for (i = 0; i < 256; i++)
++            {
++              if (i > 0)
++                _rng_reinit_dom (rstate, rseed, i);
++              _brandom_k1_state (Ri, ncols, rstate);
++
++              for (k = 0; k < lambda; k++)
++                {
++                  const int64_t schal
++                      = int_get_i64 (intmat_get_elem (V, k, i));
++                  __int128 *sacc = svR + (k * ncols);
++
++                  for (j = 0; j < ncols; j++)
++                    sacc[j] += (__int128)schal * Ri[j];
++                }
++            }
++          for (k = 0; k < lambda; k++)
++            {
++              for (j = 0; j < ncols; j++)
++                {
++                  coeff2 = intmat_get_elem (vR_, k, j); // XXX correct
++                  int_set_i64 (coeff2, svR[(k * ncols) + j] % sq);
++                }
++            }
++        }
++      _rng_clear (rstate);
+     }
+   else
+     {
++      rng_state_t rstate;
+       intmat_set_zero (vR);
+ 
++      _rng_init (rstate, rseed, 0);
+       for (i = 0; i < 256; i++)
+         {
+-          __expand_R_i (Ri, nex * d, i, rseed);
++          if (i > 0)
++            _rng_reinit_dom (rstate, rseed, i);
++          _brandom_k1_state (Ri, nex * d, rstate);
+ 
+           for (k = 0; k < lambda; k++)
+             {
+@@ -3482,6 +3579,7 @@ ___schwartz_zippel_accumulate_z3 (
+                 }
+             }
+         }
++      _rng_clear (rstate);
+ 
+       _MAT_FOREACH_ELEM (vR, i, j)
+       {
+@@ -4229,6 +4327,61 @@ _lnp_verifier_set_statement_arp (_lnp_verifier_state_t state, polymat_t Ds,
+   DEBUG_PRINTF (DEBUG_PRINT_FUNCTION_RETURN, "%s end", __func__);
+ }
+ 
++/*
++ * Set the ARP statement from a read-only lin_stmt_cache_t and fresh u,
++ * resuming SHAKE128 from the snapshot after absorbing Ds (and Dm)
++ * (panurus patch).
++ */
++static void
++__lnp_set_statement_arp_cached (__lnp_state_t state,
++                                lin_stmt_cache_srcptr cache, polyvec_t u)
++{
++  lnp_tbox_params_srcptr params = state->params;
++  polyring_srcptr Rq = params->tbox->ring;
++  int_srcptr q = Rq->q;
++  const unsigned int log2q = Rq->log2q;
++  const unsigned int d = Rq->d;
++  const unsigned int nprime = params->nprime;
++  shake128_state_t hstate;
++
++  ASSERT_ERR (nprime > 0);
++  ASSERT_ERR (u == NULL || polyvec_get_ring (u) == Rq);
++  ASSERT_ERR (u == NULL || polyvec_get_nelems (u) == nprime);
++
++  state->Ds = (polymat_ptr)cache->Ds;
++  state->Dm = cache->has_Dm ? (polymat_ptr)cache->Dm : NULL;
++  state->u = u;
++
++  hstate[0] = cache->hstate_Ds[0];
++  if (u != NULL)
++    {
++      const size_t ubuflen = CEIL (nprime * d * log2q, 8) + 1;
++      uint8_t *ubuf = _alloc (ubuflen);
++      coder_state_t cstate;
++      size_t len;
++
++      polyvec_redp (u, u);
++      coder_enc_begin (cstate, ubuf);
++      coder_enc_urandom3 (cstate, u, q, log2q);
++      coder_enc_end (cstate);
++      len = coder_get_offset (cstate);
++      ASSERT_ERR (len % 8 == 0);
++      ASSERT_ERR (len / 8 <= ubuflen);
++      len >>= 3;
++      shake128_absorb (hstate, ubuf, len);
++      _free (ubuf, ubuflen);
++    }
++  else
++    {
++      uint8_t end_byte = 1;
++      shake128_absorb (hstate, &end_byte, 1);
++    }
++  shake128_squeeze (hstate, state->hash_arp, 32);
++  shake128_clear (hstate);
++
++  state->statement_arp_set = 1;
++}
++
+ static void
+ __lnp_clear (__lnp_state_t state)
+ {
+@@ -4722,12 +4875,16 @@ _lin_verifier_verify (lin_verifier_state_t state__, const uint8_t *proof,
+   abdlop_hashcomm (hash, state->tA1, state->tB, tbox);
+ 
+   /* gverify proof */
+-  b = _lnp_tbox_verify (hash, state->h, state->c, state->z1, state->z21,
+-                        state->hint, state->z3, state->z4, state->tA1,
+-                        state->tB, state->A1, state->A2prime, state->Bprime,
+-                        linparam->Es, linparam->Es_nrows, linparam->Em,
+-                        linparam->Em_nrows, linparam->Ps, linparam->Ps_nrows,
+-                        state->Ds, state->Dm, state->u, params);
++  b = _lnp_tbox_verify_cached (
++      hash, state->h, state->c, state->z1, state->z21, state->hint, state->z3,
++      state->z4, state->tA1, state->tB, state->A1, state->A2prime,
++      state->Bprime, linparam->Es, linparam->Es_nrows, linparam->Em,
++      linparam->Em_nrows, linparam->Ps, linparam->Ps_nrows, state->Ds,
++      state->Dm, state->u, params,
++      state->stmt_cache != NULL ? (polymat_ptr)state->stmt_cache->oDs : NULL,
++      (state->stmt_cache != NULL && state->stmt_cache->has_Dm)
++          ? (polymat_ptr)state->stmt_cache->oDm
++          : NULL);
+   if (b != 1)
+     {
+       //printf ("XXX _lnp_tbox_verify failed.\n");
+@@ -5198,10 +5355,160 @@ lin_verifier_init_pp (lin_verifier_state_t state, lin_pp_srcptr pp)
+   DEBUG_PRINTF (DEBUG_PRINT_FUNCTION_RETURN, "%s end", __func__);
+ }
+ 
++/*
++ * Precompute read-only linear statement cache for matrix A (panurus patch).
++ * Computes Ds (and Dm if l > 0) reduced to [0, q), their automorphisms
++ * oDs/oDm already in the CRT domain, and the partial SHAKE128 state after
++ * absorbing Ds (and Dm). Thread-safe for concurrent read-only sharing across
++ * verifiers after this call returns.
++ */
++void
++lin_stmt_cache_init (lin_stmt_cache_t cache, polymat_t A,
++                     const lin_params_t params)
++{
++  lnp_tbox_params_srcptr tbox_params = params->tbox_params;
++  abdlop_params_srcptr tbox = tbox_params->tbox;
++  polyring_srcptr Rq = tbox->ring;
++  int_srcptr q = Rq->q;
++  const unsigned int log2q = Rq->log2q;
++  const unsigned int d = Rq->d;
++  const unsigned int Z = tbox_params->Z;
++  const unsigned int m1 = tbox->m1 - Z;
++  const unsigned int l = tbox->l;
++  const unsigned int nprime = tbox_params->nprime;
++  const size_t buflen = CEIL ((m1 * nprime + l * nprime) * d * log2q, 8) + 1;
++  uint8_t *buf;
++  coder_state_t cstate;
++  size_t len;
++
++  ASSERT_ERR (nprime > 0);
++
++  memset (cache, 0, sizeof (cache[0]));
++  cache->params = params;
++  cache->has_Dm = (l > 0);
++
++  polymat_alloc (cache->Ds, Rq, nprime, m1);
++  polymat_alloc (cache->oDs, Rq, nprime, m1);
++  if (l > 0)
++    {
++      polymat_alloc (cache->Dm, Rq, nprime, l);
++      polymat_alloc (cache->oDm, Rq, nprime, l);
++    }
++
++  if (A == NULL)
++    {
++      polymat_set_zero (cache->Ds);
++      if (l > 0)
++        polymat_set_zero (cache->Dm);
++    }
++  else
++    {
++      polyring_srcptr Rprime = polymat_get_ring (A);
++      const unsigned int nrows = polymat_get_nrows (A);
++      polymat_t Ds_, Dm_;
++      polyvec_t src, dst;
++      unsigned int i;
++
++      if (A->ring->d == 64 || A->ring->d == 128)
++        polymat_fromcrt (A);
++
++      polymat_alloc (Ds_, Rprime, nrows, params->ns1_indices);
++      if (l > 0)
++        polymat_alloc (Dm_, Rprime, nrows, params->nm_indices);
++
++      for (i = 0; i < params->ns1_indices; i++)
++        {
++          polymat_get_col (src, A, params->s1_indices[i]);
++          polymat_get_col (dst, Ds_, i);
++          polyvec_set (dst, src);
++        }
++      lin_toisoring (cache->Ds, NULL, Ds_, NULL);
++      polymat_scale (cache->Ds, params->pinv, cache->Ds);
++      polymat_mod (cache->Ds, cache->Ds);
++      polymat_redc (cache->Ds, cache->Ds);
++
++      if (l > 0)
++        {
++          for (i = 0; i < params->nm_indices; i++)
++            {
++              polymat_get_col (src, A, params->m_indices[i]);
++              polymat_get_col (dst, Dm_, i);
++              polyvec_set (dst, src);
++            }
++          lin_toisoring (cache->Dm, NULL, Dm_, NULL);
++          polymat_scale (cache->Dm, params->pinv, cache->Dm);
++          polymat_mod (cache->Dm, cache->Dm);
++          polymat_redc (cache->Dm, cache->Dm);
++          polymat_free (Dm_);
++        }
++      polymat_free (Ds_);
++    }
++
++  /* Match __lnp_hash_statement_arp: redp then encode Ds (and Dm) */
++  buf = _alloc (buflen);
++  coder_enc_begin (cstate, buf);
++  polymat_redp (cache->Ds, cache->Ds);
++  coder_enc_urandom4 (cstate, cache->Ds, q, log2q);
++  if (l > 0)
++    {
++      polymat_redp (cache->Dm, cache->Dm);
++      coder_enc_urandom4 (cstate, cache->Dm, q, log2q);
++    }
++  ASSERT_ERR (cstate->bit_off == 0);
++  len = coder_get_offset (cstate);
++  ASSERT_ERR (len % 8 == 0);
++  ASSERT_ERR (len / 8 <= buflen);
++  len >>= 3;
++
++  shake128_init (cache->hstate_Ds);
++  shake128_absorb (cache->hstate_Ds, buf, len);
++  _free (buf, buflen);
++
++  /* Precompute automorphisms in CRT domain (read-only thereafter) */
++  polymat_auto (cache->oDs, cache->Ds);
++  polymat_tocrt (cache->oDs);
++  if (l > 0)
++    {
++      polymat_auto (cache->oDm, cache->Dm);
++      polymat_tocrt (cache->oDm);
++    }
++}
++
++void
++lin_stmt_cache_clear (lin_stmt_cache_t cache)
++{
++  polymat_free (cache->Ds);
++  polymat_free (cache->oDs);
++  if (cache->has_Dm)
++    {
++      polymat_free (cache->Dm);
++      polymat_free (cache->oDm);
++    }
++  shake128_clear (cache->hstate_Ds);
++  memset (cache, 0, sizeof (cache[0]));
++}
++
++/*
++ * Bind a verifier to a read-only lin_stmt_cache_t and update u from t
++ * (panurus patch). Safe to call concurrently on distinct verifiers sharing
++ * the same cache; supports arbitrary t (including nrev >= 0).
++ */
++void
++lin_verifier_set_statement_cached (lin_verifier_state_t state,
++                                   lin_stmt_cache_srcptr cache, polyvec_t t)
++{
++  DEBUG_PRINTF (DEBUG_PRINT_FUNCTION_ENTRY, "%s begin", __func__);
++  ASSERT_ERR (state->state->params == cache->params);
++  _lin_set_statement_t (state->state, t);
++  state->lnp_state->state->stmt_cache = cache;
++  DEBUG_PRINTF (DEBUG_PRINT_FUNCTION_RETURN, "%s end", __func__);
++}
++
+ void
+ lin_verifier_set_statement_A (lin_verifier_state_t state, polymat_t A)
+ {
+   DEBUG_PRINTF (DEBUG_PRINT_FUNCTION_ENTRY, "%s begin", __func__);
++  state->lnp_state->state->stmt_cache = NULL;
+   _lin_set_statement_A (state->state, A);
+   DEBUG_PRINTF (DEBUG_PRINT_FUNCTION_RETURN, "%s end", __func__);
+ }
+@@ -5251,8 +5558,13 @@ lin_verifier_verify_ctx_bnd (lin_verifier_state_t state,
+   int rc;
+ 
+   DEBUG_PRINTF (DEBUG_PRINT_FUNCTION_ENTRY, "%s begin", __func__);
+-  _lnp_verifier_set_statement_arp (__lnp_state, lin_state->Ds, lin_state->Dm,
+-                                   lin_state->u);
++  if (__lnp_state->state->stmt_cache != NULL)
++    __lnp_set_statement_arp_cached (__lnp_state->state,
++                                    __lnp_state->state->stmt_cache,
++                                    lin_state->u);
++  else
++    _lnp_verifier_set_statement_arp (__lnp_state, lin_state->Ds,
++                                     lin_state->Dm, lin_state->u);
+   rc = _lin_verifier_verify (state, proof, prooflen, len, ctx, ctxlen);
+   DEBUG_PRINTF (DEBUG_PRINT_FUNCTION_RETURN, "%s end", __func__);
+   return rc;
