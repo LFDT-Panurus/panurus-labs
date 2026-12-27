@@ -52,9 +52,21 @@ func SetHyperPlonkGPUMinDomainSize(minSize int) {
 }
 
 // SetHyperPlonkOctopusProofs toggles optional Octopus batched Merkle
-// multi-proofs (versionV9 compact wire format; default false).
+// multi-proofs (versionV9/v11/v12 compact wire format; default false).
 func SetHyperPlonkOctopusProofs(enabled bool) {
 	hyperplonk.SetOctopusProofs(enabled)
+}
+
+// SetHyperPlonkBatchedStatement toggles optional single-absorb batched WHIR
+// statement binding (versionV12 wire format; default false).
+func SetHyperPlonkBatchedStatement(enabled bool) {
+	hyperplonk.SetBatchedStatement(enabled)
+}
+
+// SetHyperPlonkDefaultMaxFinalVars configures the default WHIR MaxFinalVars
+// used when BackendOptions.WHIRMaxFinalVars == 0 (0 = legacy 3).
+func SetHyperPlonkDefaultMaxFinalVars(n int) error {
+	return hyperplonk.SetDefaultMaxFinalVars(n)
 }
 
 // SetHyperPlonkMaxConcurrentProvers configures the HyperPlonk proveSem
@@ -91,24 +103,25 @@ type hyperPlonkBackend struct {
 	system        string
 	regime        hyperplonk.Regime
 	logInvRate    int
+	maxFinalVars  int
 	curve         ecc.ID
 	decoders      sync.Pool
 	lastProofSize atomic.Int64
 }
 
-func newHyperPlonkBackend(curve ecc.ID, logInvRate int) (*hyperPlonkBackend, error) {
-	return newHyperPlonkBackendWithRegime(systemHyperPlonk, hyperplonk.UniqueDecoding, logInvRate, curve)
+func newHyperPlonkBackend(curve ecc.ID, logInvRate, maxFinalVars int) (*hyperPlonkBackend, error) {
+	return newHyperPlonkBackendWithOpts(systemHyperPlonk, hyperplonk.UniqueDecoding, logInvRate, maxFinalVars, curve)
 }
 
-func newHyperPlonkJohnsonBackend(curve ecc.ID, logInvRate int) (*hyperPlonkBackend, error) {
-	return newHyperPlonkBackendWithRegime(systemHyperPlonkJohnson, hyperplonk.Johnson, logInvRate, curve)
+func newHyperPlonkJohnsonBackend(curve ecc.ID, logInvRate, maxFinalVars int) (*hyperPlonkBackend, error) {
+	return newHyperPlonkBackendWithOpts(systemHyperPlonkJohnson, hyperplonk.Johnson, logInvRate, maxFinalVars, curve)
 }
 
-func newHyperPlonkCapacityBackend(curve ecc.ID, logInvRate int) (*hyperPlonkBackend, error) {
-	return newHyperPlonkBackendWithRegime(systemHyperPlonkCapacity, hyperplonk.Capacity, logInvRate, curve)
+func newHyperPlonkCapacityBackend(curve ecc.ID, logInvRate, maxFinalVars int) (*hyperPlonkBackend, error) {
+	return newHyperPlonkBackendWithOpts(systemHyperPlonkCapacity, hyperplonk.Capacity, logInvRate, maxFinalVars, curve)
 }
 
-func newHyperPlonkBackendWithRegime(system string, regime hyperplonk.Regime, logInvRate int, curve ecc.ID) (*hyperPlonkBackend, error) {
+func newHyperPlonkBackendWithOpts(system string, regime hyperplonk.Regime, logInvRate, maxFinalVars int, curve ecc.ID) (*hyperPlonkBackend, error) {
 	if curve != ecc.BN254 {
 		return nil, errors.Errorf("backend: proof system %q supports only curve %s, got %s", system, ecc.BN254, curve)
 	}
@@ -118,10 +131,11 @@ func newHyperPlonkBackendWithRegime(system string, regime hyperplonk.Regime, log
 	}
 
 	return &hyperPlonkBackend{
-		system:     system,
-		regime:     regime,
-		logInvRate: logInvRate,
-		curve:      curve,
+		system:       system,
+		regime:       regime,
+		logInvRate:   logInvRate,
+		maxFinalVars: maxFinalVars,
+		curve:        curve,
 		decoders: sync.Pool{
 			New: func() any { return &hyperplonk.ProofDecoder{} },
 		},
@@ -159,9 +173,14 @@ func (b *hyperPlonkBackend) Setup(cs constraint.ConstraintSystem) ([]byte, []byt
 		return nil, nil, err
 	}
 
+	maxFinalVars := b.maxFinalVars
+	if maxFinalVars == 0 {
+		maxFinalVars = hyperplonk.DefaultMaxFinalVars()
+	}
 	pk, vk, err := hyperplonk.SetupWithOptions(spr, spec, hyperplonk.SetupOptions{
-		Regime:     b.regime,
-		LogInvRate: b.logInvRate,
+		Regime:       b.regime,
+		LogInvRate:   b.logInvRate,
+		MaxFinalVars: maxFinalVars,
 	})
 	if err != nil {
 		return nil, nil, errors.Wrapf(err, "hyperplonk backend: setup failed")

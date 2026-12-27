@@ -146,7 +146,7 @@ const (
 var batchVerifySHA256 atomic.Bool
 
 func init() {
-	batchVerifySHA256.Store(hasHWSHA256)
+	batchVerifySHA256.Store(hasFastSHA256())
 }
 
 // SetBatchVerifySHA256 enables or disables 2-way hardware SHA-256 batching
@@ -1381,24 +1381,164 @@ func verifyOctopusTree(
 	useRC := rc != nil && rc.root == root && rc.nbLeaves == nbLeaves
 	pendingRC := pendingScratch[:0]
 
-	var nodeBufA, nodeBufB [2 * 64]byte
-	batchNodes := useBatchSHA && hasHWSHA256 && depth > 0
-	if batchNodes {
-		nodeBufA[0] = prefixNode
-		nodeBufB[0] = prefixNode
-		nodeBufA[1+2*sha256.Size] = 0x80
-		nodeBufB[1+2*sha256.Size] = 0x80
-		binary.BigEndian.PutUint64(nodeBufA[2*64-8:], uint64(1+2*sha256.Size)*8)
-		binary.BigEndian.PutUint64(nodeBufB[2*64-8:], uint64(1+2*sha256.Size)*8)
+	var coIdx int
+	if useBatchSHA && canHashNodes16Fast() && depth > 0 {
+		var ok bool
+		pos, hashes, pendingRC, coIdx, ok = verifyOctopusClimb16(
+			rc, useRC, depth, pos, hashes, pendingRC, coPath,
+		)
+		if !ok {
+			return posScratch, hashScratch, pendingRC, false
+		}
+	} else {
+		var nodeBufA, nodeBufB [2 * 64]byte
+		batchNodes := useBatchSHA && hasHWSHA256 && depth > 0
+		if batchNodes {
+			nodeBufA[0] = prefixNode
+			nodeBufB[0] = prefixNode
+			nodeBufA[1+2*sha256.Size] = 0x80
+			nodeBufB[1+2*sha256.Size] = 0x80
+			binary.BigEndian.PutUint64(nodeBufA[2*64-8:], uint64(1+2*sha256.Size)*8)
+			binary.BigEndian.PutUint64(nodeBufB[2*64-8:], uint64(1+2*sha256.Size)*8)
+		}
+
+		for lvl := range depth {
+			shift := depth - lvl
+			checkRC := useRC && shift < rc.maxShift
+			nNext := 0
+			hasPend := false
+			pendSlot := 0
+
+			for i := 0; i < len(pos); {
+				p := pos[i]
+				var left, right Digest
+				parentPos := p >> 1
+				if p&1 == 0 {
+					if i+1 < len(pos) && pos[i+1] == p+1 {
+						left = hashes[i]
+						right = hashes[i+1]
+						i += 2
+					} else {
+						if coIdx >= len(coPath) {
+							return posScratch, hashScratch, pendingRC, false
+						}
+						left = hashes[i]
+						right = coPath[coIdx]
+						coIdx++
+						i++
+					}
+				} else {
+					if coIdx >= len(coPath) {
+						return posScratch, hashScratch, pendingRC, false
+					}
+					left = coPath[coIdx]
+					coIdx++
+					right = hashes[i]
+					i++
+				}
+
+				parentCached := false
+				if checkRC {
+					leftHeap := (1 << shift) + (parentPos << 1)
+					rightHeap := leftHeap | 1
+					var leftCached, rightCached bool
+					if rc.state[leftHeap].Load() == 2 {
+						if left != rc.nodes[leftHeap] {
+							return posScratch, hashScratch, pendingRC, false
+						}
+						leftCached = true
+					} else {
+						pendingRC = append(pendingRC, octopusPendingRC{heapIdx: leftHeap, d: left})
+					}
+					if rc.state[rightHeap].Load() == 2 {
+						if right != rc.nodes[rightHeap] {
+							return posScratch, hashScratch, pendingRC, false
+						}
+						rightCached = true
+					} else {
+						pendingRC = append(pendingRC, octopusPendingRC{heapIdx: rightHeap, d: right})
+					}
+					if leftCached && rightCached {
+						parentHeap := leftHeap >> 1
+						if rc.state[parentHeap].Load() == 2 {
+							hashes[nNext] = rc.nodes[parentHeap]
+							parentCached = true
+						}
+					}
+				}
+
+				if !parentCached {
+					if batchNodes {
+						if !hasPend {
+							copy(nodeBufA[1:1+sha256.Size], left[:])
+							copy(nodeBufA[1+sha256.Size:1+2*sha256.Size], right[:])
+							pendSlot = nNext
+							hasPend = true
+						} else {
+							copy(nodeBufB[1:1+sha256.Size], left[:])
+							copy(nodeBufB[1+sha256.Size:1+2*sha256.Size], right[:])
+							sha256TwoPadded(&hashes[pendSlot], &hashes[nNext], nodeBufA[:], nodeBufB[:], 2)
+							hasPend = false
+						}
+					} else {
+						hashes[nNext] = hashNode(&left, &right)
+					}
+				}
+				pos[nNext] = parentPos
+				nNext++
+			}
+			if hasPend {
+				hashes[pendSlot] = sha256.Sum256(nodeBufA[:1+2*sha256.Size])
+			}
+			pos = pos[:nNext]
+			hashes = hashes[:nNext]
+		}
 	}
 
+	if len(pos) != 1 || pos[0] != 0 || hashes[0] != root || coIdx != len(coPath) {
+		return posScratch, hashScratch, pendingRC, false
+	}
+
+	// Commit newly verified nodes top-down only after the full proof passed.
+	if useRC {
+		for _, p := range slices.Backward(pendingRC) {
+			rc.set(p.heapIdx, p.d)
+		}
+	}
+
+	return posScratch, hashScratch, pendingRC, true
+}
+
+// verifyOctopusClimb16 executes Step 2 of verifyOctopusTree using 16-way
+// AVX-512F SHA-256 for internal node hashing, with a 2-way SHA-NI + scalar
+// tail flush at the end of each tree level. Separated into its own helper so
+// non-AVX-512 targets do not pay for the 2 KiB nodeBufs stack frame.
+//
+//go:noinline
+func verifyOctopusClimb16(
+	rc *RootCache,
+	useRC bool,
+	depth int,
+	pos []int,
+	hashes []Digest,
+	pendingRC []octopusPendingRC,
+	coPath []Digest,
+) ([]int, []Digest, []octopusPendingRC, int, bool) {
+	var nodeBufs [16 * 128]byte
+	for k := range 16 {
+		base := k * 128
+		nodeBufs[base] = prefixNode
+		nodeBufs[base+1+2*sha256.Size] = 0x80
+		binary.BigEndian.PutUint64(nodeBufs[base+120:base+128], uint64(1+2*sha256.Size)*8)
+	}
+
+	var pendSlots [16]int
 	coIdx := 0
 	for lvl := range depth {
 		shift := depth - lvl
 		checkRC := useRC && shift < rc.maxShift
 		nNext := 0
-		hasPend := false
-		pendSlot := 0
+		pendCount := 0
 
 		for i := 0; i < len(pos); {
 			p := pos[i]
@@ -1411,7 +1551,7 @@ func verifyOctopusTree(
 					i += 2
 				} else {
 					if coIdx >= len(coPath) {
-						return posScratch, hashScratch, pendingRC, false
+						return pos, hashes, pendingRC, coIdx, false
 					}
 					left = hashes[i]
 					right = coPath[coIdx]
@@ -1420,7 +1560,7 @@ func verifyOctopusTree(
 				}
 			} else {
 				if coIdx >= len(coPath) {
-					return posScratch, hashScratch, pendingRC, false
+					return pos, hashes, pendingRC, coIdx, false
 				}
 				left = coPath[coIdx]
 				coIdx++
@@ -1435,7 +1575,7 @@ func verifyOctopusTree(
 				var leftCached, rightCached bool
 				if rc.state[leftHeap].Load() == 2 {
 					if left != rc.nodes[leftHeap] {
-						return posScratch, hashScratch, pendingRC, false
+						return pos, hashes, pendingRC, coIdx, false
 					}
 					leftCached = true
 				} else {
@@ -1443,7 +1583,7 @@ func verifyOctopusTree(
 				}
 				if rc.state[rightHeap].Load() == 2 {
 					if right != rc.nodes[rightHeap] {
-						return posScratch, hashScratch, pendingRC, false
+						return pos, hashes, pendingRC, coIdx, false
 					}
 					rightCached = true
 				} else {
@@ -1459,42 +1599,37 @@ func verifyOctopusTree(
 			}
 
 			if !parentCached {
-				if batchNodes {
-					if !hasPend {
-						copy(nodeBufA[1:1+sha256.Size], left[:])
-						copy(nodeBufA[1+sha256.Size:1+2*sha256.Size], right[:])
-						pendSlot = nNext
-						hasPend = true
-					} else {
-						copy(nodeBufB[1:1+sha256.Size], left[:])
-						copy(nodeBufB[1+sha256.Size:1+2*sha256.Size], right[:])
-						sha256TwoPadded(&hashes[pendSlot], &hashes[nNext], nodeBufA[:], nodeBufB[:], 2)
-						hasPend = false
-					}
-				} else {
-					hashes[nNext] = hashNode(&left, &right)
+				base := pendCount * 128
+				copy(nodeBufs[base+1:base+1+sha256.Size], left[:])
+				copy(nodeBufs[base+1+sha256.Size:base+1+2*sha256.Size], right[:])
+				pendSlots[pendCount] = nNext
+				pendCount++
+				if pendCount == 16 {
+					hashNodes16Fast(hashes, &pendSlots, &nodeBufs)
+					pendCount = 0
 				}
 			}
 			pos[nNext] = parentPos
 			nNext++
 		}
-		if hasPend {
-			hashes[pendSlot] = sha256.Sum256(nodeBufA[:1+2*sha256.Size])
+
+		// Flush remaining < 16 pending internal nodes at the end of this level.
+		k := 0
+		if hasHWSHA256 {
+			for ; k+1 < pendCount; k += 2 {
+				b0 := k * 128
+				b1 := (k + 1) * 128
+				sha256TwoPadded(&hashes[pendSlots[k]], &hashes[pendSlots[k+1]], nodeBufs[b0:b0+128], nodeBufs[b1:b1+128], 2)
+			}
 		}
+		for ; k < pendCount; k++ {
+			base := k * 128
+			hashes[pendSlots[k]] = sha256.Sum256(nodeBufs[base : base+1+2*sha256.Size])
+		}
+
 		pos = pos[:nNext]
 		hashes = hashes[:nNext]
 	}
 
-	if len(pos) != 1 || pos[0] != 0 || hashes[0] != root || coIdx != len(coPath) {
-		return posScratch, hashScratch, pendingRC, false
-	}
-
-	// Commit newly verified nodes top-down only after the full proof passed.
-	if useRC {
-		for _, p := range slices.Backward(pendingRC) {
-			rc.set(p.heapIdx, p.d)
-		}
-	}
-
-	return posScratch, hashScratch, pendingRC, true
+	return pos, hashes, pendingRC, coIdx, true
 }

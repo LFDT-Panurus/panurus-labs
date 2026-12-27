@@ -51,7 +51,8 @@ PROVER_MILESTONES = [
     ("amd64-ifma52-r17-sapphire-rapids", "r17: M2+M3 paired-row packer (μ=16→15) + IFMA52 eval12", "#6a3d9a", "D", "-", 1.9, True),
     ("amd64-ifma52-r18-sapphire-rapids", "r18: Security hardening (IFMA52 stack wipes + packer/v11 guards)", "#b15928", "h", "-", 2.0, True),
     ("amd64-ifma52-r19-sapphire-rapids", "r19: Zero-realloc ProofDecoder arena + security hardening", "#33a02c", "X", "-", 2.0, True),
-    ("amd64-ifma52-r20-sapphire-rapids", "r20: 8-aligned par.Range + pure-SSE SHA-NI transcript", "#000000", "*", "-", 2.6, True),
+    ("amd64-ifma52-r20-sapphire-rapids", "r20: 8-aligned par.Range + pure-SSE SHA-NI transcript", "#333333", "*", "--", 2.0, False),
+    ("amd64-ifma52-r22-sapphire-rapids", "r22: 16x AVX512 Octopus + v12 batched statement", "#d62728", "o", "-", 2.6, True),
 ]
 
 VERIFIER_MILESTONES = [
@@ -67,7 +68,8 @@ VERIFIER_MILESTONES = [
     ("amd64-ifma52-r17-sapphire-rapids", "r17: μ=16→15 + zero-copy Deserialize + step Sig||ZK", "#6a3d9a", "D", "-", 2.0),
     ("amd64-ifma52-r18-sapphire-rapids", "r18: Intra-tx Nym dedup + X.509 cache + unimodal Sig||ZK (W<=8)", "#b15928", "h", "-", 2.0),
     ("amd64-ifma52-r19-sapphire-rapids", "r19: Zero-realloc ProofDecoder arena + Sig||ZK (W<=8)", "#33a02c", "X", "-", 2.0),
-    ("amd64-ifma52-r20-sapphire-rapids", "r20: Zero-alloc 2x SHA-NI Nym + 16x AVX512 Merkle + flat scaling", "#000000", "*", "-", 2.6),
+    ("amd64-ifma52-r20-sapphire-rapids", "r20: Zero-alloc 2x SHA-NI Nym + 16x AVX512 Merkle + flat scaling", "#333333", "*", "--", 2.0),
+    ("amd64-ifma52-r22-sapphire-rapids", "r22: 16x AVX512 Octopus + v12 batched statement", "#d62728", "o", "-", 2.6),
 ]
 
 
@@ -408,25 +410,31 @@ def plot_verifier(data_dir: str, out_dir: str, filename: str) -> None:
 
 SHA256_FULL_FOLDER = "sha256-full-f5fdbb9-sapphire-rapids"
 SHA256_FULL_R21_FOLDER = "sha256-full-r21-sapphire-rapids"
+SHA256_FULL_R22_FOLDER = "sha256-full-r22-sapphire-rapids"
 SHA256_COMPACT_REF_FOLDER = "amd64-ifma52-r20-sapphire-rapids"
+SHA256_COMPACT_R22_FOLDER = "amd64-ifma52-r22-sapphire-rapids"
 
 
 def plot_sha256_full_prover(data_dir: str, out_dir: str, rate: int, filename: str) -> None:
     full_log = os.path.join(data_dir, SHA256_FULL_FOLDER, f"prover_sha256_johnson_rate{rate}.txt")
     r21_log = os.path.join(data_dir, SHA256_FULL_R21_FOLDER, f"prover_sha256_johnson_rate{rate}.txt")
+    r22_log = os.path.join(data_dir, SHA256_FULL_R22_FOLDER, f"prover_sha256_johnson_rate{rate}.txt")
     compact_log = os.path.join(data_dir, SHA256_COMPACT_REF_FOLDER, f"prover_sha256-compact_johnson_rate{rate}.txt")
     if not (os.path.isfile(full_log) and os.path.isfile(compact_log)):
         return
 
     d_full = parse_log(full_log)
     d_r21 = parse_log(r21_log) if os.path.isfile(r21_log) else None
+    d_r22 = parse_log(r22_log) if os.path.isfile(r22_log) else None
     d_comp = parse_log(compact_log)
     series = [
         (d_full, "Full sha256 (f5fdbb9, μ=17 unpacked)", "#7f7f7f", "^", ":", 1.8),
     ]
     if d_r21 is not None:
-        series.append((d_r21, "Full sha256 (r21, μ=16 PairedGate, k_T=13)", "#d62728", "o", "-", 2.6))
-    series.append((d_comp, "sha256-compact (r20 reference, μ=15)", "#1f77b4", "s", "--", 2.0))
+        series.append((d_r21, "Full sha256 (r21, μ=16 PairedGate)", "#e67e22", "D", "-.", 2.0))
+    if d_r22 is not None:
+        series.append((d_r22, "Full sha256 (r22, μ=16 + v12 Octopus)", "#d62728", "o", "-", 2.6))
+    series.append((d_comp, "sha256-compact (r20 ref, μ=15)", "#1f77b4", "s", "--", 2.0))
 
     fig, axes = plt.subplots(2, 2, figsize=(14.5, 10.2), dpi=180)
     fig.suptitle(
@@ -466,10 +474,11 @@ def plot_sha256_full_prover(data_dir: str, out_dir: str, rate: int, filename: st
             alpha=0.8,
         )
 
-    d_latest_full = d_r21 if d_r21 is not None else d_full
+    d_latest_full = d_r22 if d_r22 is not None else (d_r21 if d_r21 is not None else d_full)
+    latest_tag = "r22" if d_r22 is not None else "r21"
     t32_full, t32_comp = d_latest_full[32]["tput"], d_comp[32]["tput"]
     ax_tput.annotate(
-        f"Full sha256 r21 W=32: {t32_full:.1f} ops/s",
+        f"Full sha256 {latest_tag} W=32: {t32_full:.1f} ops/s",
         xy=(32, t32_full),
         xytext=(15.5, t32_full + (t32_comp - t32_full) * 0.22),
         arrowprops={"arrowstyle": "->", "color": "#d62728", "lw": 1.1},
@@ -489,7 +498,7 @@ def plot_sha256_full_prover(data_dir: str, out_dir: str, rate: int, filename: st
 
     p50_1_full = d_latest_full[1]["p50"]
     ax_lat.annotate(
-        f"Full sha256 r21 W=1: {p50_1_full:.1f} ms",
+        f"Full sha256 {latest_tag} W=1: {p50_1_full:.1f} ms",
         xy=(1, p50_1_full),
         xytext=(1.8, p50_1_full * 6.8),
         arrowprops={"arrowstyle": "->", "color": "#d62728", "lw": 1.1},
@@ -500,7 +509,7 @@ def plot_sha256_full_prover(data_dir: str, out_dir: str, rate: int, filename: st
 
     eff32_full, eff32_comp = 1000.0 / t32_full, 1000.0 / t32_comp
     ax_eff.annotate(
-        f"Full sha256 r21: {eff32_full:.1f} ms/op",
+        f"Full sha256 {latest_tag}: {eff32_full:.1f} ms/op",
         xy=(32, eff32_full),
         xytext=(16.5, eff32_full * 1.50),
         arrowprops={"arrowstyle": "->", "color": "#d62728", "lw": 1.1},
@@ -575,8 +584,8 @@ def plot_sha256_full_prover(data_dir: str, out_dir: str, rate: int, filename: st
     ax_cv.legend(handles=[target10], loc="upper right", fontsize=8.5, framealpha=0.92)
 
     handles, labels = ax_tput.get_legend_handles_labels()
-    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.015), ncol=3, fontsize=9.2, frameon=True)
-    fig.tight_layout(rect=[0, 0.06, 1, 0.905])
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.012), ncol=2, fontsize=9.0, frameon=True)
+    fig.tight_layout(rect=[0, 0.085, 1, 0.905])
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, filename)
     fig.savefig(out_path, dpi=180)
@@ -587,19 +596,25 @@ def plot_sha256_full_prover(data_dir: str, out_dir: str, rate: int, filename: st
 def plot_sha256_full_verifier(data_dir: str, out_dir: str, filename: str) -> None:
     full_log = os.path.join(data_dir, SHA256_FULL_FOLDER, "verifier_sha256_johnson_rate2.txt")
     r21_log = os.path.join(data_dir, SHA256_FULL_R21_FOLDER, "verifier_sha256_johnson_rate2.txt")
-    compact_log = os.path.join(data_dir, SHA256_COMPACT_REF_FOLDER, "verifier_sha256-compact_johnson_rate2.txt")
+    r22_log = os.path.join(data_dir, SHA256_FULL_R22_FOLDER, "verifier_sha256_johnson_rate2.txt")
+    compact_r22 = os.path.join(data_dir, SHA256_COMPACT_R22_FOLDER, "verifier_sha256-compact_johnson_rate2.txt")
+    compact_log = compact_r22 if os.path.isfile(compact_r22) else os.path.join(data_dir, SHA256_COMPACT_REF_FOLDER, "verifier_sha256-compact_johnson_rate2.txt")
     if not (os.path.isfile(full_log) and os.path.isfile(compact_log)):
         return
 
     d_full = parse_log(full_log)
     d_r21 = parse_log(r21_log) if os.path.isfile(r21_log) else None
+    d_r22 = parse_log(r22_log) if os.path.isfile(r22_log) else None
     d_comp = parse_log(compact_log)
+    comp_label = "sha256-compact (r22 ref, μ=15 + v12 Octopus)" if compact_log == compact_r22 else "sha256-compact (r20 ref, μ=15)"
     series = [
         (d_full, "Full sha256 (f5fdbb9, μ=17)", "#7f7f7f", "^", ":", 1.8),
     ]
     if d_r21 is not None:
-        series.append((d_r21, "Full sha256 (r21, μ=16 PairedGate)", "#d62728", "o", "-", 2.6))
-    series.append((d_comp, "sha256-compact (r20 ref, μ=15)", "#1f77b4", "s", "--", 2.0))
+        series.append((d_r21, "Full sha256 (r21, μ=16 PairedGate)", "#e67e22", "D", "-.", 2.0))
+    if d_r22 is not None:
+        series.append((d_r22, "Full sha256 (r22, μ=16 + v12 Octopus)", "#d62728", "o", "-", 2.6))
+    series.append((d_comp, comp_label, "#1f77b4", "s", "--", 2.0))
 
     fig, axes = plt.subplots(1, 3, figsize=(16.0, 6.2), dpi=180)
     fig.suptitle(
@@ -634,11 +649,12 @@ def plot_sha256_full_verifier(data_dir: str, out_dir: str, filename: str) -> Non
             alpha=0.8,
         )
 
-    d_latest_full = d_r21 if d_r21 is not None else d_full
+    d_latest_full = d_r22 if d_r22 is not None else (d_r21 if d_r21 is not None else d_full)
+    latest_tag = "r22" if d_r22 is not None else "r21"
     ax_tput.annotate(
-        f"Full sha256 r21: {d_latest_full[32]['tput']:.0f} ops/s",
+        f"Full sha256 {latest_tag}: {d_latest_full[32]['tput']:.0f} ops/s",
         xy=(32, d_latest_full[32]["tput"]),
-        xytext=(16.0, d_latest_full[32]["tput"] * 0.42),
+        xytext=(16.5, d_latest_full[32]["tput"] * 0.34),
         arrowprops={"arrowstyle": "->", "color": "#d62728", "lw": 1.1},
         color="#d62728",
         fontweight="bold",
@@ -647,7 +663,7 @@ def plot_sha256_full_verifier(data_dir: str, out_dir: str, filename: str) -> Non
     ax_tput.annotate(
         f"Compact: {d_comp[32]['tput']:.0f} ops/s",
         xy=(32, d_comp[32]["tput"]),
-        xytext=(14.0, d_comp[32]["tput"] * 0.96),
+        xytext=(13.5, d_comp[32]["tput"] * 0.96),
         arrowprops={"arrowstyle": "->", "color": "#1f77b4", "lw": 1.1},
         color="#1f77b4",
         fontweight="bold",
@@ -688,8 +704,8 @@ def plot_sha256_full_verifier(data_dir: str, out_dir: str, filename: str) -> Non
     ax_cv.legend(handles=[v_target10], loc="upper left", fontsize=8.5, framealpha=0.92)
 
     handles, labels = ax_tput.get_legend_handles_labels()
-    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.015), ncol=3, fontsize=9.2, frameon=True)
-    fig.tight_layout(rect=[0, 0.09, 1, 0.84])
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.012), ncol=2, fontsize=9.0, frameon=True)
+    fig.tight_layout(rect=[0, 0.125, 1, 0.84])
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, filename)
     fig.savefig(out_path, dpi=180)

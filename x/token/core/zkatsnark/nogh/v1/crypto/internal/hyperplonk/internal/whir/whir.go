@@ -427,6 +427,7 @@ type Proof struct {
 	Final             polynomial.MultiLin // f̂_M on the hypercube
 	FinalQueries      []Query             // openings of f_{M−1}
 	FinalOctopusPaths [][]Digest          // optional deduplicated batched Merkle co-paths for FinalQueries
+	BatchedStatement  bool                // true when WHIR statement was bound via single-absorb bindStatementV2 (versionV12)
 	arena             *proofArena         // pooled query backing memory, released via Release
 }
 
@@ -1803,6 +1804,66 @@ func bindStatementWithBuf(tr Transcript, roots []Digest, forms []Form, values []
 	}
 }
 
+const maxRetainedStmtBufCap = 1 << 20
+
+var proverStmtBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 1<<16)
+
+		return &b
+	},
+}
+
+// bindStatementV2 encodes the entire WHIR statement (roots, linear forms, and
+// claimed values) into a canonical, length-prefixed byte buffer and absorbs it
+// into tr in a single SHA-256 call under domain separator "whir/statement/v2".
+func bindStatementV2(tr Transcript, roots []Digest, forms []Form, values [][]fr.Element, buf []byte) []byte {
+	buf = buf[:0]
+	var u64 [8]byte
+	putU64 := func(v uint64) {
+		binary.BigEndian.PutUint64(u64[:], v)
+		buf = append(buf, u64[:]...)
+	}
+
+	putU64(uint64(len(roots)))
+	for i := range roots {
+		buf = append(buf, roots[i][:]...)
+	}
+
+	putU64(uint64(len(forms)))
+	for _, f := range forms {
+		putU64(uint64(len(f)))
+		for _, tm := range f {
+			cb := tm.Coef.Bytes()
+			buf = append(buf, cb[:]...)
+			if tm.AtIndex {
+				buf = append(buf, 1)
+				putU64(uint64(tm.Index)) //nolint:gosec // tm.Index is non-negative
+			} else {
+				buf = append(buf, 0)
+			}
+			putU64(uint64(len(tm.Point)))
+			for j := range tm.Point {
+				pb := tm.Point[j].Bytes()
+				buf = append(buf, pb[:]...)
+			}
+		}
+	}
+
+	putU64(uint64(len(values)))
+	for _, row := range values {
+		putU64(uint64(len(row)))
+		for j := range row {
+			vb := row[j].Bytes()
+			buf = append(buf, vb[:]...)
+		}
+	}
+
+	tr.Append("whir/statement/v2", buf)
+
+	return buf
+}
+
 // powDigest computes SHA-256("whir/pow/v1" || challenge(32B) || BE64(nonce)).
 func powDigest(challenge *[fr.Bytes]byte, nonce uint64) Digest {
 	const dom = "whir/pow/v1"
@@ -1905,7 +1966,10 @@ func queryIndices(tr Transcript, t, nbLeaves int) []int {
 	return queryIndicesInto(nil, tr, t, nbLeaves)
 }
 
-var octopusProofs atomic.Bool
+var (
+	octopusProofs    atomic.Bool
+	batchedStatement atomic.Bool
+)
 
 // SetOctopusProofs enables or disables Octopus batched Merkle multi-proofs
 // during proof generation. It is opt-in and defaults to false so existing
@@ -1918,6 +1982,19 @@ func SetOctopusProofs(enabled bool) {
 // enabled for proof generation.
 func OctopusProofs() bool {
 	return octopusProofs.Load()
+}
+
+// SetBatchedStatement enables or disables single-absorb batched WHIR statement
+// binding (versionV12 wire format) during proof generation. Defaults to false
+// so existing proofs and wire formats are unchanged unless enabled.
+func SetBatchedStatement(enabled bool) {
+	batchedStatement.Store(enabled)
+}
+
+// BatchedStatement reports whether batched WHIR statement binding is enabled
+// for proof generation.
+func BatchedStatement() bool {
+	return batchedStatement.Load()
 }
 
 func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int, useOctopus bool) ([]Query, [][]Digest) {
@@ -2316,7 +2393,17 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 	if err := checkShape(p, len(tablesIn), forms, values); err != nil {
 		return nil, err
 	}
-	bindStatement(tr, roots, forms, values)
+	useBatchedStmt := batchedStatement.Load()
+	if useBatchedStmt {
+		bp := proverStmtBufPool.Get().(*[]byte)
+		*bp = bindStatementV2(tr, roots, forms, values, *bp)
+		if cap(*bp) > maxRetainedStmtBufCap {
+			*bp = nil
+		}
+		proverStmtBufPool.Put(bp)
+	} else {
+		bindStatement(tr, roots, forms, values)
+	}
 
 	// the mask polynomial: uniform, committed with salted leaves, with an
 	// out-of-domain sample of its own; it joins the batch as last polynomial
@@ -2324,7 +2411,7 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 	if len(arena.slabs) < len(p.Rounds) {
 		arena.slabs = make([]querySlab, len(p.Rounds))
 	}
-	proof := &Proof{arena: arena}
+	proof := &Proof{BatchedStatement: useBatchedStmt, arena: arena}
 	proof.MaskRoot = cm.Root
 	tr.Append("whir/mask", cm.Root[:])
 	forms = append(append([]Form(nil), forms...), At(pow(tr.Challenge("whir/mask/ood"), p.NumVars)))
@@ -2724,6 +2811,7 @@ type verifyScratch struct {
 	octoPos     []int
 	octoHashes  []Digest
 	octoPending []octopusPendingRC
+	stmtBuf     []byte
 }
 
 var verifyScratchPool = sync.Pool{
@@ -2995,7 +3083,7 @@ func checkQueriesOctopus(sc *verifyScratch, vals, ys []fr.Element, root0Cache *R
 	}
 
 	nbLeaves := r.Leaves()
-	useBatchSHA := hasHWSHA256 && batchVerifySHA256.Load()
+	useBatchSHA := (hasHWSHA256 || canHashNodes16Fast()) && batchVerifySHA256.Load()
 	for t := range o.roots {
 		var rc *RootCache
 		if t == 0 {
@@ -3398,10 +3486,17 @@ func verifyBatch(tr Transcript, p Params, roots []Digest, nbPolys []int, salted 
 	defer func() {
 		clear(sc.terms)
 		sc.terms = sc.terms[:0]
+		if cap(sc.stmtBuf) > maxRetainedStmtBufCap {
+			sc.stmtBuf = nil
+		}
 		verifyScratchPool.Put(sc)
 	}()
 
-	bindStatementWithBuf(tr, roots, forms, values, &sc.elemBuf)
+	if proof.BatchedStatement {
+		sc.stmtBuf = bindStatementV2(tr, roots, forms, values, sc.stmtBuf)
+	} else {
+		bindStatementWithBuf(tr, roots, forms, values, &sc.elemBuf)
+	}
 
 	// the mask polynomial joins the batch: one more commitment, one more
 	// form (its out-of-domain point), one more row and column of values

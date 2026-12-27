@@ -258,6 +258,10 @@ type BackendOptions struct {
 	// Supported non-zero values: 1 (ρ = 1/2), 2 (ρ = 1/4), 3 (ρ = 1/8).
 	// Must be 0 for plonk and plonkfri.
 	WHIRLogInvRate int
+	// WHIRMaxFinalVars overrides the WHIR early-stopping threshold m_M for
+	// BN254 hyperplonk backends (0 uses DefaultMaxFinalVars, default 0 = legacy 3).
+	// Must be 0 for plonk, plonkfri, and Goldilocks backends.
+	WHIRMaxFinalVars int
 }
 
 // NewProofSystemBackend creates the appropriate backend for the given proof
@@ -279,8 +283,8 @@ func NewProofSystemBackend(proofSystem string, curve ecc.ID) (ProofSystemBackend
 func NewProofSystemBackendWithOptions(proofSystem string, curve ecc.ID, opts BackendOptions) (ProofSystemBackend, error) {
 	switch proofSystem {
 	case systemPlonk:
-		if opts.WHIRLogInvRate != 0 {
-			return nil, errors.Errorf("backend: WHIRLogInvRate is not supported by proof system %q", proofSystem)
+		if opts.WHIRLogInvRate != 0 || opts.WHIRMaxFinalVars != 0 {
+			return nil, errors.Errorf("backend: WHIR options are not supported by proof system %q", proofSystem)
 		}
 		if curve != ecc.BLS12_381 && curve != ecc.BN254 {
 			return nil, errors.Errorf("backend: plonk does not support curve %s", curve)
@@ -288,22 +292,34 @@ func NewProofSystemBackendWithOptions(proofSystem string, curve ecc.ID, opts Bac
 
 		return &plonkBackend{curve: curve}, nil
 	case systemPlonkFRI:
-		if opts.WHIRLogInvRate != 0 {
-			return nil, errors.Errorf("backend: WHIRLogInvRate is not supported by proof system %q", proofSystem)
+		if opts.WHIRLogInvRate != 0 || opts.WHIRMaxFinalVars != 0 {
+			return nil, errors.Errorf("backend: WHIR options are not supported by proof system %q", proofSystem)
 		}
 
 		return newPlonkFRIBackend(curve)
 	case systemHyperPlonk:
-		return newHyperPlonkBackend(curve, opts.WHIRLogInvRate)
+		return newHyperPlonkBackend(curve, opts.WHIRLogInvRate, opts.WHIRMaxFinalVars)
 	case systemHyperPlonkJohnson:
-		return newHyperPlonkJohnsonBackend(curve, opts.WHIRLogInvRate)
+		return newHyperPlonkJohnsonBackend(curve, opts.WHIRLogInvRate, opts.WHIRMaxFinalVars)
 	case systemHyperPlonkCapacity:
-		return newHyperPlonkCapacityBackend(curve, opts.WHIRLogInvRate)
+		return newHyperPlonkCapacityBackend(curve, opts.WHIRLogInvRate, opts.WHIRMaxFinalVars)
 	case SystemHyperPlonkGoldilocks:
+		if opts.WHIRMaxFinalVars != 0 {
+			return nil, errors.Errorf("backend: WHIRMaxFinalVars is not supported by proof system %q", proofSystem)
+		}
+
 		return newHyperPlonkGoldilocksBackend(SystemHyperPlonkGoldilocks, 0, opts.WHIRLogInvRate, curve)
 	case SystemHyperPlonkGoldilocksJohnson:
+		if opts.WHIRMaxFinalVars != 0 {
+			return nil, errors.Errorf("backend: WHIRMaxFinalVars is not supported by proof system %q", proofSystem)
+		}
+
 		return newHyperPlonkGoldilocksBackend(SystemHyperPlonkGoldilocksJohnson, 1, opts.WHIRLogInvRate, curve)
 	case SystemHyperPlonkGoldilocksCapacity:
+		if opts.WHIRMaxFinalVars != 0 {
+			return nil, errors.Errorf("backend: WHIRMaxFinalVars is not supported by proof system %q", proofSystem)
+		}
+
 		return newHyperPlonkGoldilocksBackend(SystemHyperPlonkGoldilocksCapacity, 2, opts.WHIRLogInvRate, curve)
 	default:
 		return nil, errors.Errorf("backend: unsupported proof system %q", proofSystem)

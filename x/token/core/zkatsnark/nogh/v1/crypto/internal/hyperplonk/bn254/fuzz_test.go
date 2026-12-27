@@ -71,23 +71,58 @@ func v9OctopusProofSeed(tb testing.TB) []byte {
 	return encodeProof(tb, proof)
 }
 
+func v12ProofSeed(tb testing.TB) []byte {
+	tb.Helper()
+	spr, spec := compileNativeLookupCircuit(tb)
+	pk, _, err := SetupWithOptions(spr, spec, SetupOptions{Regime: Johnson, LogInvRate: 2})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	prevOcto := whir.OctopusProofs()
+	prevBatch := BatchedStatement()
+	SetOctopusProofs(true)
+	SetBatchedStatement(true)
+	defer func() {
+		SetOctopusProofs(prevOcto)
+		SetBatchedStatement(prevBatch)
+	}()
+	w, err := frontend.NewWitness(&nativeLookupCircuit{K1: 5, K2: 5, K3: 3, Sum: 56, KeySum: 13}, ecc.BN254.ScalarField())
+	if err != nil {
+		tb.Fatal(err)
+	}
+	proof, err := Prove(spr, pk, w)
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	return encodeProof(tb, proof)
+}
+
 func FuzzUnmarshalProofV7(f *testing.F) {
 	_, _, valid, vk, pub := v7Seeds(f)
 	validV9 := v9OctopusProofSeed(f)
+	validV12 := v12ProofSeed(f)
 	f.Add(valid)
 	f.Add(validV9)
+	f.Add(validV12)
 	f.Add([]byte{})
 	f.Add(valid[:5])
 	f.Add(validV9[:5])
 	f.Add(validV9[:9])
+	f.Add(validV12[:5])
+	f.Add(validV12[:9])
 	f.Add(valid[:len(valid)/2])
 	f.Add(validV9[:len(validV9)/2])
+	f.Add(validV12[:len(validV12)/2])
 	mut := append([]byte(nil), valid...)
 	mut[len(mut)-1] ^= 0xff
 	f.Add(mut)
 	mutV9 := append([]byte(nil), validV9...)
 	mutV9[len(mutV9)-1] ^= 0xff
 	f.Add(mutV9)
+	mutV12 := append([]byte(nil), validV12...)
+	mutV12[len(mutV12)-1] ^= 0xff
+	f.Add(mutV12)
 
 	var dec ProofDecoder
 	f.Fuzz(func(_ *testing.T, data []byte) {

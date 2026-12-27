@@ -81,3 +81,15 @@ func hashLeaves16Fast(_ []Digest, _ []Query, _ []int, _ int, _ bool) int {
 func verifyPaths16Fast(_ *RootCache, _ Digest, _ int, _ []int, _ []Query, _ int, _ bool) (handled, ok bool) {
 	return false, false
 }
+
+func hasFastSHA256() bool {
+	return hasHWSHA256
+}
+
+func canHashNodes16Fast() bool {
+	return false
+}
+
+func hashNodes16Fast(_ []Digest, _ *[16]int, _ *[16 * 128]byte) {
+	panic("whir: hashNodes16Fast called without AVX-512 SHA-256 support")
+}
