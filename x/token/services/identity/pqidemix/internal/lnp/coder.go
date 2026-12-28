@@ -7,7 +7,9 @@ SPDX-License-Identifier: Apache-2.0
 package lnp
 
 import (
+	"encoding/binary"
 	"math"
+	"math/bits"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
@@ -182,6 +184,31 @@ func (d *Decoder) Grandom3(out []int64, log2o int) error {
 	for i := range out {
 		var nones int64
 		for {
+			if byteOff+8 <= bufLen {
+				avail := uint(64) - bitOff
+				w := binary.LittleEndian.Uint64(buf[byteOff:]) >> bitOff
+				tz := uint(bits.TrailingZeros64(^w))
+				if tz < avail {
+					nones += int64(tz) //nolint:gosec // tz < 64
+					adv := bitOff + tz + 1
+					byteOff += int(adv >> 3)
+					bitOff = adv & 7
+
+					break
+				}
+				nones += int64(avail)
+				byteOff += 8
+				bitOff = 0
+				if nones/2 > maxZ1+1 {
+					d.byteOff = byteOff
+					d.bitOff = bitOff
+					d.failed = true
+
+					return errors.New("grandom decoded value overflows int64")
+				}
+
+				continue
+			}
 			if byteOff >= bufLen {
 				d.byteOff = byteOff
 				d.bitOff = bitOff

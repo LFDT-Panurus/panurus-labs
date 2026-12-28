@@ -43,6 +43,29 @@ var cdf155 = [21]z128{
 	{0, 0},
 }
 
+// cdf155Hi and cdf155Lo hold the 20 non-zero cdf155 thresholds padded to 24
+// uint64s (3 x 512-bit AVX-512 vectors) for constant-time SIMD scanning.
+//
+//lint:ignore U1000 used on amd64 AVX-512 targets
+var cdf155Hi = [24]uint64{
+	10894764499197476522, 4761708367981796450, 1476784279527800432, 316388870594767345,
+	46043503515468600, 4503729779335039, 294122444862326, 12769598070895,
+	367552986472, 7001273393, 88153536, 733119,
+	4024, 14, 0, 0,
+	0, 0, 0, 0,
+	0, 0, 0, 0,
+}
+
+//lint:ignore U1000 used on amd64 AVX-512 targets
+var cdf155Lo = [24]uint64{
+	10804844707381617341, 6209732027000382074, 14108379346150813303, 17827298407763885637,
+	18385899657892021654, 3860889375818664979, 13947176349836216550, 14321894682751135119,
+	10286761328368440884, 2287787188970898528, 17843977990435837663, 12174894787802692461,
+	18067426722645776197, 10764017821655913055, 643125733022530080, 1014291014134832,
+	1055215183460, 724109373, 327744, 98,
+	0, 0, 0, 0,
+}
+
 const (
 	dss155     = 1.0 / (2.0 * 1.55 * 1.55)
 	invLn2     = 1.0 / math.Ln2
@@ -66,6 +89,13 @@ func cdfSampler155(rng *RNG) int {
 		lo = binary.LittleEndian.Uint64(buf[8:16])
 	}
 
+	return cdfScan155Dispatch(hi, lo)
+}
+
+// cdfScan155Generic performs a constant-time full-table scan over cdf155.
+//
+//lint:ignore U1000 used on non-AVX512 targets, purego builds, and asm equivalence tests
+func cdfScan155Generic(hi, lo uint64) int {
 	z := 0
 	for i := range len(cdf155) - 1 {
 		// Compare (hi, lo) < (cdf155[i].hi, cdf155[i].lo) without branching on
@@ -121,16 +151,15 @@ func berExp(rng *RNG, x float64) bool {
 
 	u := uint64(x * invLn2)
 	x -= math.Ln2 * float64(u)
-	if u > 63 {
-		u = 63
-	}
+	u = min(u, 63)
 	mask := (uint64(1) << u) - 1
 	b1 := (w0 & mask) == 0
 
 	t := w1 & ((uint64(1) << 53) - 1)
 	thresh := uint64(expNegUnit(x) * pow2_53)
+	b2 := t < thresh
 
-	return b1 && (t < thresh)
+	return b1 && b2
 }
 
 func gaussian155(rng *RNG, c float64, signBits *uint64, signPos *int) int {
@@ -152,12 +181,10 @@ func gaussian155(rng *RNG, c float64, signBits *uint64, signPos *int) int {
 		*signPos++
 
 		k := cdfSampler155(rng)
-		// Map (k >= 0, b in {0, 1}) to bimodal integer: b=0 -> -k <= 0, b=1 -> k+1 >= 1.
-		if b == 0 {
-			k = -k
-		} else {
-			k = k + 1
-		}
+		// Map (k >= 0, b in {0, 1}) to bimodal integer without branching on b:
+		// b=0 -> -k <= 0, b=1 -> k+1 >= 1.
+		bMask := -b
+		k = ((k + 1) & bMask) | ((-k) & ^bMask)
 		dc := float64(k) - c
 		db := float64(k - b)
 		x := (dc*dc - db*db) * dss155
@@ -220,8 +247,9 @@ func polyvecGrandom(dst []Poly, log2o int, seed [32]byte, dom uint32) {
 	}
 }
 
-// dotFloat64 computes the exact 128-bit signed inner product <z, v> and returns
-// its float64 value along with whether <z, v> < 0 (exact sign, no rounding).
+// dotFloat64 computes the exact 128-bit signed inner product <z, v> without
+// secret-dependent branches and returns its float64 value along with whether
+// <z, v> < 0 (exact sign, no rounding).
 func dotFloat64(z, v []Poly) (float64, bool) {
 	var posHi, posLo uint64
 	var negHi, negLo uint64
@@ -230,41 +258,33 @@ func dotFloat64(z, v []Poly) (float64, bool) {
 		for j := range D {
 			a := z[i][j]
 			b := v[i][j]
-			if a == 0 || b == 0 {
-				continue
-			}
-			isNeg := (a < 0) != (b < 0)
-			var ua, ub uint64
-			if a < 0 {
-				ua = uint64(-a)
-			} else {
-				ua = uint64(a)
-			}
-			if b < 0 {
-				ub = uint64(-b)
-			} else {
-				ub = uint64(b)
-			}
+			ma := a >> 63
+			mb := b >> 63
+			ua := uint64((a ^ ma) - ma) //nolint:gosec // branchless abs of bounded int64
+			ub := uint64((b ^ mb) - mb) //nolint:gosec // branchless abs of bounded int64
 			hi, lo := bits.Mul64(ua, ub)
-			if isNeg {
-				negHi, negLo = addU128(negHi, negLo, hi, lo)
-			} else {
-				posHi, posLo = addU128(posHi, posLo, hi, lo)
-			}
+			negMask := uint64(ma ^ mb) //nolint:gosec // all-1s mask if signs differ, else 0
+			posMask := ^negMask
+			posHi, posLo = addU128(posHi, posLo, hi&posMask, lo&posMask)
+			negHi, negLo = addU128(negHi, negLo, hi&negMask, lo&negMask)
 		}
 	}
 
-	if posHi > negHi || (posHi == negHi && posLo >= negLo) {
-		lo, borrow := bits.Sub64(posLo, negLo, 0)
-		hi := posHi - negHi - borrow
+	diffLo, borrow := bits.Sub64(posLo, negLo, 0)
+	diffHi, negBorrow := bits.Sub64(posHi, negHi, borrow)
+	revLo, revBorrow := bits.Sub64(negLo, posLo, 0)
+	revHi := negHi - posHi - revBorrow
 
-		return float64(hi)*exp2_64 + float64(lo), false
+	negMask := -negBorrow // all-1s iff pos < neg
+	posMask := ^negMask
+	absHi := (diffHi & posMask) | (revHi & negMask)
+	absLo := (diffLo & posMask) | (revLo & negMask)
+	mag := float64(absHi)*exp2_64 + float64(absLo)
+	if negBorrow != 0 {
+		return -mag, true
 	}
 
-	lo, borrow := bits.Sub64(negLo, posLo, 0)
-	hi := negHi - posHi - borrow
-
-	return -(float64(hi)*exp2_64 + float64(lo)), true
+	return mag, false
 }
 
 func uniformUnit(rng *RNG) float64 {
@@ -324,19 +344,18 @@ func RejBimodal(z, v []Poly, scM float64, stdevSq int64, rng *RNG) bool {
 }
 
 // RejOnetime performs one-time rejection sampling (Rej1 of [LNS21], matching
-// lazer's rej_onetime with patch 0010). It always draws from rng so stream
-// advancement does not depend on the sign branch, and returns true iff
-// <z, v> >= 0 AND RejStandard accepts (overall acceptance probability 1/(2*scM)).
+// lazer's rej_onetime with patch 0010). It always draws from rng and executes
+// the norm/log evaluation regardless of the sign of <z, v> (no secret-dependent
+// early return), returning true iff <z, v> >= 0 AND RejStandard accepts
+// (overall acceptance probability 1/(2*scM)).
 func RejOnetime(z, v []Poly, scM float64, stdevSq int64, rng *RNG) bool {
 	u := uniformUnit(rng)
 	zv, neg := dotFloat64(z, v)
-	if neg {
-		return false
-	}
 	vvHi, vvLo := l2SqrU128(v)
 	vv := float64(vvHi)*exp2_64 + float64(vvLo)
 
 	exponent := (-2.0*zv + vv) / (2.0 * float64(stdevSq))
+	accept := math.Log(u)+math.Log(scM) <= exponent
 
-	return math.Log(u)+math.Log(scM) <= exponent
+	return !neg && accept
 }

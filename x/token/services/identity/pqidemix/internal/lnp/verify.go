@@ -443,6 +443,10 @@ func VerifyP2(cache *StmtCache, t []Poly, pres, ctx []byte) error {
 	if !leU128(z1Hi, z1Lo, bnd1Hi, bnd1Lo) {
 		return errors.New("lnp: z1 norm bound check failed")
 	}
+	z21Hi, z21Lo := l2SqrU128(z21[:])
+	if !leU128(z21Hi, z21Lo, 0, uint64(Bsq)) {
+		return errors.New("lnp: z21 norm bound check failed")
+	}
 	for i := range KMSIS {
 		if PolyLInf(&hint[i]) > M {
 			return errors.New("lnp: hint norm bound check failed")
@@ -456,11 +460,9 @@ func VerifyP2(cache *StmtCache, t []Poly, pres, ctx []byte) error {
 	sc.sz2 = [Lambda / 2]szAccum{}
 
 	// Precompute z1 and auto(z1) in CRT domain once for Z4/Z3 contractions and quadManyVerify.
-	var autoPoly Poly
 	for i := range M1Ext {
 		PolyToCRT(&sc.z1CRT[i], &z1[i])
-		PolyAuto(&autoPoly, &z1[i])
-		PolyToCRT(&sc.autoZ1CRT[i], &autoPoly)
+		CRTAuto(&sc.autoZ1CRT[i], &sc.z1CRT[i])
 	}
 
 	szAccumulateBeta3(&sc.sz1, &sc.sz2, hash)
@@ -1209,12 +1211,10 @@ func quadManyVerify(
 
 	// 3. Build z (length nMany=174) in CRT domain.
 	zCRT := &sc.zCRT
-	var autoPoly Poly
 	for i := range M1Ext {
 		zCRT[2*i] = z1CRT[i]
 		zCRT[2*i+1] = sc.autoZ1CRT[i]
 	}
-	var zBetaPoly, autoZBetaPoly Poly
 	for i := range quadManyL {
 		var acc, bz CRTPoly
 		crtPolyMAC(&acc[0], &cCRT[0], &tBCRT[i][0], 0)
@@ -1228,18 +1228,11 @@ func quadManyVerify(
 		}
 		CRTFromPoly2(&tmpPoly, &acc)
 		PolyToCRT(&zCRT[2*(M1Ext+i)], &tmpPoly)
-		PolyAuto(&autoPoly, &tmpPoly)
-		PolyToCRT(&zCRT[2*(M1Ext+i)+1], &autoPoly)
-		if i == loffTotal {
-			zBetaPoly = tmpPoly
-			autoZBetaPoly = autoPoly
-		}
+		CRTAuto(&zCRT[2*(M1Ext+i)+1], &zCRT[2*(M1Ext+i)])
 	}
 	var zBetaDiffCRT, zBetaSumCRT CRTPoly
-	polySubQ(&tmpPoly, &zBetaPoly, &autoZBetaPoly)
-	PolyToCRT(&zBetaDiffCRT, &tmpPoly)
-	polyAddQ(&tmpPoly, &zBetaPoly, &autoZBetaPoly)
-	PolyToCRT(&zBetaSumCRT, &tmpPoly)
+	CRTSub(&zBetaDiffCRT, &zCRT[2*(M1Ext+loffTotal)], &zCRT[2*(M1Ext+loffTotal)+1])
+	CRTAdd(&zBetaSumCRT, &zCRT[2*(M1Ext+loffTotal)], &zCRT[2*(M1Ext+loffTotal)+1])
 
 	// 4. Compute v = z^T*R2*z + c*(r1*z + c*r0) - f using exact algebraic
 	// factorization over R_Q = Z_Q[X]/(X^64+1):

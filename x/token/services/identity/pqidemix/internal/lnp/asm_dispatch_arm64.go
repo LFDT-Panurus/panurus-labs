@@ -11,16 +11,22 @@ package lnp
 //go:noescape
 func crtPolyMACArm64(acc, a, b *[D]int64, p, pinvNeg uint64)
 
+//go:noescape
+func nttForwardArm64(c *[D]int64, roots *[D]uint64, p, pinvNeg, r2 uint64)
+
+//go:noescape
+func nttInverseScaledArm64(out *[D]uint64, in *[D]int64, negRoots *[D]uint64, p, pinvNeg, scaleConst uint64)
+
 func crtPolyMAC(acc, a, b *[D]int64, pi int) {
 	crtPolyMACArm64(acc, a, b, moduliPU[pi], moduliMontPInvNeg[pi])
 }
 
 func nttForwardDispatch(c *[D]int64, pi int) {
-	nttForward(c, pi)
+	nttForwardArm64(c, &rootsMontU[pi], moduliPU[pi], moduliMontPInvNeg[pi], moduliMontR2[pi])
 }
 
 func nttInverseScaledDispatch(out *[D]uint64, in *[D]int64, pi int, scaleConst uint64) {
-	nttInverseScaled(out, in, pi, scaleConst)
+	nttInverseScaledArm64(out, in, &negRootsMontU[pi], moduliPU[pi], moduliMontPInvNeg[pi], scaleConst)
 }
 
 func crtPolyDotAdd(acc *CRTPoly, a, b []CRTPoly) {
@@ -41,10 +47,7 @@ func szAcc4RowsFromBits(acc0, acc1, acc2, acc3 []int64, pBits, nBits []byte, s0,
 }
 
 func szAcc4RowsBlock(acc0, acc1, acc2, acc3 []int64, bitsBlock []byte, rowStride, halfBytes, byteOff, chunk int, s0, s1, s2, s3 []int64) {
-	for r := range s0 {
-		row := bitsBlock[r*rowStride : (r+1)*rowStride]
-		szAcc4RowsFromBitsGeneric(acc0, acc1, acc2, acc3, row[byteOff:byteOff+chunk], row[halfBytes+byteOff:halfBytes+byteOff+chunk], s0[r], s1[r], s2[r], s3[r])
-	}
+	szAcc4RowsBlockGeneric(acc0, acc1, acc2, acc3, bitsBlock, rowStride, halfBytes, byteOff, chunk, s0, s1, s2, s3)
 }
 
 func dotFromBits(sFlat []int64, pBits, nBits []byte) int64 {
@@ -77,4 +80,8 @@ func polyDiv2QDispatch(dst, src *Poly, q int64) {
 
 func crtCombineP2Dispatch(dst *Poly, r0, r1, r2 *[D]uint64) {
 	crtCombineP2Generic(dst, r0, r1, r2)
+}
+
+func cdfScan155Dispatch(hi, lo uint64) int {
+	return cdfScan155Generic(hi, lo)
 }

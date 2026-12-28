@@ -61,8 +61,10 @@ func CRTFromPoly2(dst *Poly, src *CRTPoly) {
 	p1 := ModuliP[1]
 	p1u := moduliPU[1]
 	p1Half := (p1 - 1) >> 1
+	p1InvNeg := moduliMontPInvNeg[1]
 	qMinusP0 := Q - p0 // 2356
-	inv := p0InvModP1
+	const qHalf = (Q - 1) >> 1
+	invMont := p0InvModP1Mont
 
 	for j := range D {
 		u0 := r0[j]
@@ -73,14 +75,19 @@ func CRTFromPoly2(dst *Poly, src *CRTPoly) {
 			u0ModP1 -= p1u
 		}
 		diff := subMod(u1, u0ModP1, p1u)
-		k := int64(mulMod(diff, inv, p1u)) //nolint:gosec // k in [0, p1) < 2^50
+		// Division-free: montMulU(diff, p0^-1 * 2^64 mod p1) = diff * p0^-1 mod p1.
+		k := int64(montMulU(diff, invMont, p1u, p1InvNeg)) //nolint:gosec // k in [0, p1) < 2^50
 		if k > p1Half {
 			k -= p1
 		}
 		// Exact integer x = u0 + k*p0, so x mod Q = (u0 - k*(Q - p0)) mod Q.
 		// |k*(Q - p0)| < 2^49 * 2356 < 2^61 fits in int64 with zero overflow.
 		val := int64(u0) - k*qMinusP0 //nolint:gosec // u0 < p0 < 2^50
-		dst[j] = redC(remPosQ(val), Q)
+		r := remPosQ(val)
+		if r > qHalf {
+			r -= Q
+		}
+		dst[j] = r
 	}
 }
 
@@ -228,6 +235,24 @@ func CRTSub(dst, a, b *CRTPoly) {
 		pu := moduliPU[pi]
 		for j := range D {
 			dst[pi][j] = int64(subMod(uint64(a[pi][j]), uint64(b[pi][j]), pu)) //nolint:gosec // values are in [0, p) where p < 2^50
+		}
+	}
+}
+
+// CRTAuto computes the Galois automorphism sigma_{-1}(f)(X) = f(X^{-1}) directly
+// in the 3-prime NTT/CRT domain without running an NTT.
+//
+// In Z_{p_i}[X]/(X^64+1), Cooley-Tukey slot j evaluates at zeta^{2*br6(j)+1}.
+// Since br6(63-j) = 63-br6(j), slot (63-j) evaluates at zeta^{-(2*br6(j)+1)}.
+// This reversal j -> 63-j is also invariant under the 8x8 transpose used by
+// nttForwardIFMA because (7-r)*8 + (7-c) = 63 - (r*8 + c).
+// dst and src must not alias.
+func CRTAuto(dst, src *CRTPoly) {
+	for pi := range 3 {
+		d := &dst[pi]
+		s := &src[pi]
+		for j := range D {
+			d[j] = s[D-1-j]
 		}
 	}
 }

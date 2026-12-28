@@ -347,6 +347,30 @@ func NewSigner(algID uint8, seed []byte) (*Signer, error) {
 	}
 }
 
+// SignTo signs msg with FIPS 204 context ctx using the cached expanded key,
+// writing the signature directly into dst (which must have length SigLen(algID)).
+func (s *Signer) SignTo(ctx, msg, dst []byte) error {
+	if s == nil {
+		return ErrClosed
+	}
+	if len(ctx) > MaxContextLen {
+		return errors.Wrapf(ErrInvalidContext, "len(ctx)=%d > %d", len(ctx), MaxContextLen)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return ErrClosed
+	}
+	switch s.algID {
+	case AlgMLDSA65:
+		return mldsa65SignWithKeyTo(s.sk65, ctx, msg, dst)
+	case AlgMLDSA44:
+		return mldsa44SignWithKeyTo(s.sk44, ctx, msg, dst)
+	default:
+		return errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", s.algID)
+	}
+}
+
 // Sign signs msg with FIPS 204 context ctx using the cached expanded key.
 func (s *Signer) Sign(ctx, msg []byte) ([]byte, error) {
 	if s == nil {

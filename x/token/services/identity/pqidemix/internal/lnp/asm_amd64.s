@@ -390,6 +390,145 @@ TEXT ·szAcc4RowsBlockAVX512(SB), NOSPLIT, $0-104
 
 	XORQ BX, BX               // byte index b = 0
 
+	// 4-byte unrolled column loop: processes 32 columns (4 ZMMs per acc) per
+	// pass so s0..s3 are broadcast once per 32 columns instead of once per 8.
+blk_col_loop4:
+	MOVQ BX, AX
+	ADDQ $4, AX
+	CMPQ AX, nbytes+96(FP)
+	JG   blk_col_tail_check
+
+	MOVQ BX, CX
+	SHLQ $6, CX               // byte offset = b * 64 (8 int64s)
+
+	VMOVDQU64 0(R8)(CX*1), Z0
+	VMOVDQU64 64(R8)(CX*1), Z1
+	VMOVDQU64 128(R8)(CX*1), Z2
+	VMOVDQU64 192(R8)(CX*1), Z3
+
+	VMOVDQU64 0(R9)(CX*1), Z4
+	VMOVDQU64 64(R9)(CX*1), Z5
+	VMOVDQU64 128(R9)(CX*1), Z6
+	VMOVDQU64 192(R9)(CX*1), Z7
+
+	VMOVDQU64 0(R10)(CX*1), Z8
+	VMOVDQU64 64(R10)(CX*1), Z9
+	VMOVDQU64 128(R10)(CX*1), Z10
+	VMOVDQU64 192(R10)(CX*1), Z11
+
+	VMOVDQU64 0(R11)(CX*1), Z12
+	VMOVDQU64 64(R11)(CX*1), Z13
+	VMOVDQU64 128(R11)(CX*1), Z14
+	VMOVDQU64 192(R11)(CX*1), Z15
+
+	MOVQ pBitsBase+32(FP), SI
+	ADDQ BX, SI
+	MOVQ nBitsBase+40(FP), DI
+	ADDQ BX, DI
+
+	XORQ CX, CX               // row index r = 0
+
+blk_row_loop4:
+	MOVL (SI), AX             // 4 p bytes
+	MOVL (DI), DX             // 4 n bytes
+	XORL DX, AX               // AX = p ^ n
+	ANDL AX, DX               // DX = n & ^p (32-bit -1 mask)
+	XORL DX, AX               // AX = p & ^n (32-bit +1 mask)
+
+	VPBROADCASTQ (R12)(CX*8), Z16
+	VPBROADCASTQ (R13)(CX*8), Z17
+	VPBROADCASTQ (R14)(CX*8), Z18
+	VPBROADCASTQ (R15)(CX*8), Z19
+
+	// Byte 0 (cols 0..7)
+	KMOVB  AX, K1
+	KMOVB  DX, K2
+	VPADDQ Z16, Z0, K1, Z0
+	VPSUBQ Z16, Z0, K2, Z0
+	VPADDQ Z17, Z4, K1, Z4
+	VPSUBQ Z17, Z4, K2, Z4
+	VPADDQ Z18, Z8, K1, Z8
+	VPSUBQ Z18, Z8, K2, Z8
+	VPADDQ Z19, Z12, K1, Z12
+	VPSUBQ Z19, Z12, K2, Z12
+
+	// Byte 1 (cols 8..15)
+	SHRL   $8, AX
+	SHRL   $8, DX
+	KMOVB  AX, K1
+	KMOVB  DX, K2
+	VPADDQ Z16, Z1, K1, Z1
+	VPSUBQ Z16, Z1, K2, Z1
+	VPADDQ Z17, Z5, K1, Z5
+	VPSUBQ Z17, Z5, K2, Z5
+	VPADDQ Z18, Z9, K1, Z9
+	VPSUBQ Z18, Z9, K2, Z9
+	VPADDQ Z19, Z13, K1, Z13
+	VPSUBQ Z19, Z13, K2, Z13
+
+	// Byte 2 (cols 16..23)
+	SHRL   $8, AX
+	SHRL   $8, DX
+	KMOVB  AX, K1
+	KMOVB  DX, K2
+	VPADDQ Z16, Z2, K1, Z2
+	VPSUBQ Z16, Z2, K2, Z2
+	VPADDQ Z17, Z6, K1, Z6
+	VPSUBQ Z17, Z6, K2, Z6
+	VPADDQ Z18, Z10, K1, Z10
+	VPSUBQ Z18, Z10, K2, Z10
+	VPADDQ Z19, Z14, K1, Z14
+	VPSUBQ Z19, Z14, K2, Z14
+
+	// Byte 3 (cols 24..31)
+	SHRL   $8, AX
+	SHRL   $8, DX
+	KMOVB  AX, K1
+	KMOVB  DX, K2
+	VPADDQ Z16, Z3, K1, Z3
+	VPSUBQ Z16, Z3, K2, Z3
+	VPADDQ Z17, Z7, K1, Z7
+	VPSUBQ Z17, Z7, K2, Z7
+	VPADDQ Z18, Z11, K1, Z11
+	VPSUBQ Z18, Z11, K2, Z11
+	VPADDQ Z19, Z15, K1, Z15
+	VPSUBQ Z19, Z15, K2, Z15
+
+	ADDQ rowStride+48(FP), SI
+	ADDQ rowStride+48(FP), DI
+	INCQ CX
+	CMPQ CX, nrows+88(FP)
+	JL   blk_row_loop4
+
+	MOVQ BX, CX
+	SHLQ $6, CX
+	VMOVDQU64 Z0, 0(R8)(CX*1)
+	VMOVDQU64 Z1, 64(R8)(CX*1)
+	VMOVDQU64 Z2, 128(R8)(CX*1)
+	VMOVDQU64 Z3, 192(R8)(CX*1)
+
+	VMOVDQU64 Z4, 0(R9)(CX*1)
+	VMOVDQU64 Z5, 64(R9)(CX*1)
+	VMOVDQU64 Z6, 128(R9)(CX*1)
+	VMOVDQU64 Z7, 192(R9)(CX*1)
+
+	VMOVDQU64 Z8, 0(R10)(CX*1)
+	VMOVDQU64 Z9, 64(R10)(CX*1)
+	VMOVDQU64 Z10, 128(R10)(CX*1)
+	VMOVDQU64 Z11, 192(R10)(CX*1)
+
+	VMOVDQU64 Z12, 0(R11)(CX*1)
+	VMOVDQU64 Z13, 64(R11)(CX*1)
+	VMOVDQU64 Z14, 128(R11)(CX*1)
+	VMOVDQU64 Z15, 192(R11)(CX*1)
+
+	ADDQ $4, BX
+	JMP  blk_col_loop4
+
+blk_col_tail_check:
+	CMPQ BX, nbytes+96(FP)
+	JGE  blk_vzero
+
 blk_col_loop:
 	MOVQ BX, CX
 	SHLQ $6, CX               // byte offset = b * 64 (8 int64s)
@@ -409,14 +548,10 @@ blk_col_loop:
 blk_row_loop:
 	MOVBLZX (SI), AX          // p byte
 	MOVBLZX (DI), DX          // n byte
-	MOVL    DX, AX
-	NOTL    AX
-	MOVBLZX (SI), DX
-	ANDL    DX, AX            // p & ^n -> +1 mask
+	XORL    DX, AX            // AX = p ^ n
+	ANDL    AX, DX            // DX = n & ^p -> -1 mask
+	XORL    DX, AX            // AX = p & ^n -> +1 mask
 	KMOVB   AX, K1
-	NOTL    DX
-	MOVBLZX (DI), AX
-	ANDL    AX, DX            // n & ^p -> -1 mask
 	KMOVB   DX, K2
 
 	VPBROADCASTQ (R12)(CX*8), Z4
@@ -452,6 +587,7 @@ blk_row_loop:
 	CMPQ BX, nbytes+96(FP)
 	JL   blk_col_loop
 
+blk_vzero:
 	VZEROUPPER
 blk_done:
 	RET
@@ -940,3 +1076,46 @@ crt_comb_loop:
 
 
 
+
+// func cdfScan155AVX512(hi, lo uint64, tblHi, tblLo *[24]uint64) int
+// Constant-time full-table scan of the 20 non-zero 128-bit cdf155 thresholds
+// (padded to 24 with zeros) using 3 AVX-512 8-wide unsigned 64-bit comparisons.
+TEXT ·cdfScan155AVX512(SB), NOSPLIT, $0-40
+	VPBROADCASTQ hi+0(FP), Z0
+	VPBROADCASTQ lo+8(FP), Z1
+	MOVQ         tblHi+16(FP), SI
+	MOVQ         tblLo+24(FP), DI
+
+	// Chunk 0 (entries 0..7): K1 = (hi < tblHi) | ((hi == tblHi) & (lo < tblLo))
+	VPCMPUQ $1, 0(SI), Z0, K1
+	VPCMPUQ $0, 0(SI), Z0, K2
+	VPCMPUQ $1, 0(DI), Z1, K2, K3
+	KORB    K1, K3, K1
+	KMOVB   K1, CX
+	POPCNTL CX, CX
+
+	// Chunk 1 (entries 8..15)
+	VPCMPUQ $1, 64(SI), Z0, K1
+	VPCMPUQ $0, 64(SI), Z0, K2
+	VPCMPUQ $1, 64(DI), Z1, K2, K3
+	KORB    K1, K3, K1
+	KMOVB   K1, AX
+	POPCNTL AX, AX
+	ADDQ    AX, CX
+
+	// Chunk 2 (entries 16..23, padded with zeros at 20..23)
+	VPCMPUQ $1, 128(SI), Z0, K1
+	VPCMPUQ $0, 128(SI), Z0, K2
+	VPCMPUQ $1, 128(DI), Z1, K2, K3
+	KORB    K1, K3, K1
+	KMOVB   K1, AX
+	POPCNTL AX, AX
+	ADDQ    AX, CX
+
+	// Zero secret RNG registers before returning.
+	VPXORQ Z0, Z0, Z0
+	VPXORQ Z1, Z1, Z1
+	VZEROUPPER
+
+	MOVQ CX, ret+32(FP)
+	RET

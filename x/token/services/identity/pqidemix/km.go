@@ -82,16 +82,18 @@ const (
 // parsedSignerInfo holds the immutable public fields of a validated SignerInfo
 // plus its ciphertext EncESK (no decrypted seed or private key is ever stored).
 type parsedSignerInfo struct {
-	raw        []byte
-	nymEID     []byte
-	profileID  uint8
-	ephemAlgID uint8
-	encESK     []byte
-	epk        []byte
-	nymRH      []byte
-	pres       []byte
-	ad         [32]byte
-	sigCtx     [ctxSigLen]byte
+	raw         []byte
+	nymEID      []byte
+	profileID   uint8
+	ephemAlgID  uint8
+	encESK      []byte
+	epk         []byte
+	nymRH       []byte
+	pres        []byte
+	derPrefix   []byte
+	ephemSigLen int
+	ad          [32]byte
+	sigCtx      [ctxSigLen]byte
 }
 
 type signerInfoCacheEntry struct {
@@ -822,15 +824,21 @@ func (k *KeyManager) deserializeSigner(ctx context.Context, raw []byte) (*Signer
 		if err != nil {
 			return nil, err
 		}
+		derPrefix, ephemSigLen, err := marshalSignaturePrefix(info.ProfileID, info.EphemAlgID, info.EPK, info.NymRH, info.Pres)
+		if err != nil {
+			return nil, err
+		}
 		p := &parsedSignerInfo{
-			raw:        bytes.Clone(infoRaw),
-			nymEID:     bytes.Clone(raw),
-			profileID:  info.ProfileID,
-			ephemAlgID: info.EphemAlgID,
-			encESK:     info.EncESK,
-			epk:        info.EPK,
-			nymRH:      info.NymRH,
-			pres:       info.Pres,
+			raw:         bytes.Clone(infoRaw),
+			nymEID:      bytes.Clone(raw),
+			profileID:   info.ProfileID,
+			ephemAlgID:  info.EphemAlgID,
+			encESK:      info.EncESK,
+			epk:         info.EPK,
+			nymRH:       info.NymRH,
+			pres:        info.Pres,
+			derPrefix:   derPrefix,
+			ephemSigLen: ephemSigLen,
 		}
 		signerInfoADInto(&p.ad, raw, info.ProfileID, info.EphemAlgID, info.EPK, info.NymRH, info.Pres)
 		ctxSigHashedInto(&p.sigCtx, info.ProfileID, info.EphemAlgID, k.pv.ipkHash, raw, info.NymRH)
@@ -856,6 +864,8 @@ func (k *KeyManager) deserializeSigner(ctx context.Context, raw []byte) (*Signer
 		epk:         parsed.epk,
 		nymRH:       parsed.nymRH,
 		pres:        parsed.pres,
+		derPrefix:   parsed.derPrefix,
+		ephemSigLen: parsed.ephemSigLen,
 		sigCtx:      parsed.sigCtx[:],
 		ephemSigner: es,
 	}, nil
@@ -879,6 +889,8 @@ type Signer struct {
 	epk         []byte
 	nymRH       []byte
 	pres        []byte
+	derPrefix   []byte // immutable canonical DER prefix ending at ephemSig payload
+	ephemSigLen int
 	sigCtx      []byte
 	ephemSigner *ephem.Signer
 }
@@ -886,12 +898,21 @@ type Signer struct {
 var _ tdriver.Signer = (*Signer)(nil)
 
 func newSignerWithEphem(profileID, algID uint8, ipkHash [32]byte, nymEID, nymRH, epk, pres []byte, es *ephem.Signer) *Signer {
+	prefix, sigLen, err := marshalSignaturePrefix(profileID, algID, epk, nymRH, pres)
+	if err != nil {
+		// Fall back to per-call marshalSignature if inputs are invalid (e.g. unit tests).
+		prefix = nil
+		sigLen = 0
+	}
+
 	return &Signer{
 		profileID:   profileID,
 		ephemAlgID:  algID,
 		epk:         epk,
 		nymRH:       nymRH,
 		pres:        pres,
+		derPrefix:   prefix,
+		ephemSigLen: sigLen,
 		sigCtx:      ctxSigHashed(profileID, algID, ipkHash, nymEID, nymRH),
 		ephemSigner: es,
 	}
@@ -901,6 +922,15 @@ func newSignerWithEphem(profileID, algID uint8, ipkHash [32]byte, nymEID, nymRH,
 func (s *Signer) Sign(message []byte) ([]byte, error) {
 	if s == nil {
 		return nil, ephem.ErrClosed
+	}
+	if len(s.derPrefix) > 0 && s.ephemSigLen > 0 {
+		raw := make([]byte, len(s.derPrefix)+s.ephemSigLen)
+		copy(raw, s.derPrefix)
+		if err := s.ephemSigner.SignTo(s.sigCtx, message, raw[len(s.derPrefix):]); err != nil {
+			return nil, errors.Wrap(err, "failed to produce ephemeral signature")
+		}
+
+		return raw, nil
 	}
 	ephemSig, err := s.ephemSigner.Sign(s.sigCtx, message)
 	if err != nil {

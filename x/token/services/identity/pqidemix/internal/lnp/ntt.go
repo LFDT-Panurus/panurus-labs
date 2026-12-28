@@ -88,8 +88,11 @@ var (
 	qP1MontInvNeg uint64
 	qP1PpMont     [3]uint64
 
-	// p0InvModP1 is ModuliP[0]^-1 mod ModuliP[1] for exact 2-prime Garner CRT.
-	p0InvModP1 uint64
+	// p0InvModP1 is ModuliP[0]^-1 mod ModuliP[1], and p0InvModP1Mont is its
+	// 64-bit Montgomery representation (p0InvModP1 * 2^64 mod p1) for division-free
+	// exact 2-prime Garner CRT.
+	p0InvModP1     uint64
+	p0InvModP1Mont uint64
 )
 
 // montInvNeg computes -m^-1 mod 2^64 for odd m.
@@ -203,8 +206,9 @@ func init() {
 		qP1PpMont[i] = toMontDomain(uint64(P1Params.PpModQ[i]), qu1) //nolint:gosec // PpModQ[i] > 0
 	}
 
-	// Precompute p0^-1 mod p1 for exact 2-prime Garner reconstruction mod Q.
+	// Precompute p0^-1 mod p1 (standard and 64-bit Montgomery domain) for exact 2-prime Garner reconstruction mod Q.
 	p0InvModP1 = new(big.Int).ModInverse(big.NewInt(ModuliP[0]), big.NewInt(ModuliP[1])).Uint64()
+	p0InvModP1Mont = toMontDomain(p0InvModP1, moduliPU[1])
 }
 
 // modPos reduces a mod m into [0, m), where m > 0.

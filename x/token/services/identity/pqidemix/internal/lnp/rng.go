@@ -14,10 +14,6 @@ import (
 	"runtime"
 )
 
-// zeroBuf2K is an immutable zero buffer used to generate keystream via
-// cipher.Stream.XORKeyStream on non-AES-NI targets.
-var zeroBuf2K [2048]byte
-
 // RNG implements lazer's AES-256-CTR pseudorandom generator (RNG_AES256CTR).
 // The 16-byte counter block is initialized to {le64(dom), 0} and incremented
 // as a 128-bit big-endian integer after each AES-256 block.
@@ -28,9 +24,10 @@ type RNG struct {
 	ctrLo  uint64
 	inited bool
 
-	// Portable fallback path.
-	block  cipher.Block
-	stream cipher.Stream
+	// Portable zero-allocation fallback path (uses stdlib crypto/aes hardware
+	// acceleration on arm64/other targets without allocating cipher.NewCTR).
+	block cipher.Block
+	ctr   [16]byte
 
 	buf    [256]byte
 	pos    int
@@ -41,12 +38,12 @@ type RNG struct {
 // resets initialization state so a subsequent ReinitDom cannot reuse wiped state.
 func (r *RNG) Wipe() {
 	clear(r.rk[:])
+	clear(r.ctr[:])
 	clear(r.buf[:])
 	r.dom = 0
 	r.ctrLo = 0
 	r.inited = false
 	r.block = nil
-	r.stream = nil
 	r.pos = 0
 	r.nbytes = 0
 	runtime.KeepAlive(r)
@@ -95,25 +92,18 @@ func (r *RNG) ReinitDom(seed [32]byte, dom uint64) {
 }
 
 func (r *RNG) setNonceFallback(dom uint64) {
-	var nonce [16]byte
-	binary.LittleEndian.PutUint64(nonce[0:8], dom)
-	binary.LittleEndian.PutUint64(nonce[8:16], 0)
-	r.stream = cipher.NewCTR(r.block, nonce[:])
+	r.dom = dom
+	r.ctrLo = 0
 	r.pos = 0
 	r.nbytes = 0
 }
 
 func (r *RNG) refill() {
 	if useAESNI {
-		aes256CTRBlocksNI(&r.rk, r.dom, r.ctrLo, &r.buf[0], len(r.buf)/16)
+		aes256CTRBlocks(&r.rk, r.dom, r.ctrLo, &r.buf[0], len(r.buf)/16)
 		r.ctrLo += uint64(len(r.buf) / 16)
 	} else {
-		// Copy through a local array so r.buf does not escape via the
-		// cipher.Stream interface on AES-NI targets.
-		var tmp [len(r.buf)]byte
-		r.stream.XORKeyStream(tmp[:], zeroBuf2K[:len(tmp)])
-		r.buf = tmp
-		clear(tmp[:])
+		aesRefillFallback(r)
 	}
 	r.pos = 0
 	r.nbytes = len(r.buf)
@@ -211,7 +201,7 @@ func (r *RNG) Urandom(out []byte) {
 	}
 	if useAESNI {
 		if nblocks := len(out) >> 4; nblocks > 0 {
-			aes256CTRBlocksNI(&r.rk, r.dom, r.ctrLo, &out[0], nblocks)
+			aes256CTRBlocks(&r.rk, r.dom, r.ctrLo, &out[0], nblocks)
 			r.ctrLo += uint64(nblocks)
 			out = out[nblocks<<4:]
 		}

@@ -134,12 +134,36 @@ func mldsa44PubKeyFromSeed(seed []byte) ([]byte, error) {
 	return pk.Bytes(), nil
 }
 
-func mldsa65SignWithKey(sk *mldsa65.PrivateKey, ctx, msg []byte) ([]byte, error) {
-	sig := make([]byte, mldsa65.SignatureSize)
-	err := mldsa65.SignTo(sk, msg, ctx, true, sig)
+func mldsa65SignWithKeyTo(sk *mldsa65.PrivateKey, ctx, msg, dst []byte) error {
+	if len(dst) != mldsa65.SignatureSize {
+		return errors.Wrapf(ErrInvalidSignature, "ML-DSA-65 dst length %d != %d", len(dst), mldsa65.SignatureSize)
+	}
+	err := mldsa65.SignTo(sk, msg, ctx, true, dst)
 	clearAVXState()
 	if err != nil {
-		return nil, errors.Wrap(err, "ephem: ML-DSA-65 sign failed")
+		return errors.Wrap(err, "ephem: ML-DSA-65 sign failed")
+	}
+
+	return nil
+}
+
+func mldsa44SignWithKeyTo(sk *mldsa44.PrivateKey, ctx, msg, dst []byte) error {
+	if len(dst) != mldsa44.SignatureSize {
+		return errors.Wrapf(ErrInvalidSignature, "ML-DSA-44 dst length %d != %d", len(dst), mldsa44.SignatureSize)
+	}
+	err := mldsa44.SignTo(sk, msg, ctx, true, dst)
+	clearAVXState()
+	if err != nil {
+		return errors.Wrap(err, "ephem: ML-DSA-44 sign failed")
+	}
+
+	return nil
+}
+
+func mldsa65SignWithKey(sk *mldsa65.PrivateKey, ctx, msg []byte) ([]byte, error) {
+	sig := make([]byte, mldsa65.SignatureSize)
+	if err := mldsa65SignWithKeyTo(sk, ctx, msg, sig); err != nil {
+		return nil, err
 	}
 
 	return sig, nil
@@ -147,10 +171,8 @@ func mldsa65SignWithKey(sk *mldsa65.PrivateKey, ctx, msg []byte) ([]byte, error)
 
 func mldsa44SignWithKey(sk *mldsa44.PrivateKey, ctx, msg []byte) ([]byte, error) {
 	sig := make([]byte, mldsa44.SignatureSize)
-	err := mldsa44.SignTo(sk, msg, ctx, true, sig)
-	clearAVXState()
-	if err != nil {
-		return nil, errors.Wrap(err, "ephem: ML-DSA-44 sign failed")
+	if err := mldsa44SignWithKeyTo(sk, ctx, msg, sig); err != nil {
+		return nil, err
 	}
 
 	return sig, nil

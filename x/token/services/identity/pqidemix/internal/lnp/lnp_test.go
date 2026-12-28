@@ -752,3 +752,88 @@ func TestCRTFromPoly2AndDiagToCRT(t *testing.T) {
 		assert.Equal(t, want, got)
 	}
 }
+
+func TestCRTAutoMatchesPolyAuto(t *testing.T) {
+	var rng RNG
+	rng.Init([32]byte{0x42, 0x13, 0x37}, 1)
+	defer rng.Wipe()
+
+	for trial := range 16 {
+		var p, autoP Poly
+		for j := range D {
+			v := int64(rng.UrandomU64()%uint64(Q)) - (Q >> 1)
+			p[j] = v
+		}
+		PolyAuto(&autoP, &p)
+
+		var pCRT, wantCRT, gotCRT CRTPoly
+		PolyToCRT(&pCRT, &p)
+		PolyToCRT(&wantCRT, &autoP)
+		CRTAuto(&gotCRT, &pCRT)
+		require.Equal(t, wantCRT, gotCRT, "trial %d: CRTAuto must match PolyToCRT(PolyAuto(p))", trial)
+	}
+}
+
+func TestDotFloat64Branchless(t *testing.T) {
+	var z, v [3]Poly
+	for i := range z {
+		for j := range D {
+			z[i][j] = int64((i+1)*(j-31)) * 1000003
+			v[i][j] = int64((3-i)*(32-j)) * 999983
+		}
+	}
+	// Reference exact signed int64/float64 sum (small enough to verify sign and magnitude).
+	var ref float64
+	for i := range z {
+		for j := range D {
+			ref += float64(z[i][j]) * float64(v[i][j])
+		}
+	}
+	got, neg := dotFloat64(z[:], v[:])
+	assert.Equal(t, ref < 0, neg)
+	assert.InDelta(t, ref, got, 1e-9*absF64(ref)+1)
+
+	// Zero inner product must report neg == false.
+	var zero [1]Poly
+	gotZ, negZ := dotFloat64(zero[:], zero[:])
+	assert.False(t, negZ)
+	assert.Zero(t, gotZ)
+}
+
+func absF64(x float64) float64 {
+	if x < 0 {
+		return -x
+	}
+
+	return x
+}
+
+func TestCDFScan155MatchesGeneric(t *testing.T) {
+	// Boundary cases around every threshold entry.
+	for i := range len(cdf155) - 1 {
+		hi, lo := cdf155[i].hi, cdf155[i].lo
+		for _, tc := range [][2]uint64{
+			{hi, lo},
+			{hi, lo - 1},
+			{hi, lo + 1},
+			{hi - 1, lo},
+			{hi + 1, lo},
+		} {
+			want := cdfScan155Generic(tc[0], tc[1])
+			got := cdfScan155Dispatch(tc[0], tc[1])
+			require.Equal(t, want, got, "entry %d (%d,%d)", i, tc[0], tc[1])
+		}
+	}
+	// Edge cases: all zeros and all ones.
+	assert.Equal(t, cdfScan155Generic(0, 0), cdfScan155Dispatch(0, 0))
+	assert.Equal(t, cdfScan155Generic(^uint64(0), ^uint64(0)), cdfScan155Dispatch(^uint64(0), ^uint64(0)))
+
+	// Random 128-bit samples.
+	var rng RNG
+	rng.Init([32]byte{0xde, 0xad, 0xbe, 0xef}, 42)
+	defer rng.Wipe()
+	for range 256 {
+		hi, lo := rng.UrandomU128()
+		require.Equal(t, cdfScan155Generic(hi, lo), cdfScan155Dispatch(hi, lo))
+	}
+}

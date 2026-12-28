@@ -38,10 +38,7 @@ func szAcc4RowsFromBits(acc0, acc1, acc2, acc3 []int64, pBits, nBits []byte, s0,
 }
 
 func szAcc4RowsBlock(acc0, acc1, acc2, acc3 []int64, bitsBlock []byte, rowStride, halfBytes, byteOff, chunk int, s0, s1, s2, s3 []int64) {
-	for r := range s0 {
-		row := bitsBlock[r*rowStride : (r+1)*rowStride]
-		szAcc4RowsFromBitsGeneric(acc0, acc1, acc2, acc3, row[byteOff:byteOff+chunk], row[halfBytes+byteOff:halfBytes+byteOff+chunk], s0[r], s1[r], s2[r], s3[r])
-	}
+	szAcc4RowsBlockGeneric(acc0, acc1, acc2, acc3, bitsBlock, rowStride, halfBytes, byteOff, chunk, s0, s1, s2, s3)
 }
 
 func dotFromBits(sFlat []int64, pBits, nBits []byte) int64 {
@@ -74,4 +71,8 @@ func polyDiv2QDispatch(dst, src *Poly, q int64) {
 
 func crtCombineP2Dispatch(dst *Poly, r0, r1, r2 *[D]uint64) {
 	crtCombineP2Generic(dst, r0, r1, r2)
+}
+
+func cdfScan155Dispatch(hi, lo uint64) int {
+	return cdfScan155Generic(hi, lo)
 }

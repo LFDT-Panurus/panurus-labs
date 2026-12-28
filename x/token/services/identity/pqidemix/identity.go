@@ -226,6 +226,56 @@ func readDEROctetString(raw []byte, off int) (val []byte, nextOff int, ok bool) 
 	return raw[off : off+l], off + l, true
 }
 
+// marshalSignaturePrefix pre-encodes the immutable canonical ASN.1 DER prefix
+// of a Signature up to (and including) the EphemSig OCTET STRING tag and length
+// header, for a known fixed ephemeral signature length sigLen.
+func marshalSignaturePrefix(profileID, algID uint8, epk, nymRH, pres []byte) ([]byte, int, error) {
+	if err := ValidateProfileID(profileID); err != nil {
+		return nil, 0, err
+	}
+	if err := ephem.ValidateAlgID(algID); err != nil {
+		return nil, 0, err
+	}
+	epkLen, err := ephem.PubKeyLen(algID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(epk) != epkLen {
+		return nil, 0, errors.Errorf("invalid ephemeral public key length [%d], expected [%d]", len(epk), epkLen)
+	}
+	sigLen, err := ephem.SigLen(algID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(nymRH) != maxNymLen {
+		return nil, 0, errors.New("invalid nym length in signature")
+	}
+	if len(pres) == 0 || len(pres) > anoncreds.MaxLenPres() {
+		return nil, 0, errors.New("invalid presentation length in signature")
+	}
+
+	bodyLen := derSmallIntSize(int(profileID)) +
+		derSmallIntSize(int(algID)) +
+		1 + derLenSize(len(epk)) + len(epk) +
+		1 + derLenSize(len(nymRH)) + len(nymRH) +
+		1 + derLenSize(len(pres)) + len(pres) +
+		1 + derLenSize(sigLen) + sigLen
+
+	prefixLen := 1 + derLenSize(bodyLen) + bodyLen - sigLen
+	prefix := make([]byte, 0, prefixLen)
+	prefix = append(prefix, 0x30)
+	prefix = appendDERLen(prefix, bodyLen)
+	prefix = appendDERSmallInt(prefix, int(profileID))
+	prefix = appendDERSmallInt(prefix, int(algID))
+	prefix = appendDEROctetString(prefix, epk)
+	prefix = appendDEROctetString(prefix, nymRH)
+	prefix = appendDEROctetString(prefix, pres)
+	prefix = append(prefix, 0x04)
+	prefix = appendDERLen(prefix, sigLen)
+
+	return prefix, sigLen, nil
+}
+
 // marshalSignature encodes sig as canonical ASN.1 DER after validating fields.
 func marshalSignature(sig *Signature) ([]byte, error) {
 	if err := validateSignatureFields(sig); err != nil {

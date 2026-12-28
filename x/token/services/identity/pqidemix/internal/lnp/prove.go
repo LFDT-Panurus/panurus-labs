@@ -120,7 +120,8 @@ type proveP2Scratch struct {
 	s3Flat     [nex * D]int64
 	s4Flat     [NPrime * D]int64
 	svRZ3      [Lambda][nex * D]int64
-	bitsZ3     [16][2 * ((nex * D) >> 3)]byte
+	bitsZ3     [16 * 2 * ((nex * D) >> 3)]byte
+	bitsZ4     [16 * 2 * ((NPrime * D) >> 3)]byte
 	vRpolCRTZ4 [Lambda][NPrime]CRTPoly
 	z1         [M1Ext]Poly
 	z21        [m2Prime]Poly
@@ -141,6 +142,8 @@ type proveP2Scratch struct {
 	r2Diag     [M1Ext]CRTPoly
 	r2BetaCol0 [idxY3]CRTPoly
 	r2BetaCol1 [idxY3]CRTPoly
+	szBeta0CRT [Lambda / 2][idxY3]CRTPoly
+	szBeta1CRT [Lambda / 2][idxY3]CRTPoly
 	r1         [nMany]CRTPoly
 	g1Vec      [nMany]CRTPoly
 	r2sCRT     [nMany]CRTPoly
@@ -221,8 +224,9 @@ func ProveP2Cached(cache *StmtCache, t, s []Poly, ctx []byte) ([]byte, error) {
 
 // maxRejIterations caps rejection-sampling loops so an inconsistent witness
 // (e.g. A*s + t != 0 mod 12289) fails promptly instead of looping forever.
-// With Profile128's ~2.06x expected restarts, failure probability for an
-// honest witness is < 2^-10000.
+// With Profile128's ~1.04x (z3/z4) and ~3.96x (quad, including RejOnetime's
+// 1/2 half-space check) expected restarts, failure probability for an honest
+// witness is < 2^-4000.
 const maxRejIterations = 10000
 
 // Prove generates an LNP-tbox proof for profile p and public parameters pp
@@ -809,17 +813,20 @@ func proveInternal(p *ProfileParams, pp *PublicParams, cache *StmtCache, A [][]P
 	}
 	for k := range p.M1Ext {
 		sManyCRT[2*k] = s1CRT[k]
-		PolyAuto(&autoPoly, &s1[k])
-		PolyToCRT(&sManyCRT[2*k+1], &autoPoly)
+		CRTAuto(&sManyCRT[2*k+1], &s1CRT[k])
 	}
 	for k := range quadManyL {
 		PolyToCRT(&sManyCRT[2*(p.M1Ext+k)], &mVec[k])
-		PolyAuto(&autoPoly, &mVec[k])
-		PolyToCRT(&sManyCRT[2*(p.M1Ext+k)+1], &autoPoly)
+		CRTAuto(&sManyCRT[2*(p.M1Ext+k)+1], &sManyCRT[2*(p.M1Ext+k)])
 	}
 
 	for i := range p.Lambda / 2 {
-		ev := evalSZForP(&sz1[i], sManyCRT[:nEval], p, idxBeta)
+		var b0Cache, b1Cache []CRTPoly
+		if p2sc != nil {
+			b0Cache = p2sc.szBeta0CRT[i][:]
+			b1Cache = p2sc.szBeta1CRT[i][:]
+		}
+		ev := evalSZForP(&sz1[i], sManyCRT[:nEval], p, idxBeta, b0Cache, b1Cache)
 		polyAddQForP(&h[i], &h[i], &ev, p.Q)
 		if h[i][0] != 0 || h[i][D/2] != 0 {
 			return nil, errors.Errorf("lnp: internal prover error: h[%d] coeff 0 or d/2 non-zero (%d, %d)", i, h[i][0], h[i][D/2])
@@ -1057,20 +1064,38 @@ func szAccumulateZ4ForP(
 	for k := range p.Lambda {
 		svR[k] = make([]int64, ncols)
 	}
-	bitsBuf := make([]byte, 2*halfBytes)
-
 	var rng RNG
 	rng.Init(rseed, 256)
-	for i := range 256 {
-		if i > 0 {
-			rng.ReinitDom(rseed, uint64(256+i))
-		}
-		rng.Urandom(bitsBuf)
-		if p.Lambda == 4 {
-			szAcc4RowsFromBits(svR[0], svR[1], svR[2], svR[3], bitsBuf[:halfBytes], bitsBuf[halfBytes:], V[0][i], V[1][i], V[2][i], V[3][i])
+	rowStride := 2 * halfBytes
+	if p.Lambda == 4 {
+		const rowBlock = 16
+		var bitsBlock []byte
+		if p2sc != nil {
+			bitsBlock = p2sc.bitsZ4[:]
 		} else {
-			rprimeRow := make([]int8, ncols)
-			rng.ReinitDom(rseed, uint64(256+i))
+			bitsBlock = make([]byte, rowBlock*rowStride)
+		}
+		for iBase := 0; iBase < 256; iBase += rowBlock {
+			for b := range rowBlock {
+				i := iBase + b
+				if i > 0 {
+					rng.ReinitDom(rseed, uint64(256+i))
+				}
+				rng.Urandom(bitsBlock[b*rowStride : (b+1)*rowStride])
+			}
+			szAcc4RowsBlock(
+				svR[0], svR[1], svR[2], svR[3],
+				bitsBlock, rowStride, halfBytes, 0, halfBytes,
+				V[0][iBase:iBase+rowBlock], V[1][iBase:iBase+rowBlock],
+				V[2][iBase:iBase+rowBlock], V[3][iBase:iBase+rowBlock],
+			)
+		}
+	} else {
+		rprimeRow := make([]int8, ncols)
+		for i := range 256 {
+			if i > 0 {
+				rng.ReinitDom(rseed, uint64(256+i))
+			}
 			rng.BrandomK1(rprimeRow)
 			for k := range p.Lambda {
 				schal := V[k][i]
@@ -1083,6 +1108,7 @@ func szAccumulateZ4ForP(
 	}
 
 	qu := uint64(p.Q) //nolint:gosec // q > 0
+	isP2Q := p.Q == Q
 	vRu := make([]int64, p.Lambda)
 	vRpolCRT := make([][]CRTPoly, p.Lambda)
 	var tmpPoly Poly
@@ -1096,7 +1122,12 @@ func szAccumulateZ4ForP(
 		for row := range p.NPrime {
 			base := row * D
 			for j := range D {
-				vr := svR[k][base+j] % p.Q
+				var vr int64
+				if isP2Q {
+					vr = remPosQ(svR[k][base+j])
+				} else {
+					vr = svR[k][base+j] % p.Q
+				}
 				prod := mulMod(modPos(vr, p.Q), modPos(u[row][j], p.Q), qu)
 				dot = addMod(dot, prod, qu)
 
@@ -1197,15 +1228,12 @@ func szAccumulateZ3ForP(
 		// Cache-block by 16 rows x 1024 cols (32 KB of svR per tile, L1D-resident).
 		const rowBlock = 16
 		const tileBytes = 128 // 1024 cols
-		bitsBlock := make([][]byte, rowBlock)
+		rowStride := 2 * halfBytes
+		var bitsBlock []byte
 		if p2sc != nil {
-			for b := range rowBlock {
-				bitsBlock[b] = p2sc.bitsZ3[b][:]
-			}
+			bitsBlock = p2sc.bitsZ3[:]
 		} else {
-			for b := range rowBlock {
-				bitsBlock[b] = make([]byte, 2*halfBytes)
-			}
+			bitsBlock = make([]byte, rowBlock*rowStride)
 		}
 		for iBase := 0; iBase < 256; iBase += rowBlock {
 			for b := range rowBlock {
@@ -1213,20 +1241,17 @@ func szAccumulateZ3ForP(
 				if i > 0 {
 					rng.ReinitDom(rseed, uint64(i))
 				}
-				rng.Urandom(bitsBlock[b])
+				rng.Urandom(bitsBlock[b*rowStride : (b+1)*rowStride])
 			}
 			for byteOff := 0; byteOff < halfBytes; byteOff += tileBytes {
 				chunk := min(tileBytes, halfBytes-byteOff)
 				colOff := byteOff << 3
-				for b := range rowBlock {
-					i := iBase + b
-					buf := bitsBlock[b]
-					szAcc4RowsFromBits(
-						svR[0][colOff:], svR[1][colOff:], svR[2][colOff:], svR[3][colOff:],
-						buf[byteOff:byteOff+chunk], buf[halfBytes+byteOff:halfBytes+byteOff+chunk],
-						V[0][i], V[1][i], V[2][i], V[3][i],
-					)
-				}
+				szAcc4RowsBlock(
+					svR[0][colOff:], svR[1][colOff:], svR[2][colOff:], svR[3][colOff:],
+					bitsBlock, rowStride, halfBytes, byteOff, chunk,
+					V[0][iBase:iBase+rowBlock], V[1][iBase:iBase+rowBlock],
+					V[2][iBase:iBase+rowBlock], V[3][iBase:iBase+rowBlock],
+				)
 			}
 		}
 	} else {
@@ -1263,6 +1288,7 @@ func szAccumulateZ3ForP(
 	}
 
 	qu := uint64(p.Q) //nolint:gosec // q > 0
+	isP2Q := p.Q == Q
 	var scaled Poly
 	for k := range p.Lambda {
 		var dst *szAccumDyn
@@ -1274,8 +1300,14 @@ func szAccumulateZ3ForP(
 
 		for idx := range p.Nex {
 			base := idx * D
-			for j := range D {
-				scaled[j] = div2ModQCentered(svR[k][base+j]%p.Q, p.Q)
+			if isP2Q {
+				for j := range D {
+					scaled[j] = div2ModQCentered(remPosQ(svR[k][base+j]), p.Q)
+				}
+			} else {
+				for j := range D {
+					scaled[j] = div2ModQCentered(svR[k][base+j]%p.Q, p.Q)
+				}
 			}
 			r := 2*s3ToS1[idx] + 1
 			polyAddQForP(&dst.betaCol0[r], &dst.betaCol0[r], &scaled, p.Q)
@@ -1380,7 +1412,7 @@ func szAutoForP(a1, a2 *szAccumDyn, p *ProfileParams, nEval int) {
 	polyDiv2QForP(&a1.r0, &t1, p.Q)
 }
 
-func evalSZForP(a *szAccumDyn, sEvalCRT []CRTPoly, p *ProfileParams, idxBeta int) Poly {
+func evalSZForP(a *szAccumDyn, sEvalCRT []CRTPoly, p *ProfileParams, idxBeta int, b0Cache, b1Cache []CRTPoly) Poly {
 	var acc, tmpCRT, b0Acc, b1Acc CRTPoly
 	var tmpPoly, zeroPoly Poly
 
@@ -1397,18 +1429,35 @@ func evalSZForP(a *szAccumDyn, sEvalCRT []CRTPoly, p *ProfileParams, idxBeta int
 		if a.diag[k] != zeroPoly {
 			var pair CRTPoly
 			CRTMulAdd(&pair, &sEvalCRT[2*k], &sEvalCRT[2*k+1])
-			PolyToCRT(&tmpCRT, &a.diag[k])
+			diagToCRTDispatch(&tmpCRT, a.diag[k][0], a.diag[k][D/2])
 			CRTMulAdd(&acc, &pair, &tmpCRT)
 		}
 	}
-	for r := range 2 * p.M1Ext {
-		if a.betaCol0[r] != zeroPoly {
-			PolyToCRT(&tmpCRT, &a.betaCol0[r])
-			CRTMulAdd(&b0Acc, &sEvalCRT[r], &tmpCRT)
+	if b0Cache != nil && b1Cache != nil {
+		for r := range 2 * p.M1Ext {
+			if a.betaCol0[r] != zeroPoly {
+				PolyToCRT(&b0Cache[r], &a.betaCol0[r])
+			} else {
+				b0Cache[r] = CRTPoly{}
+			}
+			if a.betaCol1[r] != zeroPoly {
+				PolyToCRT(&b1Cache[r], &a.betaCol1[r])
+			} else {
+				b1Cache[r] = CRTPoly{}
+			}
 		}
-		if a.betaCol1[r] != zeroPoly {
-			PolyToCRT(&tmpCRT, &a.betaCol1[r])
-			CRTMulAdd(&b1Acc, &sEvalCRT[r], &tmpCRT)
+		crtPolyDotAdd(&b0Acc, sEvalCRT[:2*p.M1Ext], b0Cache[:2*p.M1Ext])
+		crtPolyDotAdd(&b1Acc, sEvalCRT[:2*p.M1Ext], b1Cache[:2*p.M1Ext])
+	} else {
+		for r := range 2 * p.M1Ext {
+			if a.betaCol0[r] != zeroPoly {
+				PolyToCRT(&tmpCRT, &a.betaCol0[r])
+				CRTMulAdd(&b0Acc, &sEvalCRT[r], &tmpCRT)
+			}
+			if a.betaCol1[r] != zeroPoly {
+				PolyToCRT(&tmpCRT, &a.betaCol1[r])
+				CRTMulAdd(&b1Acc, &sEvalCRT[r], &tmpCRT)
+			}
 		}
 	}
 	CRTFromPolyForQ(&tmpPoly, &b0Acc, p.Q, p.PModQ, p.PpModQ)
@@ -1435,6 +1484,10 @@ func mulSparseR2ForP(
 ) {
 	var rowAcc CRTPoly
 	var tmpPoly Poly
+	// For P2 (Q=2^50+565), |(R2*s)[r]| < 2^71 and |y[r]| < 2^28 for r < 2*M1Ext,
+	// so sum_{r<152} (R2*s)[r]*y[r] < 2^112 << P/2 (~2^149); intermediate mod-Q
+	// CRTFromPoly+PolyToCRT round-trips on rows 0..151 are exact to elide.
+	elideRoundTrip := p.Q == Q
 
 	for k := range p.M1Ext {
 		even := 2 * k
@@ -1444,14 +1497,22 @@ func mulSparseR2ForP(
 		CRTMulAdd(&rowAcc, &r2Diag[k], &vec[odd])
 		CRTMulAdd(&rowAcc, &r2BetaCol0[even], &vec[idxBeta])
 		CRTMulAdd(&rowAcc, &r2BetaCol1[even], &vec[idxBeta+1])
-		CRTFromPolyForQ(&tmpPoly, &rowAcc, p.Q, p.PModQ, p.PpModQ)
-		PolyToCRT(&dst[even], &tmpPoly)
+		if elideRoundTrip {
+			dst[even] = rowAcc
+		} else {
+			CRTFromPolyForQ(&tmpPoly, &rowAcc, p.Q, p.PModQ, p.PpModQ)
+			PolyToCRT(&dst[even], &tmpPoly)
+		}
 
 		rowAcc = CRTPoly{}
 		CRTMulAdd(&rowAcc, &r2BetaCol0[odd], &vec[idxBeta])
 		CRTMulAdd(&rowAcc, &r2BetaCol1[odd], &vec[idxBeta+1])
-		CRTFromPolyForQ(&tmpPoly, &rowAcc, p.Q, p.PModQ, p.PpModQ)
-		PolyToCRT(&dst[odd], &tmpPoly)
+		if elideRoundTrip {
+			dst[odd] = rowAcc
+		} else {
+			CRTFromPolyForQ(&tmpPoly, &rowAcc, p.Q, p.PModQ, p.PpModQ)
+			PolyToCRT(&dst[odd], &tmpPoly)
+		}
 	}
 
 	rowAcc = CRTPoly{}
@@ -1544,7 +1605,7 @@ func quadManyProveForP(
 	for k := range p.M1Ext {
 		var acc CRTPoly
 		for i := range p.Lambda / 2 {
-			PolyToCRT(&tmpCRT, &sz[i].diag[k])
+			diagToCRTDispatch(&tmpCRT, sz[i].diag[k][0], sz[i].diag[k][D/2])
 			CRTMulAdd(&acc, &muCRT[i], &tmpCRT)
 		}
 		CRTFromPolyForQ(&tmpPoly, &acc, p.Q, p.PModQ, p.PpModQ)
@@ -1553,11 +1614,18 @@ func quadManyProveForP(
 
 	for r := range idxY3 {
 		var acc0, acc1 CRTPoly
-		for i := range p.Lambda / 2 {
-			PolyToCRT(&tmpCRT, &sz[i].betaCol0[r])
-			CRTMulAdd(&acc0, &muCRT[i], &tmpCRT)
-			PolyToCRT(&tmpCRT, &sz[i].betaCol1[r])
-			CRTMulAdd(&acc1, &muCRT[i], &tmpCRT)
+		if p2sc != nil {
+			for i := range p.Lambda / 2 {
+				CRTMulAdd(&acc0, &muCRT[i], &p2sc.szBeta0CRT[i][r])
+				CRTMulAdd(&acc1, &muCRT[i], &p2sc.szBeta1CRT[i][r])
+			}
+		} else {
+			for i := range p.Lambda / 2 {
+				PolyToCRT(&tmpCRT, &sz[i].betaCol0[r])
+				CRTMulAdd(&acc0, &muCRT[i], &tmpCRT)
+				PolyToCRT(&tmpCRT, &sz[i].betaCol1[r])
+				CRTMulAdd(&acc1, &muCRT[i], &tmpCRT)
+			}
 		}
 		CRTFromPolyForQ(&tmpPoly, &acc0, p.Q, p.PModQ, p.PpModQ)
 		PolyToCRT(&r2BetaCol0[r], &tmpPoly)
@@ -1622,16 +1690,19 @@ func quadManyProveForP(
 		// - idxBeta gets sum_{r<idxY3} r2BetaCol0[r]*s[r] + r2B00*s[idxBeta]
 		// - idxBeta+1 gets sum_{r<idxY3} r2BetaCol1[r]*s[r] + r2B01*s[idxBeta] + r2B11*s[idxBeta+1]
 		var b0Acc, b1Acc CRTPoly
+		elideRoundTrip := p.Q == Q
 		for k := range p.M1Ext {
-			var acc CRTPoly
-			CRTMulAdd(&acc, &r2Diag[k], &sManyCRT[2*k])
-			CRTFromPolyForQ(&tmpPoly, &acc, p.Q, p.PModQ, p.PpModQ)
-			PolyToCRT(&r2tsCRT[2*k+1], &tmpPoly)
+			if elideRoundTrip {
+				CRTMulAdd(&r2tsCRT[2*k+1], &r2Diag[k], &sManyCRT[2*k])
+			} else {
+				var acc CRTPoly
+				CRTMulAdd(&acc, &r2Diag[k], &sManyCRT[2*k])
+				CRTFromPolyForQ(&tmpPoly, &acc, p.Q, p.PModQ, p.PpModQ)
+				PolyToCRT(&r2tsCRT[2*k+1], &tmpPoly)
+			}
 		}
-		for r := range idxY3 {
-			CRTMulAdd(&b0Acc, &r2BetaCol0[r], &sManyCRT[r])
-			CRTMulAdd(&b1Acc, &r2BetaCol1[r], &sManyCRT[r])
-		}
+		crtPolyDotAdd(&b0Acc, r2BetaCol0[:idxY3], sManyCRT[:idxY3])
+		crtPolyDotAdd(&b1Acc, r2BetaCol1[:idxY3], sManyCRT[:idxY3])
 		CRTMulAdd(&b0Acc, &r2B00, &sManyCRT[idxBeta])
 		CRTFromPolyForQ(&tmpPoly, &b0Acc, p.Q, p.PModQ, p.PpModQ)
 		PolyToCRT(&r2tsCRT[idxBeta], &tmpPoly)
@@ -1714,9 +1785,8 @@ func quadManyProveForP(
 	chalBufLen := (2*p.Log2Q*D+p.Log2M*D*p.KMSIS+7)/8 + 1
 	chalBuf := make([]byte, chalBufLen)
 	dom := uint32(0)
-	var autoPoly, wPoly, g1Poly, tPoly, vPoly, cPoly, ctA2 Poly
+	var wPoly, g1Poly, tPoly, vPoly, cPoly, ctA2 Poly
 	defer func() {
-		autoPoly = Poly{}
 		wPoly = Poly{}
 		g1Poly = Poly{}
 		ctA2 = Poly{}
@@ -1724,6 +1794,7 @@ func quadManyProveForP(
 	var cP0 [D]int64
 	var cseed [32]byte
 
+	isP2Q := p.Q == Q
 	quadAccepted := false
 	for range maxRejIterations {
 		polyvecGrandom(y1, p.Log2Stdev1, yseed, dom)
@@ -1734,16 +1805,30 @@ func quadManyProveForP(
 		for i := range p.M1Ext {
 			PolyToCRT(&y1CRT[i], &y1[i])
 		}
-		for i := range m2Prime {
-			PolyToCRT(&y21CRT[i], &y2[i])
+		if isP2Q {
+			for i := range m2Prime {
+				PolyToCRT2(&y21CRT[i], &y2[i])
+			}
+		} else {
+			for i := range m2Prime {
+				PolyToCRT(&y21CRT[i], &y2[i])
+			}
 		}
 
 		// w = A1*y1 + A2Prime*y21 + y22, decompose into (w1, w0).
+		// For P2 (Q=2^50+565), |A1*y1 + A2Prime*y21| < 2^91 << (p0*p1-p0)/2 (~2^98.9),
+		// so exact 2-prime CRT (crtPolyDotAdd2 + CRTFromPoly2) is bit-exact.
 		for i := range p.KMSIS {
 			var acc CRTPoly
-			crtPolyDotAdd(&acc, pp.A1[i][:p.M1Ext], y1CRT[:p.M1Ext])
-			crtPolyDotAdd(&acc, pp.A2Prime[i][:m2Prime], y21CRT[:m2Prime])
-			CRTFromPolyForQ(&wPoly, &acc, p.Q, p.PModQ, p.PpModQ)
+			if isP2Q {
+				crtPolyDotAdd2(&acc, pp.A1[i][:p.M1Ext], y1CRT[:p.M1Ext])
+				crtPolyDotAdd2(&acc, pp.A2Prime[i][:m2Prime], y21CRT[:m2Prime])
+				CRTFromPoly2(&wPoly, &acc)
+			} else {
+				crtPolyDotAdd(&acc, pp.A1[i][:p.M1Ext], y1CRT[:p.M1Ext])
+				crtPolyDotAdd(&acc, pp.A2Prime[i][:m2Prime], y21CRT[:m2Prime])
+				CRTFromPolyForQ(&wPoly, &acc, p.Q, p.PModQ, p.PpModQ)
+			}
 			for j := range D {
 				wPoly[j] = redC(wPoly[j]+y2[m2Prime+i][j], p.Q)
 			}
@@ -1753,19 +1838,22 @@ func quadManyProveForP(
 		// Build y = (<y1>, -<BPrime_*y21>) in CRT domain.
 		for k := range p.M1Ext {
 			yCRT[2*k] = y1CRT[k]
-			PolyAuto(&autoPoly, &y1[k])
-			PolyToCRT(&yCRT[2*k+1], &autoPoly)
+			CRTAuto(&yCRT[2*k+1], &y1CRT[k])
 		}
 		for k := range quadManyL {
 			var acc CRTPoly
-			crtPolyDotAdd(&acc, pp.BPrime[k][:m2Prime], y21CRT[:m2Prime])
-			CRTFromPolyForQ(&tmpPoly, &acc, p.Q, p.PModQ, p.PpModQ)
+			if isP2Q {
+				crtPolyDotAdd2(&acc, pp.BPrime[k][:m2Prime], y21CRT[:m2Prime])
+				CRTFromPoly2(&tmpPoly, &acc)
+			} else {
+				crtPolyDotAdd(&acc, pp.BPrime[k][:m2Prime], y21CRT[:m2Prime])
+				CRTFromPolyForQ(&tmpPoly, &acc, p.Q, p.PModQ, p.PpModQ)
+			}
 			for j := range D {
 				tmpPoly[j] = -tmpPoly[j]
 			}
 			PolyToCRT(&yCRT[2*(p.M1Ext+k)], &tmpPoly)
-			PolyAuto(&autoPoly, &tmpPoly)
-			PolyToCRT(&yCRT[2*(p.M1Ext+k)+1], &autoPoly)
+			CRTAuto(&yCRT[2*(p.M1Ext+k)+1], &yCRT[2*(p.M1Ext+k)])
 		}
 
 		// g1 = <g1Vec, y> = r1*y + s*(R2y) + y*(R2s).
@@ -1789,10 +1877,8 @@ func quadManyProveForP(
 			CRTMulAdd(&pair, &yCRT[2*k], &yCRT[2*k+1])
 			CRTMulAdd(&vAcc, &pair, &r2Diag[k])
 		}
-		for r := range idxY3 {
-			CRTMulAdd(&b0Acc, &yCRT[r], &r2BetaCol0[r])
-			CRTMulAdd(&b1Acc, &yCRT[r], &r2BetaCol1[r])
-		}
+		crtPolyDotAdd(&b0Acc, yCRT[:idxY3], r2BetaCol0[:idxY3])
+		crtPolyDotAdd(&b1Acc, yCRT[:idxY3], r2BetaCol1[:idxY3])
 		CRTMulAdd(&b0Acc, &r2B00, &yCRT[idxBeta])
 		CRTMulAdd(&b0Acc, &r2B01, &yCRT[idxBeta+1])
 		CRTFromPolyForQ(&tmpPoly, &b0Acc, p.Q, p.PModQ, p.PpModQ)
@@ -1804,9 +1890,19 @@ func quadManyProveForP(
 		PolyToCRT(&tmpCRT, &tmpPoly)
 		CRTMulAdd(&vAcc, &tmpCRT, &yCRT[idxBeta+1])
 
-		crtPolyDotAdd(&vAcc, pp.BPrime[quadManyL][:m2Prime], y21CRT[:m2Prime])
-		CRTFromPolyForQ(&vPoly, &vAcc, p.Q, p.PModQ, p.PpModQ)
-		PolyRedP(&vPoly, &vPoly, p.Q)
+		if isP2Q {
+			CRTFromPoly(&vPoly, &vAcc)
+			var bpAcc CRTPoly
+			crtPolyDotAdd2(&bpAcc, pp.BPrime[quadManyL][:m2Prime], y21CRT[:m2Prime])
+			CRTFromPoly2(&tmpPoly, &bpAcc)
+			for j := range D {
+				vPoly[j] = remPosQ(vPoly[j] + tmpPoly[j])
+			}
+		} else {
+			crtPolyDotAdd(&vAcc, pp.BPrime[quadManyL][:m2Prime], y21CRT[:m2Prime])
+			CRTFromPolyForQ(&vPoly, &vAcc, p.Q, p.PModQ, p.PpModQ)
+			PolyRedP(&vPoly, &vPoly, p.Q)
+		}
 
 		// Encode (t, v, w1) and derive challenge c.
 		chalEnc := NewEncoder(chalBuf)

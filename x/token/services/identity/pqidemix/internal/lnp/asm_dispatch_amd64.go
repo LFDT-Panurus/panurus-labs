@@ -59,6 +59,17 @@ func dotFromBitsAVX512(sFlat *int64, pBits, nBits *byte, nbytes int) int64
 //go:noescape
 func crtPolyDotIFMA(acc *[D]int64, aBase, bBase *int64, n int, p, pinvNeg52 uint64)
 
+//go:noescape
+func cdfScan155AVX512(hi, lo uint64, tblHi, tblLo *[24]uint64) int
+
+func cdfScan155Dispatch(hi, lo uint64) int {
+	if useAVX512Core {
+		return cdfScan155AVX512(hi, lo, &cdf155Hi, &cdf155Lo)
+	}
+
+	return cdfScan155Generic(hi, lo)
+}
+
 func crtPolyMAC(acc, a, b *[D]int64, pi int) {
 	if useAVX512IFMA {
 		crtPolyMACIFMA(acc, a, b, moduliPU[pi], moduliMontPInvNeg52[pi])
@@ -235,14 +246,20 @@ func diagToCRTDispatch(dst *CRTPoly, a, b int64) {
 			ft := &nttFwdTables52[pi]
 			p := ModuliP[pi]
 			pu := ft.P
-			// Convert a, b to 52-bit Montgomery domain: x * 2^52 mod p.
-			r1 := (uint64(1) << 52) % pu
-			aM := mulMod(modPos(a, p), r1, pu)
-			bM := mulMod(modPos(b, p), r1, pu)
-			// S1 = w1 * 2^52 mod p, so (S1 * bM * 2^-52) mod p = w1 * b * 2^52 mod p.
-			// Equivalently, since bM = b * 2^52, mulMod(modPos(b,p), S1, pu) == w1 * b * 2^52 mod p!
-			_ = bM
-			t := mulMod(modPos(b, p), ft.S1, pu)
+			pinv := moduliMontPInvNeg[pi]
+			r2 := moduliMontR2[pi]
+			// Convert a, b to 52-bit Montgomery domain without 64-bit division:
+			// montMulU(x, R2_64, p, pinv) = x * 2^64 mod p; then multiplying by
+			// (2^52 mod p) in 64-bit Mont domain yields x * 2^52 mod p.
+			// Equivalently, montMulU(modPos(x, p), r2_52_64, p, pinv) where
+			// r2_52_64 = (2^52 * 2^64) mod p, and similarly for w1*2^52.
+			a64 := montMulU(modPos(a, p), r2, pu, pinv)
+			b64 := montMulU(modPos(b, p), r2, pu, pinv)
+			// r1_52 = (2^52) mod p; aM = (a*2^64) * r1_52 * 2^-64 = a*2^52 mod p.
+			r1_52 := (uint64(1) << 52) - (pu << 2) // 2^52 mod p (since 2^50 - 2^13 < p < 2^50, 4*p < 2^52 < 5*p)
+			aM := montMulU(a64, r1_52, pu, pinv)
+			// ft.S1 = w1 * 2^52 mod p; t = (b*2^64) * (w1*2^52) * 2^-64 = b*w1*2^52 mod p.
+			t := montMulU(b64, ft.S1, pu, pinv)
 			u := int64(addMod(aM, t, pu)) //nolint:gosec // in [0, p)
 			v := int64(subMod(aM, t, pu)) //nolint:gosec // in [0, p)
 			d := &dst[pi]
