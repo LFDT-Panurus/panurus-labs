@@ -427,7 +427,7 @@ func (r *proofReader) baseOpening() (*BaseOpening, error) {
 				if err != nil {
 					return nil, err
 				}
-				bo.BaseSalts[ti][qi] = sb
+				bo.BaseSalts[ti][qi] = append([]byte(nil), sb...)
 			}
 		}
 		if bo.BaseOctopus[ti], err = r.digests(maxMarshalCopath); err != nil {
@@ -463,7 +463,7 @@ func (r *proofReader) baseOpening() (*BaseOpening, error) {
 		if err != nil {
 			return nil, err
 		}
-		bo.MaskSalts[qi] = sb
+		bo.MaskSalts[qi] = append([]byte(nil), sb...)
 	}
 	if bo.MaskOctopus, err = r.digests(maxMarshalCopath); err != nil {
 		return nil, err

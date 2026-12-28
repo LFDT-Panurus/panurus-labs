@@ -379,7 +379,7 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 		return nil, errors.Errorf("pp: curve id %d out of range", pb.Curve)
 	}
 	if pb.WhirLogInvRate > 3 {
-		return nil, errors.Errorf("pp: WHIRLogInvRate must be 0 (default 3) or in [1, 3], got %d", pb.WhirLogInvRate)
+		return nil, errors.Errorf("pp: WHIRLogInvRate must be 0 (default) or in [1, 3], got %d", pb.WhirLogInvRate)
 	}
 	if defRate := defaultWHIRLogInvRate(pb.ProofSystem); defRate != 0 && int(pb.WhirLogInvRate) == defRate {
 		return nil, errors.Errorf("pp: non-canonical wire encoding: default WHIRLogInvRate %d must be omitted (0) on the wire", defRate)
@@ -509,14 +509,20 @@ func (pp *PublicParams) Validate() error {
 		return errors.New("pp: NativeLookups and UseLookups are mutually exclusive")
 	}
 	if pp.NativeLookups && !isHyperPlonk(pp.ProofSystem) {
-		return errors.Errorf("pp: NativeLookups is not supported by ProofSystem %q (supported: hyperplonk, hyperplonk-johnson, hyperplonk-capacity)", pp.ProofSystem)
+		return errors.Errorf(
+			"pp: NativeLookups is not supported by ProofSystem %q (supported: hyperplonk*, hyperplonk-goldilocks*)",
+			pp.ProofSystem,
+		)
 	}
 	if pp.WHIRLogInvRate != 0 {
 		if !isHyperPlonk(pp.ProofSystem) {
-			return errors.Errorf("pp: WHIRLogInvRate is not supported by ProofSystem %q (supported: hyperplonk, hyperplonk-johnson, hyperplonk-capacity)", pp.ProofSystem)
+			return errors.Errorf(
+				"pp: WHIRLogInvRate is not supported by ProofSystem %q (supported: hyperplonk*, hyperplonk-goldilocks*)",
+				pp.ProofSystem,
+			)
 		}
 		if pp.WHIRLogInvRate < 1 || pp.WHIRLogInvRate > 3 {
-			return errors.Errorf("pp: WHIRLogInvRate must be 0 (default 3) or in [1, 3], got %d", pp.WHIRLogInvRate)
+			return errors.Errorf("pp: WHIRLogInvRate must be 0 (default) or in [1, 3], got %d", pp.WHIRLogInvRate)
 		}
 	}
 	if pp.MaxBits <= 0 {

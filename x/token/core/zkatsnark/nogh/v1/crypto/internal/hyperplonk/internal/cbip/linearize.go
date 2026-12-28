@@ -69,6 +69,8 @@ func drawOutside(tr sumcheck.Challenger, m int) (fr.Element, error) {
 
 // interpolate returns the coefficients of the polynomial of degree < len(ys)
 // with value ys[j] at first+j.
+//
+//lint:ignore U1000 used in cbip_test.go
 func interpolate(first int, ys []fr.Element) []fr.Element {
 	n := len(ys)
 	coeffs := make([]fr.Element, n)
@@ -144,6 +146,7 @@ func interpolate(first int, ys []fr.Element) []fr.Element {
 	return coeffs
 }
 
+//lint:ignore U1000 used in cbip_test.go
 func evalPoly(coeffs []fr.Element, x fr.Element) fr.Element {
 	var res fr.Element
 	for i := len(coeffs) - 1; i >= 0; i-- {

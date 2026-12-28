@@ -73,13 +73,13 @@ func sortedMapKeys(m map[int]fr.Element) []int {
 //
 // Returns (idx, true, nil) on success, or (nil, false, nil) if the circuit
 // does not fit in 2^mu.
-func tryPackPairedIndex(spr *scs.SparseR1CS, spec *nativelookup.Spec, mu, kT int) (*Index, bool, error) {
+func tryPackPairedIndex(spr *scs.SparseR1CS, spec *nativelookup.Spec, mu, kT, minCol3Blinding int) (*Index, bool, error) {
 	if mu < 4 || mu > MaxLogSize || spec == nil || len(spec.Tables) == 0 {
 		return nil, false, nil
 	}
 	n := 1 << mu
 	pubPairs := (spr.NbPublic + 1) / 2
-	minRandPairs := (whir.MinRandomRows + 1) / 2
+	minRandPairs := (whir.MinPairedRandomRows + 1) / 2
 	nbLookupPairs := (len(spec.Queries) + 1) / 2
 
 	// Try the smallest sub-domain kQ <= mu whose suffix [n - 2^kQ, n - 2*minRandPairs)
@@ -87,7 +87,7 @@ func tryPackPairedIndex(spr *scs.SparseR1CS, spec *nativelookup.Spec, mu, kT int
 	for kQ := 1; kQ < mu; kQ++ {
 		nQ := 1 << kQ
 		if nQ/2 >= nbLookupPairs+minRandPairs && pubPairs <= (n-nQ)/2 {
-			idx, ok, err := tryPackPairedIndexWithKQ(spr, spec, mu, kT, kQ)
+			idx, ok, err := tryPackPairedIndexWithKQ(spr, spec, mu, kT, kQ, minCol3Blinding)
 			if err != nil || ok {
 				return idx, ok, err
 			}
@@ -96,23 +96,24 @@ func tryPackPairedIndex(spr *scs.SparseR1CS, spec *nativelookup.Spec, mu, kT int
 		}
 	}
 
-	return tryPackPairedIndexWithKQ(spr, spec, mu, kT, mu)
+	return tryPackPairedIndexWithKQ(spr, spec, mu, kT, mu, minCol3Blinding)
 }
 
-func tryPackPairedIndexWithKQ(spr *scs.SparseR1CS, spec *nativelookup.Spec, mu, kT, kQ int) (*Index, bool, error) {
+func tryPackPairedIndexWithKQ(spr *scs.SparseR1CS, spec *nativelookup.Spec, mu, kT, kQ, minCol3Blinding int) (*Index, bool, error) {
 	n := 1 << mu
 	nbPublic := spr.NbPublic
 	nbOrigWires := max(spr.NbWires(), 1)
 	nT := 1 << kT
 	nQ := 1 << kQ
 	padCoords := whir.PadSizeWithLookups(mu, kT, kQ)
-	if kQ > mu || kT >= mu || padCoords+whir.MinLookupRandomRows+nT > n {
+	col3Blinding := max(whir.MinPairedRandomRows, minCol3Blinding)
+	if kQ > mu || kT >= mu || padCoords+col3Blinding+nT > n {
 		return nil, false, nil
 	}
 
 	pubPairs := (nbPublic + 1) / 2
 	nHalf := n >> 1
-	minRandPairs := (whir.MinRandomRows + 1) / 2
+	minRandPairs := (whir.MinPairedRandomRows + 1) / 2
 	usableEnd := nHalf - minRandPairs
 	if usableEnd <= pubPairs {
 		return nil, false, nil
@@ -127,10 +128,10 @@ func tryPackPairedIndexWithKQ(spr *scs.SparseR1CS, spec *nativelookup.Spec, mu, 
 		}
 	}
 
-	// Column-3 free rows (disjoint from CBIP pad [0, padCoords), HVZK blinding
-	// [n-nT-MinLookupRandomRows, n-nT), and Mult [n-nT, n)).
+	// Column-3 free rows (disjoint from CBIP pad [0, padCoords), contiguous
+	// HVZK Round-0 blinding [n-nT-col3Blinding, n-nT), and Mult [n-nT, n)).
 	dFreeStart := padCoords
-	dFreeEnd := n - nT - whir.MinLookupRandomRows
+	dFreeEnd := n - nT - col3Blinding
 
 	pfxDFree := make([]int, 0, max(0, (dFreeEnd-dFreeStart)/2))
 	pfxNonD := make([]int, 0, usableEnd-pubPairs)

@@ -21,8 +21,8 @@ import (
 // SSE4.1, SSSE3, and AVX (so VZEROUPPER is valid at kernel entry).
 var hasHWSHA256 = hasSHANIAsm() && cpu.X86.HasAVX && cpu.X86.HasSSE41 && cpu.X86.HasSSSE3
 
-// hasAVX512SHA256 reports whether 16-way AVX-512F + AVX-512BW SHA-256 is supported.
-var hasAVX512SHA256 = cpu.X86.HasAVX512F && cpu.X86.HasAVX512BW
+// hasAVX512SHA256 reports whether 16-way AVX-512F + AVX-512VL + AVX-512BW SHA-256 is supported.
+var hasAVX512SHA256 = cpu.X86.HasAVX512F && cpu.X86.HasAVX512VL && cpu.X86.HasAVX512BW
 
 // preferAVX512SHA256 toggles preferring 16-way AVX-512F over 2-way SHA-NI
 // when both are present. Enabled by default because 16-way AVX-512F is ~1.67x

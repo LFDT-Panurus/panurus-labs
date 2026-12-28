@@ -11,6 +11,7 @@ package goldilocks
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"maps"
 	"sync"
 
 	fr "github.com/consensys/gnark-crypto/field/goldilocks"
@@ -163,12 +164,49 @@ func (vk *VerifyingKey) effectiveLogInvRate() int {
 	return vk.LogInvRate
 }
 
+// EffectiveLogInvRate returns the active WHIR log2 inverse rate for vk,
+// defaulting to DefaultLogInvRate when LogInvRate is 0.
+func (vk *VerifyingKey) EffectiveLogInvRate() int {
+	return vk.effectiveLogInvRate()
+}
+
 func (vk *VerifyingKey) effectiveMaxFinalVars() int {
 	if vk.MaxFinalVars == 0 {
 		return DefaultMaxFinalVars
 	}
 
 	return vk.MaxFinalVars
+}
+
+func (vk *VerifyingKey) validate() error {
+	if vk == nil || vk.NumVars <= 0 || vk.NumVars > piop.MaxLogSize ||
+		vk.NbPublic < 0 || vk.NbPublic > (1<<vk.NumVars) ||
+		vk.LookupQueryVars < 0 || vk.LookupQueryVars > vk.NumVars ||
+		vk.LookupTableVars < 0 || vk.LookupTableVars >= vk.NumVars ||
+		(vk.LookupQueryVars == 0) != (vk.LookupTableVars == 0) ||
+		(vk.PairedGate && vk.LookupTableVars == 0) ||
+		vk.Regime < UniqueDecoding || vk.Regime > Capacity ||
+		vk.effectiveLogInvRate() < MinLogInvRate || vk.effectiveLogInvRate() > MaxLogInvRate ||
+		vk.effectiveMaxFinalVars() <= 0 || vk.effectiveMaxFinalVars() > whir.MaxFinalVars {
+		return ErrInvalidKey
+	}
+	n := 1 << vk.NumVars
+	if vk.LookupTableVars == 0 {
+		if n < whir.PadSize(vk.NumVars)+whir.MinRandomRows {
+			return ErrInvalidKey
+		}
+	} else {
+		minColRand := whir.MinLookupRandomRows
+		if vk.PairedGate {
+			minColRand = whir.MinPairedRandomRows
+		}
+		padCoords := whir.PadSizeWithLookups(vk.NumVars, vk.LookupTableVars, vk.LookupQueryVars)
+		if padCoords+minColRand+(1<<vk.LookupTableVars) > n {
+			return ErrInvalidKey
+		}
+	}
+
+	return nil
 }
 
 func (vk *VerifyingKey) params() (whir.Params, error) {
@@ -275,7 +313,11 @@ func SetupWithOptions(spr *scs.SparseR1CS, opts SetupOptions) (*ProvingKey, *Ver
 	if err != nil {
 		return nil, nil, err
 	}
-	idx, err := piop.NewIndexWithLookup(spr, opts.LookupSpec, minRows)
+	col3Blinding, err := whir.Round0Blinding(opts.Regime, logRate)
+	if err != nil {
+		return nil, nil, err
+	}
+	idx, err := piop.NewIndexWithLookupAndBlinding(spr, opts.LookupSpec, minRows, col3Blinding)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -296,8 +338,8 @@ func SetupWithOptions(spr *scs.SparseR1CS, opts SetupOptions) (*ProvingKey, *Ver
 		return nil, nil, err
 	}
 
-	// Build column-last base-field preprocessed tables Q, C, S (and L when
-	// Native LogUp-GKR lookups are active).
+	// Build column-major base-field preprocessed tables Q, C, S (and L, Q2
+	// when enabled), so pos = col*n + row puts col in the top 2 bits [mu, mu+1].
 	n := 1 << idx.NumVars
 	q := make([]fr.Element, 4*n)
 	c := make([]fr.Element, 4*n)
@@ -309,30 +351,25 @@ func SetupWithOptions(spr *scs.SparseR1CS, opts SetupOptions) (*ProvingKey, *Ver
 	if idx.PairedGate {
 		q2 = make([]fr.Element, 4*n)
 	}
-	for row := range n {
-		q[4*row] = idx.QL[row]
-		q[4*row+1] = idx.QR[row]
-		q[4*row+2] = idx.QM[row]
-		q[4*row+3] = idx.QO[row]
-		c[4*row] = idx.QC[row]
-		if idx.HasLookups() {
-			c[4*row+1] = idx.QTbl[row]
-			c[4*row+2] = idx.QActive[row]
-			c[4*row+3] = idx.LTbl[row]
-			l[4*row] = idx.LKey[row]
-			l[4*row+1] = idx.LVal[row]
-		}
-		if idx.PairedGate {
-			q2[4*row] = idx.QLA[row]
-			q2[4*row+1] = idx.QRB[row]
-			q2[4*row+2] = idx.QOC[row]
-			q2[4*row+3] = idx.QD[row]
-		}
-		s[4*row] = idx.Sigma[row]
-		s[4*row+1] = idx.Sigma[n+row]
-		s[4*row+2] = idx.Sigma[2*n+row]
-		s[4*row+3] = idx.Sigma[3*n+row]
+	copy(q[0:n], idx.QL)
+	copy(q[n:2*n], idx.QR)
+	copy(q[2*n:3*n], idx.QM)
+	copy(q[3*n:4*n], idx.QO)
+	copy(c[0:n], idx.QC)
+	if idx.HasLookups() {
+		copy(c[n:2*n], idx.QTbl)
+		copy(c[2*n:3*n], idx.QActive)
+		copy(c[3*n:4*n], idx.LTbl)
+		copy(l[0:n], idx.LKey)
+		copy(l[n:2*n], idx.LVal)
 	}
+	if idx.PairedGate {
+		copy(q2[0:n], idx.QLA)
+		copy(q2[n:2*n], idx.QRB)
+		copy(q2[2*n:3*n], idx.QOC)
+		copy(q2[3*n:4*n], idx.QD)
+	}
+	copy(s, idx.Sigma)
 
 	preTables := [][]fr.Element{q, c, s}
 	if idx.HasLookups() {
@@ -375,13 +412,13 @@ func e4Basis() [e4.Degree]e4.E4 {
 
 func appendColBits(r []e4.E4, col int) []e4.E4 {
 	out := make([]e4.E4, len(r)+2)
+	copy(out, r)
 	if col&1 != 0 {
-		out[0].SetOne()
+		out[len(r)].SetOne()
 	}
 	if (col>>1)&1 != 0 {
-		out[1].SetOne()
+		out[len(r)+1].SetOne()
 	}
-	copy(out[2:], r)
 
 	return out
 }
@@ -502,6 +539,7 @@ func buildStatement(claims []piop.Claim, linear []piop.Affine, rho e4.E4, mu, kQ
 		pow.Mul(&pow, &rho)
 	}
 
+	n := 1 << mu
 	basis := e4Basis()
 	var padForm whir.Form
 	for k := range mergedT {
@@ -514,7 +552,7 @@ func buildStatement(claims []piop.Claim, linear []piop.Affine, rho e4.E4, mu, kQ
 			row := piop.PadRowFor(mu, hasLookups, 4*k+c)
 			padForm = append(padForm, whir.Term{
 				Coef:    coef,
-				Index:   4*row + 3,
+				Index:   3*n + row,
 				AtIndex: true,
 			})
 		}
@@ -551,9 +589,7 @@ func Prove(spr *scs.SparseR1CS, pk *ProvingKey, fullWitness []fr.Element, overri
 	effOverrides := overrides
 	if pk.index.HasLookups() {
 		merged := make(scs.HintOverride, len(overrides)+1)
-		for k, v := range overrides {
-			merged[k] = v
-		}
+		maps.Copy(merged, overrides)
 		merged[solver.GetHintID(nativelookup.NativeLookupHintPlaceholder)] = nativelookup.MakeSolverHint(pk.index.LookupSpec)
 		effOverrides = merged
 	}
@@ -563,16 +599,14 @@ func Prove(spr *scs.SparseR1CS, pk *ProvingKey, fullWitness []fr.Element, overri
 
 	wCol := whir.GetBaseSlab(pk.Vk.NumVars + 2)
 	defer whir.PutBaseSlab(wCol, pk.Vk.NumVars+2)
-	wRot := whir.GetBaseSlab(pk.Vk.NumVars + 2)
-	defer whir.PutBaseSlab(wRot, pk.Vk.NumVars+2)
 
-	pad, err := pk.index.WiresFromValues(wCol, wRot, values)
+	pad, err := pk.index.WiresFromValues(wCol, values)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(pad)
 
-	wCommitted, err := whir.CommitBaseSalted(params, wRot)
+	wCommitted, err := whir.CommitBaseSalted(params, wCol)
 	if err != nil {
 		return nil, err
 	}
@@ -593,7 +627,7 @@ func Prove(spr *scs.SparseR1CS, pk *ProvingKey, fullWitness []fr.Element, overri
 		wCol,
 		pad,
 		wCommitted.Root,
-		func(z e4.E4) e4.E4 { return whir.EvalMultiLinBase(wRot, whir.Pow(z, m)) },
+		func(z e4.E4) e4.E4 { return whir.EvalMultiLinBase(wCol, whir.Pow(z, m)) },
 	)
 	if err != nil {
 		return nil, err
@@ -621,7 +655,7 @@ func Prove(spr *scs.SparseR1CS, pk *ProvingKey, fullWitness []fr.Element, overri
 
 // Verify verifies a Goldilocks HyperPlonk + WHIR proof against vk and public inputs.
 func Verify(proof *Proof, vk *VerifyingKey, public []fr.Element) error {
-	if vk == nil || vk.NumVars <= 0 || vk.NbPublic < 0 || vk.Digest != vk.computeDigest() {
+	if err := vk.validate(); err != nil || vk.Digest != vk.computeDigest() {
 		return ErrInvalidKey
 	}
 	if proof == nil || proof.PIOP == nil || proof.Opening == nil {

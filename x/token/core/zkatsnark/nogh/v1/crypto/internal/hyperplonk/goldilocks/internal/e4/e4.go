@@ -183,6 +183,7 @@ func (z *E4) Double(x *E4) *E4 {
 	return z
 }
 
+//lint:ignore U1000 used by e4MulGeneric in purego builds and tests
 func mulBy7(x *fr.Element) fr.Element {
 	var t2, t4, t8, res fr.Element
 	t2.Double(x)
@@ -193,6 +194,7 @@ func mulBy7(x *fr.Element) fr.Element {
 	return res
 }
 
+//lint:ignore U1000 used by e4MulGeneric in purego builds and tests
 func e2MulInline(a0, a1, b0, b1 *fr.Element) (r0, r1 fr.Element) {
 	var p0, p1, s0, s1, p2 fr.Element
 	p0.Mul(a0, b0)
@@ -216,6 +218,7 @@ func (z *E4) Mul(x, y *E4) *E4 {
 	return z
 }
 
+//lint:ignore U1000 used in purego builds and tests
 func e4MulGeneric(z, x, y *E4) {
 	a0, a1 := e2MulInline(&x.B0.A0, &x.B0.A1, &y.B0.A0, &y.B0.A1)
 	b0, b1 := e2MulInline(&x.B1.A0, &x.B1.A1, &y.B1.A0, &y.B1.A1)
@@ -244,6 +247,7 @@ func (z *E4) MulByBase(x *E4, y *fr.Element) *E4 {
 	return z
 }
 
+//lint:ignore U1000 used in purego builds and tests
 func e4MulByBaseGeneric(z, x *E4, y *fr.Element) {
 	yv := *y
 	z.B0.A0.Mul(&x.B0.A0, &yv)

@@ -16,7 +16,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/e4"
 )
 
-var hasAVX512F = cpu.X86.HasAVX512F
+var hasAVX512F = cpu.X86.HasAVX512F && cpu.X86.HasAVX512VL && cpu.X86.HasAVX512BW
 
 //go:noescape
 func addScaledBaseAVX512Asm(dst, src, scale *uint64, count int)

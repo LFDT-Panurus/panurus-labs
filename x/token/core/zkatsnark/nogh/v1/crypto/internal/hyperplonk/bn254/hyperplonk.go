@@ -170,9 +170,12 @@ var (
 	ErrConstraint = errors.New("hyperplonk: the committed pad does not satisfy the verifier's constraints")
 	// ErrInvalidLogInvRate is returned when a WHIR logInvRate is outside [MinLogInvRate, MaxLogInvRate].
 	ErrInvalidLogInvRate = errors.New("hyperplonk: invalid WHIR logInvRate")
-	// ErrInvalidMaxFinalVars is returned when a WHIR maxFinalVars is outside [0, whir.MaxFinalVars].
+	// ErrInvalidMaxFinalVars is returned when a WHIR maxFinalVars is outside [0, MaxFinalVars].
 	ErrInvalidMaxFinalVars = errors.New("hyperplonk: invalid WHIR maxFinalVars")
 )
+
+// MaxFinalVars is the maximum supported WHIR early-stopping threshold m_M.
+const MaxFinalVars = whir.MaxFinalVars
 
 // SetupOptions configures SetupWithOptions.
 type SetupOptions struct {

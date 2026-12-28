@@ -78,8 +78,11 @@ func (c *GoldilocksActionCircuit) Define(api frontend.API) error {
 		}
 	}
 
-	// Range-check public value delta limbs as well (defense in depth).
-	rangeCheckValue(c.PublicValueDelta[0], c.PublicValueDelta[1])
+	// Range-check public value delta as two canonical 32-bit limbs (uint64),
+	// matching ActionCircuit where TotalValue may exceed 2^MaxBits across
+	// multiple outputs while individual note values stay bounded by 2^MaxBits.
+	_ = api.ToBinary(c.PublicValueDelta[0], 32)
+	_ = api.ToBinary(c.PublicValueDelta[1], 32)
 
 	sumInLo := c.PublicValueDelta[0]
 	sumInHi := c.PublicValueDelta[1]

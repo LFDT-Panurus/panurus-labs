@@ -561,8 +561,6 @@ func isBitE4(x e4.E4) (int, bool) {
 	return 0, false
 }
 
-// isColForm reports whether f is a single-point At(pt) form with Coef == 1
-// whose low 2 coordinates pt[0], pt[1] are Boolean column selectors {0, 1}.
 // isHighColForm reports whether f is a single-point At(pt) form with Coef == 1
 // whose HIGH 2 coordinates pt[m-2], pt[m-1] are Boolean column selectors {0, 1}
 // (matching appendColBits for column-major tables [col0 | col1 | col2 | col3]).
@@ -1374,7 +1372,7 @@ func OpenBatchWithMask(
 		cwMask := (1 << r.LogDomain) - 1
 		if r.LogDomain >= prevFoldedLogDom {
 			cwStep = 1 << (r.LogDomain - prevFoldedLogDom)
-			lhs := powFr(curDR.gen, uint64(cwStep))         //nolint:gosec // non-negative
+			lhs := powFr(curDR.gen, uint64(cwStep)) //nolint:gosec // non-negative
 			rhs := powFr(prevDR.gen, uint64(1)<<prevR.Fold)
 			cwDirect = lhs.Equal(&rhs)
 		}
@@ -1698,20 +1696,22 @@ func VerifyBatchWithCache(
 	gvec.Eq(alphaLo, allAlphas[:mLo])
 	gvec.Eq(alphaHi, allAlphas[mLo:])
 
+	totalElems := 1 << params.NumVars
 	eqSuffix := make([]e4.E4, nFinal)
 	pf := one
 	var val, term e4.E4
 	for _, f := range forms {
 		for _, tm := range f {
 			if tm.AtIndex {
-				b := tm.Index >> uint(kPrefix)
-				if b >= 0 && b < nFinal {
-					lowIdx := tm.Index & prefixMask
-					val.Mul(&alphaLo[lowIdx&loMask], &alphaHi[lowIdx>>uint(mLo)])
-					term.Mul(&val, &tm.Coef)
-					term.Mul(&term, &pf)
-					wFinal[b].Add(&wFinal[b], &term)
+				if tm.Index < 0 || tm.Index >= totalElems {
+					return ErrInvalidProof
 				}
+				b := tm.Index >> uint(kPrefix)
+				lowIdx := tm.Index & prefixMask
+				val.Mul(&alphaLo[lowIdx&loMask], &alphaHi[lowIdx>>uint(mLo)])
+				term.Mul(&val, &tm.Coef)
+				term.Mul(&term, &pf)
+				wFinal[b].Add(&wFinal[b], &term)
 			} else {
 				pref := eqPoints(allAlphas, tm.Point[:kPrefix], one)
 				term.Mul(&pref, &tm.Coef)
