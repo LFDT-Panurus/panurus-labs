@@ -81,49 +81,6 @@ func CompileActionCircuit(p *pp.PublicParams, snarkInArity, migInArity, outArity
 	if p.MaxBits > params.MaxAllowedBits {
 		return nil, errors.Errorf("setup: cannot compile ActionCircuit: MaxBits must be at most %d, got %d", params.MaxAllowedBits, p.MaxBits)
 	}
-	if backend.IsGoldilocksProofSystem(p.ProofSystem) {
-		if p.Curve != ecc.UNKNOWN {
-			return nil, errors.Errorf("setup: Goldilocks proof system %q requires Curve %s, got %s", p.ProofSystem, ecc.UNKNOWN, p.Curve)
-		}
-		if migInArity > 0 {
-			return nil, errors.Errorf("setup: ZKAT-DLOG migration inputs (%d) are not supported on Goldilocks", migInArity)
-		}
-		if p.UseLookups {
-			return nil, errors.Errorf("setup: UseLookups (BSB22) is not supported on Goldilocks proof system %q", p.ProofSystem)
-		}
-		switch p.CommitmentScheme {
-		case "", params.CommitmentPoseidon2:
-			return backend.CompileGoldilocks(circuit.NewGoldilocksActionCircuit(snarkInArity, outArity, p.MaxBits))
-		case params.CommitmentSHA256Compact, params.CommitmentSHA256:
-			compact := p.CommitmentScheme == params.CommitmentSHA256Compact
-			ac := circuit.NewGoldilocksSHA256ActionCircuit(snarkInArity, outArity, p.MaxBits, compact)
-			var nativeCol *nativelookup.Collector
-			if p.NativeLookups {
-				nativeCol = nativelookup.NewCollector()
-				ac.NativeLookup = nativeCol
-			}
-			gcs, err := backend.CompileGoldilocks(ac)
-			if err != nil {
-				return nil, err
-			}
-			if nativeCol != nil {
-				spec, err := nativeCol.Spec()
-				if err != nil {
-					return nil, errors.Wrapf(err, "setup: Goldilocks ActionCircuit(%d, %d) native lookup spec", snarkInArity, outArity)
-				}
-				if len(spec.Queries) > 0 {
-					return &nativelookup.ConstraintSystem{
-						ConstraintSystem: gcs,
-						Spec:             spec,
-					}, nil
-				}
-			}
-
-			return gcs, nil
-		default:
-			return nil, errors.Errorf("setup: Goldilocks proof system %q supports poseidon2, sha256-compact, or sha256; got %q", p.ProofSystem, p.CommitmentScheme)
-		}
-	}
 	if err := checkSupportedCurve(p.Curve); err != nil {
 		return nil, err
 	}
@@ -393,8 +350,7 @@ func SetupAll(p *pp.PublicParams) (*pp.PublicParams, error) {
 			return nil, errors.Wrapf(err, "setup: universal PLONK SRS load failed")
 		}
 
-	case ProofSystemPlonkFRI, ProofSystemHyperPlonk, ProofSystemHyperPlonkJohnson, ProofSystemHyperPlonkCapacity,
-		ProofSystemHyperPlonkGoldilocks, ProofSystemHyperPlonkGoldilocksJohnson, ProofSystemHyperPlonkGoldilocksCapacity:
+	case ProofSystemPlonkFRI, ProofSystemHyperPlonk, ProofSystemHyperPlonkJohnson, ProofSystemHyperPlonkCapacity:
 		// Transparent setup: nothing to generate.
 
 	default:

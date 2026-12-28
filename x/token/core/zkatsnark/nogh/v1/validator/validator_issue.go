@@ -7,7 +7,6 @@ package validator
 
 import (
 	"context"
-	"math/big"
 	"slices"
 
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
@@ -20,17 +19,6 @@ import (
 
 // parseTotalValue decodes the wire-format TotalValue bytes into a uint64.
 func parseTotalValue(curve ecc.ID, raw []byte) (uint64, error) {
-	if curve == ecc.UNKNOWN {
-		if len(raw) != 32 {
-			return 0, errors.Wrapf(ErrInvalidEncoding, "validator: TotalValue expected 32 bytes, got %d", len(raw))
-		}
-		v := new(big.Int).SetBytes(raw)
-		if !v.IsUint64() {
-			return 0, errors.Wrapf(ErrInvalidEncoding, "validator: TotalValue does not fit in 64 bits")
-		}
-
-		return v.Uint64(), nil
-	}
 	v, err := decodeScalar(curve, raw)
 	if err != nil {
 		return 0, errors.Wrapf(err, "validator: TotalValue")

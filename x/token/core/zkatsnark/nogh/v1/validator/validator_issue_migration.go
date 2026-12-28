@@ -215,7 +215,7 @@ func (v *Validator) validateDLogUpgradeInputs(a *snarktoken.IssueAction) error {
 // checkTypeOpening checks that TypeCommitment opens to TokenType with the
 // revealed TypeRandomness.
 func (v *Validator) checkTypeOpening(a *snarktoken.IssueAction) error {
-	if err := decodeRandomness(v.pp.Curve, v.pp.CommitmentScheme, a.TypeRandomness); err != nil {
+	if _, err := decodeScalar(v.pp.Curve, a.TypeRandomness); err != nil {
 		return errors.Wrapf(err, "validator: TypeRandomness")
 	}
 	tc, err := snarktoken.ComputeTypeCommitment(a.TokenType, a.TypeRandomness, v.pp.Curve, v.pp.CommitmentScheme)

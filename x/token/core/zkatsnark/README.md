@@ -2,17 +2,15 @@
 
 A Panurus token driver (`zkatsnark`, `nogh` v1) that proves transfers, issues and upgrades
 with SNARKs (gnark: plonk, and the transparent plonk-FRI and HyperPlonk + WHIR
-over BN254, plus optional opt-in Small-Field HyperPlonk + WHIR over Goldilocks
-$\mathbb{F}_{p^4}$ via `hyperplonk-goldilocks`, `hyperplonk-goldilocks-johnson`, and
-benchmark-only `hyperplonk-goldilocks-capacity` with `Curve = ecc.UNKNOWN`) and a setup-time configurable commitment scheme (`poseidon2` default, `mimc`,
-`sha256`, `sha256-compact`, `sha3`, `keccak256`, `pedersen`; Goldilocks supports `poseidon2`, `sha256-compact`, and `sha256`) with opt-in LogUp lookup acceleration:
+over BN254) and a setup-time configurable commitment scheme (`poseidon2` default, `mimc`,
+`sha256`, `sha256-compact`, `sha3`, `keccak256`, `pedersen`) with opt-in LogUp lookup acceleration:
 `PublicParams.UseLookups` (`-lookups` benchmark flag, default `false`; supported by
 `plonk`, `hyperplonk`, `hyperplonk-johnson`, and `hyperplonk-capacity`, rejected by `plonkfri`),
 protocol-level native LogUp-GKR lookups (`PublicParams.NativeLookups` / `-native_lookups`
 benchmark flag, default `false`, zero overhead when disabled; supported on `hyperplonk*`
-and `hyperplonk-goldilocks*` variants, mutually exclusive with `UseLookups`), and configurable WHIR
-rate (`PublicParams.WHIRLogInvRate` / `-whir_log_inv_rate`, `0` = default `3` on BN254 or `2` on Goldilocks,
-supported `1`, `2`, `3` on `hyperplonk*` and `hyperplonk-goldilocks*` variants) instead of the Bulletproof-style proofs of `zkatdlog`. It is a port of Panurus pull request
+variants, mutually exclusive with `UseLookups`), and configurable WHIR
+rate (`PublicParams.WHIRLogInvRate` / `-whir_log_inv_rate`, `0` = default `3`,
+supported `1`, `2`, `3` on `hyperplonk*` variants) instead of the Bulletproof-style proofs of `zkatdlog`. It is a port of Panurus pull request
 [#2540](https://github.com/LFDT-Panurus/panurus/pull/2540), rebased onto Panurus `main`
 (`v0.28.1-0.20261130092825-8c17a088210e`).
 
@@ -46,10 +44,9 @@ Status: **experimental**. Do not use it in production.
 - `nogh/v1`: service, issue, transfer, auditor, validator, drivers (`nogh/v1/driver`).
 - `nogh/v1/crypto`, `nogh/v1/prover`, `nogh/v1/prepared`: circuits and proving.
   - HyperPlonk + WHIR hardware acceleration: ARM64 and AMD64 assembly are enabled by default
-    on `arm64` (33 kernels) and `amd64` (98 kernels across `internal/frvec`, `internal/whir`,
-    `internal/par`, `goldilocks/internal/{e4,gvec,whir}`, and `nogh/v1/internal/fastsha256`
-    — 131 total `^TEXT` kernels: SHA-NI, 16-way AVX-512F SHA-256 Merkle prover & verifier,
-    ADX/BMI2 lazy radix-4 FFT and `frvec`, Goldilocks AVX-512F `gvec`/FFT and `e4` kernels,
+    on `arm64` (31 kernels) and `amd64` (84 kernels across `internal/frvec`, `internal/whir`,
+    `internal/par`, and `nogh/v1/internal/fastsha256` — 115 total `^TEXT` kernels: SHA-NI,
+    16-way AVX-512F SHA-256 Merkle prover & verifier, ADX/BMI2 lazy radix-4 FFT and `frvec`,
     and runtime-dispatched 8-way AVX-512 IFMA52 radix-$2^{52}$ SOA kernels; disable with
     `-tags purego`), Apple Silicon
     Metal GPU offloading is opt-in via `-tags metal` (`darwin/arm64` with cgo), and a CUDA scaffold

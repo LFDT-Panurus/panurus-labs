@@ -12,7 +12,6 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
-	snarkhash "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/hash"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 )
@@ -50,13 +49,6 @@ func resolveScheme(scheme []string) string {
 // decodeScalar decodes b as a canonical element of the scalar field of curve:
 // exactly the field's byte width, big-endian, strictly below the modulus.
 func decodeScalar(curve ecc.ID, b []byte) (*big.Int, error) {
-	if curve == ecc.UNKNOWN {
-		if _, err := snarkhash.UnmarshalGoldilocks4Canonical(b); err != nil {
-			return nil, errors.Wrapf(ErrInvalidEncoding, "%s", err)
-		}
-
-		return new(big.Int).SetBytes(b), nil
-	}
 	mod := curve.ScalarField()
 	if want := (mod.BitLen() + 7) / 8; len(b) != want {
 		return nil, errors.Wrapf(ErrInvalidEncoding, "expected %d bytes, got %d", want, len(b))
@@ -69,34 +61,10 @@ func decodeScalar(curve ecc.ID, b []byte) (*big.Int, error) {
 	return v, nil
 }
 
-// decodeRandomness validates a wire-format randomness/opening scalar according
-// to (curve, scheme). For Goldilocks SHA-256 schemes ("sha256", "sha256-compact"),
-// randomness is an arbitrary 32-byte value (matching GoldilocksBytes32FromBytes);
-// for all other schemes it is a canonical scalar field element.
-func decodeRandomness(curve ecc.ID, scheme string, b []byte) error {
-	if curve == ecc.UNKNOWN && (scheme == params.CommitmentSHA256 || scheme == params.CommitmentSHA256Compact) {
-		if len(b) != 32 {
-			return errors.Wrapf(ErrInvalidEncoding, "expected 32-byte SHA-256 randomness, got %d", len(b))
-		}
-
-		return nil
-	}
-	_, err := decodeScalar(curve, b)
-
-	return err
-}
-
 // decodeCommitment decodes a wire commitment according to scheme: a 32-byte
 // canonical scalar for hash schemes, or a 64-byte on-curve twisted Edwards
 // point X || Y for "pedersen".
 func decodeCommitment(curve ecc.ID, scheme string, b []byte) (*big.Int, *big.Int, error) {
-	if curve == ecc.UNKNOWN && (scheme == params.CommitmentSHA256 || scheme == params.CommitmentSHA256Compact) {
-		if len(b) != 32 {
-			return nil, nil, errors.Wrapf(ErrInvalidEncoding, "expected 32-byte SHA-256 commitment, got %d", len(b))
-		}
-
-		return new(big.Int).SetBytes(b), nil, nil
-	}
 	if params.IsPedersen(scheme) {
 		es, err := edwards.ForCurve(curve)
 		if err != nil {

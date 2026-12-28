@@ -65,14 +65,6 @@ func FieldElementFromBytes(b []byte, curve ecc.ID) ([]byte, error) {
 	if len(b) == 0 {
 		return nil, errors.New("note: empty bytes for field element")
 	}
-	if curve == ecc.UNKNOWN {
-		s, err := snarkhash.For(curve, params.CommitmentPoseidon2)
-		if err != nil {
-			return nil, errors.Wrapf(err, "note: field element conversion failed")
-		}
-
-		return s.FieldElement(b), nil
-	}
 	s, err := poseidon2.ForCurve(curve)
 	if err != nil {
 		return nil, errors.Wrapf(err, "note: field element conversion failed")
@@ -84,14 +76,6 @@ func FieldElementFromBytes(b []byte, curve ecc.ID) ([]byte, error) {
 // EncodeTokenTypeBytes maps a token type string to the canonical 32-byte
 // encoding of an element of curve's scalar field.
 func EncodeTokenTypeBytes(tokenType string, curve ecc.ID) ([]byte, error) {
-	if curve == ecc.UNKNOWN {
-		s, err := snarkhash.For(curve, params.CommitmentPoseidon2)
-		if err != nil {
-			return nil, errors.Wrapf(err, "note: token type encoding failed")
-		}
-
-		return s.EncodeTokenType(tokenType), nil
-	}
 	s, err := poseidon2.ForCurve(curve)
 	if err != nil {
 		return nil, errors.Wrapf(err, "note: token type encoding failed")
@@ -118,14 +102,6 @@ func SampleRandomness(byteLen ...int) ([]byte, error) {
 // SampleFieldRandomness samples a uniform random element of curve's scalar
 // field and returns its canonical 32-byte encoding.
 func SampleFieldRandomness(curve ecc.ID) ([]byte, error) {
-	if curve == ecc.UNKNOWN {
-		s, err := snarkhash.For(curve, params.CommitmentPoseidon2)
-		if err != nil {
-			return nil, errors.Wrapf(err, "note: randomness generation failed")
-		}
-
-		return s.RandomFieldElement()
-	}
 	s, err := poseidon2.ForCurve(curve)
 	if err != nil {
 		return nil, errors.Wrapf(err, "note: randomness generation failed")
