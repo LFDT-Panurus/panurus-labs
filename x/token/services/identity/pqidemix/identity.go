@@ -7,7 +7,6 @@ SPDX-License-Identifier: Apache-2.0
 package pqidemix
 
 import (
-	"container/list"
 	"crypto/sha256"
 	"encoding/binary"
 	"sync"
@@ -24,9 +23,13 @@ const (
 	// kept in a verifier-local presentation LRU cache (~512 KB RAM).
 	DefaultPresCacheCapacity = 8192
 
-	// presCacheShards is the number of independent LRU shards in presCache.
+	// presCacheShards is the number of independent shards in presCache.
 	// Must be a power of 2.
 	presCacheShards = 64
+
+	// epkCacheShards is the number of independent shards in epkCache.
+	// With maxEPKCacheCapacity = 256, 16 shards give 16 entries per shard.
+	epkCacheShards = 16
 
 	// maxEPKCacheCapacity bounds the optional unpacked ephemeral public-key
 	// cache (~33 KB per ML-DSA-65 entry => <= ~8.5 MB total).
@@ -292,16 +295,25 @@ func unmarshalSignatureInto(raw []byte, sig *Signature) error {
 	return nil
 }
 
-type presCacheShard struct {
-	mu    sync.RWMutex
-	cap   int
-	order *list.List
-	items map[[32]byte]*list.Element
+type presCacheEntry struct {
+	key  [32]byte
+	used atomic.Uint32
 }
 
-// presCache is a concurrency-safe sharded bounded LRU cache storing only 32-byte
-// SHA-256(ctx_P2 || SHA-256(pres)) keys of previously verified presentations.
-// It never stores presentation bytes and never caches negative results.
+type presCacheShard struct {
+	mu      sync.RWMutex
+	cap     int
+	hand    int
+	entries []presCacheEntry
+	items   map[[32]byte]int
+	_       [40]byte // pad to avoid cross-shard false sharing
+}
+
+// presCache is a concurrency-safe sharded bounded clock-LRU cache storing only
+// 32-byte SHA-256(ctx_P2 || SHA-256(pres)) keys of previously verified
+// presentations. Hits acquire only RLock (zero write-lock promotions) and avoid
+// pointer-heavy linked lists. It never stores presentation bytes and never
+// caches negative results.
 type presCache struct {
 	mask   byte
 	shards []presCacheShard
@@ -322,9 +334,9 @@ func newPresCache(capacity int) *presCache {
 	perShard := (capacity + nShards - 1) / nShards
 	for i := range c.shards {
 		c.shards[i] = presCacheShard{
-			cap:   perShard,
-			order: list.New(),
-			items: make(map[[32]byte]*list.Element, min(perShard, 16)),
+			cap:     perShard,
+			entries: make([]presCacheEntry, 0, min(perShard, 16)),
+			items:   make(map[[32]byte]int, min(perShard, 16)),
 		}
 	}
 
@@ -333,30 +345,31 @@ func newPresCache(capacity int) *presCache {
 
 func presCacheKeyDirect(profileID, ephemAlgID uint8, ipkHash [32]byte, nymEID, nymRH, epk, pres []byte) [32]byte {
 	presHash := sha256.Sum256(pres)
-	h := sha256.New()
-	var hdr [len(idCtxDomain) + 2 + 32]byte
-	copy(hdr[:], idCtxDomain)
-	hdr[len(idCtxDomain)] = profileID
-	hdr[len(idCtxDomain)+1] = ephemAlgID
-	copy(hdr[len(idCtxDomain)+2:], ipkHash[:])
-	h.Write(hdr[:])
-
+	const stackCap = 3072
+	var stackBuf [stackCap]byte
+	total := len(idCtxDomain) + 2 + len(ipkHash) + 4 + len(nymEID) + 4 + len(nymRH) + 4 + len(epk) + len(presHash)
+	var buf []byte
+	if total <= stackCap {
+		buf = stackBuf[:0]
+	} else {
+		buf = make([]byte, 0, total)
+	}
+	buf = append(buf, idCtxDomain...)
+	buf = append(buf, profileID, ephemAlgID)
+	buf = append(buf, ipkHash[:]...)
 	var lb [4]byte
 	binary.BigEndian.PutUint32(lb[:], uint32(len(nymEID))) //nolint:gosec // len(nymEID) == maxNymLen
-	h.Write(lb[:])
-	h.Write(nymEID)
+	buf = append(buf, lb[:]...)
+	buf = append(buf, nymEID...)
 	binary.BigEndian.PutUint32(lb[:], uint32(len(nymRH))) //nolint:gosec // len(nymRH) == maxNymLen
-	h.Write(lb[:])
-	h.Write(nymRH)
+	buf = append(buf, lb[:]...)
+	buf = append(buf, nymRH...)
 	binary.BigEndian.PutUint32(lb[:], uint32(len(epk))) //nolint:gosec // len(epk) <= maxEphemWireLen
-	h.Write(lb[:])
-	h.Write(epk)
-	h.Write(presHash[:])
+	buf = append(buf, lb[:]...)
+	buf = append(buf, epk...)
+	buf = append(buf, presHash[:]...)
 
-	var key [32]byte
-	h.Sum(key[:0])
-
-	return key
+	return sha256.Sum256(buf)
 }
 
 func (c *presCache) has(key [32]byte) bool {
@@ -365,16 +378,11 @@ func (c *presCache) has(key [32]byte) bool {
 	}
 	s := &c.shards[key[0]&c.mask]
 	s.mu.RLock()
-	_, ok := s.items[key]
-	needsPromote := ok && s.order.Len() >= s.cap
-	s.mu.RUnlock()
-	if needsPromote {
-		s.mu.Lock()
-		if elem, exists := s.items[key]; exists {
-			s.order.MoveToFront(elem)
-		}
-		s.mu.Unlock()
+	idx, ok := s.items[key]
+	if ok && s.entries[idx].used.Load() == 0 {
+		s.entries[idx].used.Store(1)
 	}
+	s.mu.RUnlock()
 
 	return ok
 }
@@ -385,20 +393,37 @@ func (c *presCache) add(key [32]byte) {
 	}
 	s := &c.shards[key[0]&c.mask]
 	s.mu.Lock()
-	if elem, ok := s.items[key]; ok {
-		s.order.MoveToFront(elem)
+	if idx, ok := s.items[key]; ok {
+		s.entries[idx].used.Store(1)
 		s.mu.Unlock()
 
 		return
 	}
-	if s.order.Len() >= s.cap {
-		if back := s.order.Back(); back != nil {
-			evicted := s.order.Remove(back).([32]byte)
-			delete(s.items, evicted)
-		}
+	if len(s.entries) < s.cap {
+		idx := len(s.entries)
+		s.entries = append(s.entries, presCacheEntry{key: key})
+		s.items[key] = idx
+		s.mu.Unlock()
+
+		return
 	}
-	s.items[key] = s.order.PushFront(key)
-	s.mu.Unlock()
+	// Clock eviction: sweep until an entry with used == 0 is found.
+	for {
+		if s.hand >= len(s.entries) {
+			s.hand = 0
+		}
+		if s.entries[s.hand].used.Swap(0) == 0 {
+			evicted := s.entries[s.hand].key
+			delete(s.items, evicted)
+			s.entries[s.hand].key = key
+			s.items[key] = s.hand
+			s.hand++
+			s.mu.Unlock()
+
+			return
+		}
+		s.hand++
+	}
 }
 
 func (c *presCache) clear() {
@@ -408,27 +433,32 @@ func (c *presCache) clear() {
 	for i := range c.shards {
 		s := &c.shards[i]
 		s.mu.Lock()
-		s.order.Init()
+		s.entries = s.entries[:0]
+		s.hand = 0
 		clear(s.items)
 		s.mu.Unlock()
 	}
 }
 
 type epkCacheEntry struct {
-	key [32]byte
-	pk  *ephem.ParsedPublicKey
+	key  [32]byte
+	pk   *ephem.ParsedPublicKey
+	used atomic.Uint32
 }
 
 type epkCacheShard struct {
-	mu    sync.RWMutex
-	cap   int
-	order *list.List
-	items map[[32]byte]*list.Element
+	mu      sync.RWMutex
+	cap     int
+	hand    int
+	entries []epkCacheEntry
+	items   map[[32]byte]int
+	_       [40]byte // pad to avoid cross-shard false sharing
 }
 
-// epkCache is a bounded sharded LRU cache of unpacked ephemeral ML-DSA public
-// keys (public data only, zero secrets). Populated only after both ephemeral
-// signature and presentation verification succeed.
+// epkCache is a bounded sharded clock-LRU cache of unpacked ephemeral ML-DSA
+// public keys (public data only, zero secrets). Hits acquire only RLock (zero
+// write-lock promotions). Populated only after both ephemeral signature and
+// presentation verification succeed.
 type epkCache struct {
 	mask   byte
 	shards []epkCacheShard
@@ -439,7 +469,7 @@ func newEPKCache(capacity int) *epkCache {
 		return nil
 	}
 	capacity = min(capacity, maxEPKCacheCapacity)
-	nShards := presCacheShards
+	nShards := epkCacheShards
 	if capacity < nShards {
 		nShards = 1
 	}
@@ -450,9 +480,9 @@ func newEPKCache(capacity int) *epkCache {
 	perShard := (capacity + nShards - 1) / nShards
 	for i := range c.shards {
 		c.shards[i] = epkCacheShard{
-			cap:   perShard,
-			order: list.New(),
-			items: make(map[[32]byte]*list.Element, min(perShard, 8)),
+			cap:     perShard,
+			entries: make([]epkCacheEntry, 0, min(perShard, 16)),
+			items:   make(map[[32]byte]int, min(perShard, 16)),
 		}
 	}
 
@@ -465,23 +495,17 @@ func (c *epkCache) get(key [32]byte, algID uint8, epk []byte) *ephem.ParsedPubli
 	}
 	s := &c.shards[key[0]&c.mask]
 	s.mu.RLock()
-	elem, ok := s.items[key]
+	idx, ok := s.items[key]
 	var pk *ephem.ParsedPublicKey
-	needsPromote := false
 	if ok {
-		pk = elem.Value.(epkCacheEntry).pk
-		needsPromote = s.order.Len() >= s.cap
+		pk = s.entries[idx].pk
+		if s.entries[idx].used.Load() == 0 {
+			s.entries[idx].used.Store(1)
+		}
 	}
 	s.mu.RUnlock()
 	if pk == nil || !pk.Matches(algID, epk) {
 		return nil
-	}
-	if needsPromote {
-		s.mu.Lock()
-		if cur, exists := s.items[key]; exists {
-			s.order.MoveToFront(cur)
-		}
-		s.mu.Unlock()
 	}
 
 	return pk
@@ -493,20 +517,37 @@ func (c *epkCache) put(key [32]byte, pk *ephem.ParsedPublicKey) {
 	}
 	s := &c.shards[key[0]&c.mask]
 	s.mu.Lock()
-	if elem, ok := s.items[key]; ok {
-		s.order.MoveToFront(elem)
+	if idx, ok := s.items[key]; ok {
+		s.entries[idx].used.Store(1)
 		s.mu.Unlock()
 
 		return
 	}
-	if s.order.Len() >= s.cap {
-		if back := s.order.Back(); back != nil {
-			evicted := s.order.Remove(back).(epkCacheEntry)
-			delete(s.items, evicted.key)
-		}
+	if len(s.entries) < s.cap {
+		idx := len(s.entries)
+		s.entries = append(s.entries, epkCacheEntry{key: key, pk: pk})
+		s.items[key] = idx
+		s.mu.Unlock()
+
+		return
 	}
-	s.items[key] = s.order.PushFront(epkCacheEntry{key: key, pk: pk})
-	s.mu.Unlock()
+	for {
+		if s.hand >= len(s.entries) {
+			s.hand = 0
+		}
+		if s.entries[s.hand].used.Swap(0) == 0 {
+			evicted := s.entries[s.hand].key
+			delete(s.items, evicted)
+			s.entries[s.hand].key = key
+			s.entries[s.hand].pk = pk
+			s.items[key] = s.hand
+			s.hand++
+			s.mu.Unlock()
+
+			return
+		}
+		s.hand++
+	}
 }
 
 func (c *epkCache) clear() {
@@ -516,7 +557,9 @@ func (c *epkCache) clear() {
 	for i := range c.shards {
 		s := &c.shards[i]
 		s.mu.Lock()
-		s.order.Init()
+		clear(s.entries)
+		s.entries = s.entries[:0]
+		s.hand = 0
 		clear(s.items)
 		s.mu.Unlock()
 	}
@@ -669,7 +712,8 @@ func (p *presVerifier) verifyPres(profileID, ephemAlgID uint8, nymEID, nymRH, ep
 			return nil
 		}
 	}
-	ctx := ctxP2Hashed(profileID, ephemAlgID, p.ipkHash, nymEID, nymRH, epk)
+	var ctxBuf [3072]byte
+	ctx := ctxP2HashedInto(ctxBuf[:0], profileID, ephemAlgID, p.ipkHash, nymEID, nymRH, epk)
 	v, sc, err := p.acquire()
 	if err != nil {
 		return err

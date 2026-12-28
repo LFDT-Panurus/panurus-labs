@@ -29,8 +29,22 @@ func crtPolyDotAdd(acc *CRTPoly, a, b []CRTPoly) {
 	}
 }
 
+func crtPolyDotAdd2(acc *CRTPoly, a, b []CRTPoly) {
+	for i := range a {
+		crtPolyMAC(&acc[0], &a[i][0], &b[i][0], 0)
+		crtPolyMAC(&acc[1], &a[i][1], &b[i][1], 1)
+	}
+}
+
 func szAcc4RowsFromBits(acc0, acc1, acc2, acc3 []int64, pBits, nBits []byte, s0, s1, s2, s3 int64) {
 	szAcc4RowsFromBitsGeneric(acc0, acc1, acc2, acc3, pBits, nBits, s0, s1, s2, s3)
+}
+
+func szAcc4RowsBlock(acc0, acc1, acc2, acc3 []int64, bitsBlock []byte, rowStride, halfBytes, byteOff, chunk int, s0, s1, s2, s3 []int64) {
+	for r := range s0 {
+		row := bitsBlock[r*rowStride : (r+1)*rowStride]
+		szAcc4RowsFromBitsGeneric(acc0, acc1, acc2, acc3, row[byteOff:byteOff+chunk], row[halfBytes+byteOff:halfBytes+byteOff+chunk], s0[r], s1[r], s2[r], s3[r])
+	}
 }
 
 func dotFromBits(sFlat []int64, pBits, nBits []byte) int64 {
@@ -39,6 +53,14 @@ func dotFromBits(sFlat []int64, pBits, nBits []byte) int64 {
 
 func polyToCRTDispatch(dst *CRTPoly, src *Poly) {
 	polyToCRTGeneric(dst, src)
+}
+
+func polyToCRT2Dispatch(dst *CRTPoly, src *Poly) {
+	polyToCRT2Generic(dst, src)
+}
+
+func diagToCRTDispatch(dst *CRTPoly, a, b int64) {
+	diagToCRTGeneric(dst, a, b)
 }
 
 func polyAddQDispatch(dst, a, b *Poly, q int64) {

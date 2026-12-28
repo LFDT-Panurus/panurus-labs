@@ -14,6 +14,99 @@ func PolyToCRT(dst *CRTPoly, src *Poly) {
 	polyToCRTDispatch(dst, src)
 }
 
+// PolyToCRT2 converts src into only the first 2 CRT primes (p0, p1) for exact
+// short-vector products whose integer coefficients satisfy |x| < (p0*p1 - p0)/2 (~2^98.9).
+func PolyToCRT2(dst *CRTPoly, src *Poly) {
+	polyToCRT2Dispatch(dst, src)
+}
+
+func polyToCRT2Generic(dst *CRTPoly, src *Poly) {
+	for pi := range 2 {
+		p := ModuliP[pi]
+		p2 := p << 1
+		d := &dst[pi]
+		for j := range D {
+			x := src[j]
+			if x >= 0 {
+				if x < p {
+					d[j] = x
+				} else if x < p2 {
+					d[j] = x - p
+				} else {
+					d[j] = x % p
+				}
+			} else {
+				if x >= -p {
+					d[j] = x + p
+				} else if x >= -p2 {
+					d[j] = x + p2
+				} else {
+					d[j] = int64(modPos(x, p)) //nolint:gosec // values are in [0, p) where p < 2^50
+				}
+			}
+		}
+		nttForwardDispatch(d, pi)
+	}
+}
+
+// CRTFromPoly2 converts a 2-prime (p0, p1) CRT polynomial back to centered
+// coefficients mod Q using exact Garner reconstruction. Callers must guarantee
+// every exact integer coefficient satisfies |x| <= (p0*p1 - p0)/2 (~2^98.9).
+func CRTFromPoly2(dst *Poly, src *CRTPoly) {
+	var r0, r1 [D]uint64
+	nttInverseScaledDispatch(&r0, &src[0], 0, moduliINTTConstU[0])
+	nttInverseScaledDispatch(&r1, &src[1], 1, moduliINTTConstU[1])
+
+	p0 := ModuliP[0]
+	p1 := ModuliP[1]
+	p1u := moduliPU[1]
+	p1Half := (p1 - 1) >> 1
+	qMinusP0 := Q - p0 // 2356
+	inv := p0InvModP1
+
+	for j := range D {
+		u0 := r0[j]
+		u1 := r1[j]
+		// diff = (u1 - (u0 mod p1)) mod p1
+		u0ModP1 := u0
+		if u0ModP1 >= p1u {
+			u0ModP1 -= p1u
+		}
+		diff := subMod(u1, u0ModP1, p1u)
+		k := int64(mulMod(diff, inv, p1u)) //nolint:gosec // k in [0, p1) < 2^50
+		if k > p1Half {
+			k -= p1
+		}
+		// Exact integer x = u0 + k*p0, so x mod Q = (u0 - k*(Q - p0)) mod Q.
+		// |k*(Q - p0)| < 2^49 * 2356 < 2^61 fits in int64 with zero overflow.
+		val := int64(u0) - k*qMinusP0 //nolint:gosec // u0 < p0 < 2^50
+		dst[j] = redC(remPosQ(val), Q)
+	}
+}
+
+// diagToCRTGeneric fills dst = PolyToCRT(a + b*X^32) in the 64-bit Montgomery
+// bit-reversed NTT layout without running an NTT.
+//
+//lint:ignore U1000 used on non-AVX512IFMA targets and purego builds
+func diagToCRTGeneric(dst *CRTPoly, a, b int64) {
+	for pi := range 3 {
+		p := ModuliP[pi]
+		pu := moduliPU[pi]
+		pinv := moduliMontPInvNeg[pi]
+		r2 := moduliMontR2[pi]
+		aM := montMulU(modPos(a, p), r2, pu, pinv)
+		bM := montMulU(modPos(b, p), r2, pu, pinv)
+		t := montMulU(rootsMontU[pi][1], bM, pu, pinv)
+		u := int64(addMod(aM, t, pu)) //nolint:gosec // in [0, p)
+		v := int64(subMod(aM, t, pu)) //nolint:gosec // in [0, p)
+		d := &dst[pi]
+		for j := range D / 2 {
+			d[j] = u
+			d[j+D/2] = v
+		}
+	}
+}
+
 func polyToCRTGeneric(dst *CRTPoly, src *Poly) {
 	for pi := range 3 {
 		p := ModuliP[pi]
@@ -136,5 +229,51 @@ func CRTSub(dst, a, b *CRTPoly) {
 		for j := range D {
 			dst[pi][j] = int64(subMod(uint64(a[pi][j]), uint64(b[pi][j]), pu)) //nolint:gosec // values are in [0, p) where p < 2^50
 		}
+	}
+}
+
+// PolyToP0NTT converts src into the single-prime p0 NTT domain (used for
+// exact small-norm inner products whose exact integer coefficients satisfy
+// |c| < p0/2 ~ 5.6e14, such as Ajtai commitment checks mod 12289).
+func PolyToP0NTT(dst *[D]int64, src *Poly) {
+	p := ModuliP[0]
+	for j := range D {
+		x := src[j]
+		if x < 0 {
+			if x >= -p {
+				dst[j] = x + p
+			} else {
+				dst[j] = int64(modPos(x, p)) //nolint:gosec // values are in [0, p) where p < 2^50
+			}
+		} else {
+			if x < p {
+				dst[j] = x
+			} else {
+				dst[j] = x % p
+			}
+		}
+	}
+	nttForwardDispatch(dst, 0)
+}
+
+// P0NTTDotToPolyModP computes dst = sum_i a[i]*b[i] in R_p (p = ModP = 12289,
+// centered in [-6144, 6144]) from single-prime p0 NTT representations.
+// Callers must guarantee every exact integer coefficient of the sum has
+// magnitude < p0/2 so there is no wrap-around mod p0.
+func P0NTTDotToPolyModP(dst *Poly, a, b [][D]int64) {
+	var acc [D]int64
+	for i := range a {
+		crtPolyMAC(&acc, &a[i], &b[i], 0)
+	}
+	var r0 [D]uint64
+	nttInverseScaledDispatch(&r0, &acc, 0, moduliINTTConstU[0])
+	p0 := ModuliP[0]
+	p0Half := (p0 - 1) >> 1
+	for j := range D {
+		x := int64(r0[j]) //nolint:gosec // values are in [0, p0) where p0 < 2^50
+		if x > p0Half {
+			x -= p0
+		}
+		dst[j] = redC(x, ModP)
 	}
 }

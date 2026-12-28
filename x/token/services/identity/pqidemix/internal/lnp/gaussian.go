@@ -80,22 +80,28 @@ func cdfSampler155(rng *RNG) int {
 
 // expNegUnit computes exp(-x) for x in [0, ln 2] in constant time (no branches,
 // no lookup tables) to full IEEE-754 float64 precision (< 2^-56 relative error)
-// via range-halving y = -x/2 in [-0.3466, 0] and degree-13 Horner evaluation.
+// via range-halving y = -x/2 in [-0.3466, 0] and degree-13 Estrin evaluation.
 func expNegUnit(x float64) float64 {
 	y := -0.5 * x
-	e := 1.0/6227020800.0*y + 1.0/479001600.0
-	e = e*y + 1.0/39916800.0
-	e = e*y + 1.0/3628800.0
-	e = e*y + 1.0/362880.0
-	e = e*y + 1.0/40320.0
-	e = e*y + 1.0/5040.0
-	e = e*y + 1.0/720.0
-	e = e*y + 1.0/120.0
-	e = e*y + 1.0/24.0
-	e = e*y + 1.0/6.0
-	e = e*y + 0.5
-	e = e*y + 1.0
-	e = e*y + 1.0
+	y2 := y * y
+	y4 := y2 * y2
+	y8 := y4 * y4
+
+	p01 := 1.0 + y
+	p23 := 0.5 + (1.0/6.0)*y
+	p45 := (1.0 / 24.0) + (1.0/120.0)*y
+	p67 := (1.0 / 720.0) + (1.0/5040.0)*y
+	p89 := (1.0 / 40320.0) + (1.0/362880.0)*y
+	p1011 := (1.0 / 3628800.0) + (1.0/39916800.0)*y
+	p1213 := (1.0 / 479001600.0) + (1.0/6227020800.0)*y
+
+	q03 := p01 + p23*y2
+	q47 := p45 + p67*y2
+	q811 := p89 + p1011*y2
+
+	lo := q03 + q47*y4
+	hi := q811 + p1213*y4
+	e := lo + hi*y8
 
 	return e * e
 }

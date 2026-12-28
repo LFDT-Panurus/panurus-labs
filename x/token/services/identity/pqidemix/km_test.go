@@ -836,3 +836,62 @@ func TestConfigValidationReturnsNilOnError(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "verifier closed")
 }
+
+func TestMarshalCanonicalMatchesJSONMarshal(t *testing.T) {
+	w := newTestWallet(t, "alice")
+	desc, err := w.km.Identity(context.Background(), nil)
+	require.NoError(t, err)
+
+	ai, err := DeserializeAuditInfo(desc.AuditInfo)
+	require.NoError(t, err)
+	wantAI, err := json.Marshal(ai)
+	require.NoError(t, err)
+	gotAI, err := marshalAuditInfoCanonical(ai)
+	require.NoError(t, err)
+	assert.Equal(t, wantAI, gotAI)
+
+	si, err := decodeSignerInfo(desc.SignerInfo)
+	require.NoError(t, err)
+	wantSI, err := json.Marshal(si)
+	require.NoError(t, err)
+	gotSI, err := marshalSignerInfoCanonical(si)
+	require.NoError(t, err)
+	assert.Equal(t, wantSI, gotSI)
+
+	// Verify scanJSONBase64 still rejects embedded \r and \n despite base64.Strict().
+	_, _, ok := scanJSONBase64([]byte(`"AA\nAA"`), 0)
+	assert.False(t, ok)
+	_, _, ok = scanJSONBase64([]byte("\"AA\nAA\""), 0)
+	assert.False(t, ok)
+	_, _, ok = scanJSONBase64([]byte("\"AA\rAA\""), 0)
+	assert.False(t, ok)
+}
+
+func TestSignerInfoCacheSecurity(t *testing.T) {
+	w := newTestWallet(t, "alice")
+	desc, err := w.km.Identity(context.Background(), nil)
+	require.NoError(t, err)
+	w.store.put(desc.Identity, desc.SignerInfo)
+
+	// First DeserializeSigner populates public-only cache; second hits it.
+	s1, err := w.km.DeserializeSigner(context.Background(), desc.Identity)
+	require.NoError(t, err)
+	s2, err := w.km.DeserializeSigner(context.Background(), desc.Identity)
+	require.NoError(t, err)
+	sig1, err := s1.Sign([]byte("hello"))
+	require.NoError(t, err)
+	sig2, err := s2.Sign([]byte("hello"))
+	require.NoError(t, err)
+
+	v, err := w.km.DeserializeVerifier(context.Background(), desc.Identity)
+	require.NoError(t, err)
+	require.NoError(t, v.Verify([]byte("hello"), sig1))
+	require.NoError(t, v.Verify([]byte("hello"), sig2))
+
+	// Mutating stored SignerInfo must invalidate the cache entry and fail.
+	tampered := append([]byte(nil), desc.SignerInfo...)
+	tampered[len(tampered)-3] ^= 0x01
+	w.store.put(desc.Identity, tampered)
+	_, err = w.km.DeserializeSigner(context.Background(), desc.Identity)
+	require.Error(t, err)
+}

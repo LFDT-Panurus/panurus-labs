@@ -31,7 +31,6 @@ type RNG struct {
 	// Portable fallback path.
 	block  cipher.Block
 	stream cipher.Stream
-	nonce  [16]byte
 
 	buf    [256]byte
 	pos    int
@@ -43,7 +42,6 @@ type RNG struct {
 func (r *RNG) Wipe() {
 	clear(r.rk[:])
 	clear(r.buf[:])
-	clear(r.nonce[:])
 	r.dom = 0
 	r.ctrLo = 0
 	r.inited = false
@@ -97,9 +95,10 @@ func (r *RNG) ReinitDom(seed [32]byte, dom uint64) {
 }
 
 func (r *RNG) setNonceFallback(dom uint64) {
-	binary.LittleEndian.PutUint64(r.nonce[0:8], dom)
-	binary.LittleEndian.PutUint64(r.nonce[8:16], 0)
-	r.stream = cipher.NewCTR(r.block, r.nonce[:])
+	var nonce [16]byte
+	binary.LittleEndian.PutUint64(nonce[0:8], dom)
+	binary.LittleEndian.PutUint64(nonce[8:16], 0)
+	r.stream = cipher.NewCTR(r.block, nonce[:])
 	r.pos = 0
 	r.nbytes = 0
 }
@@ -109,7 +108,12 @@ func (r *RNG) refill() {
 		aes256CTRBlocksNI(&r.rk, r.dom, r.ctrLo, &r.buf[0], len(r.buf)/16)
 		r.ctrLo += uint64(len(r.buf) / 16)
 	} else {
-		r.stream.XORKeyStream(r.buf[:], zeroBuf2K[:len(r.buf)])
+		// Copy through a local array so r.buf does not escape via the
+		// cipher.Stream interface on AES-NI targets.
+		var tmp [len(r.buf)]byte
+		r.stream.XORKeyStream(tmp[:], zeroBuf2K[:len(tmp)])
+		r.buf = tmp
+		clear(tmp[:])
 	}
 	r.pos = 0
 	r.nbytes = len(r.buf)

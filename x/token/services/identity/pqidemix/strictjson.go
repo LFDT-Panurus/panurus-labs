@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"strconv"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
@@ -119,25 +120,22 @@ func scanJSONBase64(raw []byte, off int) ([]byte, int, bool) {
 		return nil, 0, false
 	}
 	off++
-	start := off
-	for off < len(raw) {
-		b := raw[off]
-		if b == '"' {
-			b64 := raw[start:off]
-			// Canonical StdEncoding base64 length is always a multiple of 4.
-			if len(b64)&3 != 0 {
-				return nil, 0, false
-			}
-
-			return b64, off + 1, true
-		}
-		if b == '\r' || b == '\n' || b == '\\' {
-			return nil, 0, false
-		}
-		off++
+	rel := bytes.IndexByte(raw[off:], '"')
+	if rel < 0 {
+		return nil, 0, false
+	}
+	b64 := raw[off : off+rel]
+	// Canonical StdEncoding base64 length is always a multiple of 4.
+	if len(b64)&3 != 0 {
+		return nil, 0, false
+	}
+	// Go's base64.StdEncoding.Strict().Decode still silently ignores \r and \n,
+	// so reject them (and JSON escapes) explicitly before returning.
+	if bytes.IndexByte(b64, '\n') >= 0 || bytes.IndexByte(b64, '\r') >= 0 || bytes.IndexByte(b64, '\\') >= 0 {
+		return nil, 0, false
 	}
 
-	return nil, 0, false
+	return b64, off + rel + 1, true
 }
 
 var strictBase64 = base64.StdEncoding.Strict()
@@ -424,4 +422,100 @@ func unmarshalAuditInfoCanonicalInto(raw []byte, a *AuditInfo, scratch []byte) e
 	a.Pres = pres
 
 	return nil
+}
+
+func isSimpleJSONString(s string) bool {
+	for i := range len(s) {
+		b := s[i]
+		if b < 0x20 || b >= 0x7f || b == '"' || b == '\\' || b == '<' || b == '>' || b == '&' {
+			return false
+		}
+	}
+
+	return true
+}
+
+func appendJSONBase64(dst, src []byte) []byte {
+	dst = append(dst, '"')
+	encLen := base64.StdEncoding.EncodedLen(len(src))
+	start := len(dst)
+	dst = dst[:start+encLen]
+	base64.StdEncoding.Encode(dst[start:], src)
+
+	return append(dst, '"')
+}
+
+// marshalSignerInfoCanonical encodes info into the exact byte sequence produced
+// by encoding/json.Marshal in a single pre-sized allocation. Falls back to
+// json.Marshal if any byte slice is nil (which json.Marshal encodes as null).
+func marshalSignerInfoCanonical(info *SignerInfo) ([]byte, error) {
+	if info == nil || info.EncESK == nil || info.EPK == nil || info.NymRH == nil || info.Pres == nil {
+		return json.Marshal(info)
+	}
+	est := 96 +
+		base64.StdEncoding.EncodedLen(len(info.EncESK)) +
+		base64.StdEncoding.EncodedLen(len(info.EPK)) +
+		base64.StdEncoding.EncodedLen(len(info.NymRH)) +
+		base64.StdEncoding.EncodedLen(len(info.Pres))
+	dst := make([]byte, 0, est)
+	dst = append(dst, `{"version":`...)
+	dst = strconv.AppendInt(dst, int64(info.Version), 10)
+	dst = append(dst, `,"profile_id":`...)
+	dst = strconv.AppendUint(dst, uint64(info.ProfileID), 10)
+	dst = append(dst, `,"ephem_alg_id":`...)
+	dst = strconv.AppendUint(dst, uint64(info.EphemAlgID), 10)
+	dst = append(dst, `,"enc_esk":`...)
+	dst = appendJSONBase64(dst, info.EncESK)
+	dst = append(dst, `,"epk":`...)
+	dst = appendJSONBase64(dst, info.EPK)
+	dst = append(dst, `,"nym_rh":`...)
+	dst = appendJSONBase64(dst, info.NymRH)
+	dst = append(dst, `,"pres":`...)
+	dst = appendJSONBase64(dst, info.Pres)
+	dst = append(dst, '}')
+
+	return dst, nil
+}
+
+// marshalAuditInfoCanonical encodes a into the exact byte sequence produced by
+// encoding/json.Marshal in a single pre-sized allocation. Falls back to
+// json.Marshal if EID/RH need JSON escaping or any byte slice is nil.
+func marshalAuditInfoCanonical(a *AuditInfo) ([]byte, error) {
+	if a == nil || !isSimpleJSONString(a.EID) || !isSimpleJSONString(a.RH) ||
+		a.NymEID == nil || a.NymRH == nil || a.OpeningEID == nil || a.OpeningRH == nil || a.EPK == nil || a.Pres == nil {
+		return json.Marshal(a)
+	}
+	est := 160 + len(a.EID) + len(a.RH) +
+		base64.StdEncoding.EncodedLen(len(a.NymEID)) +
+		base64.StdEncoding.EncodedLen(len(a.NymRH)) +
+		base64.StdEncoding.EncodedLen(len(a.OpeningEID)) +
+		base64.StdEncoding.EncodedLen(len(a.OpeningRH)) +
+		base64.StdEncoding.EncodedLen(len(a.EPK)) +
+		base64.StdEncoding.EncodedLen(len(a.Pres))
+	dst := make([]byte, 0, est)
+	dst = append(dst, `{"version":`...)
+	dst = strconv.AppendInt(dst, int64(a.Version), 10)
+	dst = append(dst, `,"profile_id":`...)
+	dst = strconv.AppendUint(dst, uint64(a.ProfileID), 10)
+	dst = append(dst, `,"ephem_alg_id":`...)
+	dst = strconv.AppendUint(dst, uint64(a.EphemAlgID), 10)
+	dst = append(dst, `,"eid":"`...)
+	dst = append(dst, a.EID...)
+	dst = append(dst, `","rh":"`...)
+	dst = append(dst, a.RH...)
+	dst = append(dst, `","nym_eid":`...)
+	dst = appendJSONBase64(dst, a.NymEID)
+	dst = append(dst, `,"nym_rh":`...)
+	dst = appendJSONBase64(dst, a.NymRH)
+	dst = append(dst, `,"opening_eid":`...)
+	dst = appendJSONBase64(dst, a.OpeningEID)
+	dst = append(dst, `,"opening_rh":`...)
+	dst = appendJSONBase64(dst, a.OpeningRH)
+	dst = append(dst, `,"epk":`...)
+	dst = appendJSONBase64(dst, a.EPK)
+	dst = append(dst, `,"pres":`...)
+	dst = appendJSONBase64(dst, a.Pres)
+	dst = append(dst, '}')
+
+	return dst, nil
 }

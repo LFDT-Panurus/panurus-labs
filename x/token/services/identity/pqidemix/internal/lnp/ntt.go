@@ -6,7 +6,10 @@ SPDX-License-Identifier: Apache-2.0
 
 package lnp
 
-import "math/bits"
+import (
+	"math/big"
+	"math/bits"
+)
 
 // Poly represents a polynomial of degree < D=64 in Z[X]/(X^64+1).
 type Poly [D]int64
@@ -84,6 +87,9 @@ var (
 	qP2PpMont     [3]uint64
 	qP1MontInvNeg uint64
 	qP1PpMont     [3]uint64
+
+	// p0InvModP1 is ModuliP[0]^-1 mod ModuliP[1] for exact 2-prime Garner CRT.
+	p0InvModP1 uint64
 )
 
 // montInvNeg computes -m^-1 mod 2^64 for odd m.
@@ -196,6 +202,9 @@ func init() {
 	for i := range 3 {
 		qP1PpMont[i] = toMontDomain(uint64(P1Params.PpModQ[i]), qu1) //nolint:gosec // PpModQ[i] > 0
 	}
+
+	// Precompute p0^-1 mod p1 for exact 2-prime Garner reconstruction mod Q.
+	p0InvModP1 = new(big.Int).ModInverse(big.NewInt(ModuliP[0]), big.NewInt(ModuliP[1])).Uint64()
 }
 
 // modPos reduces a mod m into [0, m), where m > 0.

@@ -24,12 +24,12 @@
 
 | Metric (Intel Xeon Sapphire Rapids, AVX-512IFMA) | `lazer` Baseline *(Measured)* | **`pqidemix` Stage C2** *(Measured, 1-thread `testing.B`)* | **`pqidemix` 32-Worker Throughput** *(Measured)* | Speedup vs `lazer` |
 |---|---:|---:|---:|---:|
-| **`Sign(msg)`** *(ML-DSA-65)* | **156.6 ms** | **0.282 ms** *(282 µs, 5 allocs)* | **97,500/s** *(P50 230 µs)* | **555×** |
-| **`Verify(msg, sig)` (cold `P2` — normal one-time nym)** | **83.8 ms** | **3.14 ms** *(38 allocs)* | **9,662/s** *(P50 3.22 ms)* | **26.7×** |
-| **`Verify(msg, sig)` (cached `pres`)** *(see caveat below)* | 83.8 ms *(no cache)* | **0.0685 ms** *(68.5 µs, 4 allocs)* | **453,834/s** *(P50 67.7 µs)* | **1,223×** |
-| **`Identity()`** *(off signing path)* | **232–239 ms** | **12.6–12.9 ms** *(228–229 allocs)* | **2,284/s** *(P50 11.5 ms)* | **18.5×** |
-| **`MatchIdentity()` (cold `P2`)** *(auditor)* | **95.5 ms** | **3.30 ms** *(38 allocs)* | **9,592/s** *(P50 3.29 ms)* | **28.9×** |
-| **`MatchIdentity()` (cached `pres`)** *(auditor)* | 95.5 ms *(no cache)* | **0.326 ms** *(326 µs, 5 allocs)* | **97,533/s** *(P50 326 µs)* | **293×** |
+| **`Sign(msg)`** *(ML-DSA-65)* | **156.6 ms** | **0.285 ms** *(285 µs, 5 allocs)* | **97,163/s** *(P50 230 µs)* | **549×** |
+| **`Verify(msg, sig)` (cold `P2` — normal one-time nym)** | **83.8 ms** | **2.22 ms** *(8 allocs)* | **14,404/s** *(P50 2.18 ms, CV 6.6%)* | **37.7×** |
+| **`Verify(msg, sig)` (cached `pres`)** *(see caveat below)* | 83.8 ms *(no cache)* | **0.0683 ms** *(68.3 µs, 4 allocs)* | **460,680/s** *(P50 67.6 µs)* | **1,227×** |
+| **`Identity()`** *(off signing path)* | **232–239 ms** | **10.3–11.6 ms** *(78 allocs)* | **2,783/s** *(P50 9.70 ms)* | **20.6–22.8×** |
+| **`MatchIdentity()` (cold `P2`)** *(auditor)* | **95.5 ms** | **2.15 ms** *(776 B, 8 allocs)* | **14,819/s** *(P50 2.14 ms, CV 3.8%)* | **44.4×** |
+| **`MatchIdentity()` (cached `pres`)** *(auditor)* | 95.5 ms *(no cache)* | **0.0850 ms** *(85.0 µs, 5 allocs)* | **365,183/s** *(P50 84.7 µs, CV 11.4%)* | **1,124×** |
 | **Issuer interactions** | **Once** (unlimited reuse) | **Once** (unlimited reuse) | — | — |
 | **Alice key recovery (same EID, new RH)** | **Broken** | **Supported** *(Option 1 — see [§3.2](#32-alice-key-recovery-revocation-and-trust-tradeoffs) caveats)* | — | — |
 | **Global security floor (core-SVP, Falcon-512 CA)** | **78C / 71Q** *(nym binding)* | **~120C / 109Q** *(single-forgery $\text{NTRU-ISIS}^{\mathcal{O}}$)* / **~96C / 87Q** *(non-interactive $2\beta$ diff)*; Stage B removes $O(Q^Q)$ `P1` rewinding *(classical-ROM SSE assumed; QROM open)* | — | — |
@@ -129,8 +129,8 @@ Measured on `Intel Xeon Processor (SapphireRapids)` (32 vCPUs, AVX-512IFMA). Ful
 | `sz_auto` (4.91) + `sz_l2` (3.72) + other `sz_*` (1.92) + decode (2.18) | **12.73 ms** | 17.6% | Sparse-poly accumulator merges & bit-at-a-time decoding | Word-level 64-bit bitstream `Decoder`, fused `nttInverseScaled`, Montgomery CRT reconstruction, `VZEROUPPER` after ML-DSA calls |
 | **Total cold `Verify`** *(incl. ML-DSA-65 + DER)* | **83.8 ms** *(72.19 ms `P2` + 12 ms `SoK`)* | 100% | — | **3.14 ms** *(56.6 KB, 38 allocs; **26.7×** faster than `lazer`)* |
 
-- **`Identity()` (`232–239 ms` → `12.6–12.9 ms`):** Eliminated `EqOpeningProve` (~72 ms), reduced rejection restarts from `~12.6×` to `2.06×` (`Log2Stdev1..4 = 23, 14, 18, 29`), factored `g1Vec = r1 + R2*s + R2^T*s`, added `NewProverStmtCache` / `ProveP2Cached`, used 1-prime NTT mod `p0` for small-norm products, and applied AVX-512IFMA NTT/ECRT + `proveP2ScratchCh` reuse with explicit secret zeroization.
-- **`MatchIdentity()` (`95.5 ms` → `3.30 ms` cold / `326 µs` cached):** Even on a `pres` cache hit, `MatchIdentity()` executes canonical JSON/base64 decoding (`auditDecodeScratchCh`, ~65–72 KiB `AuditInfo`) and two pure-Go `OpeningVerify` calls (`2 × 3×12` polyvec muls), taking **326 µs** (`272 B`, `5 allocs`).
+- **`Identity()` (`232–239 ms` → `11.7–11.8 ms`):** Eliminated `EqOpeningProve` (~72 ms), reduced rejection restarts from `~12.6×` to `2.06×` (`Log2Stdev1..4 = 23, 14, 18, 29`), factored `g1Vec = r1 + R2*s + R2^T*s` (skipping zero `r1` terms), added `NewProverStmtCache` / `ProveP2Cached`, used single-prime `p0`-NTT (`AcomNTT`) for `computeNym`, branchless Estrin `expNegUnit`, and applied AVX-512IFMA NTT/ECRT + `proveP2ScratchCh` reuse with explicit secret zeroization (`78 allocs/op`).
+- **`MatchIdentity()` (`95.5 ms` → `3.12 ms` cold / `84.4 µs` cached):** On a `pres` cache hit, `MatchIdentity()` executes SIMD-scanned canonical JSON/base64 decoding (`auditDecodeScratchCh`, ~65–72 KiB `AuditInfo`) and two pure-Go `OpeningVerify` calls accelerated by precomputed `p0`-NTT `AcomNTT`, taking **84.4 µs** (`272 B`, `5 allocs`; **371,292/s** on 32 workers).
 
 ---
 

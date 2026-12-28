@@ -118,28 +118,32 @@ func NewStmtCache(A [][]Poly) *StmtCache {
 }
 
 // szAccum holds one sparse Schwartz-Zippel accumulator for P2.
-// Before sz_auto, only diag[0..75] and odd rows of betaCol0/betaCol1 are populated;
-// after sz_auto, even rows of betaCol0/betaCol1 are also populated.
+// szAccum holds one sparse Schwartz-Zippel accumulator for P2.
+// Off-diagonal beta columns (Z4 and Z3) are contracted directly against
+// auto(z1) in VerifyP2 rather than materialized per-row.
 type szAccum struct {
-	diag     [M1Ext]Poly // R2[(2*k, 2*k+1)] for k = 0..75
-	betaCol0 [idxY3]Poly // R2[(r, 168)] for r = 0..151
-	betaCol1 [idxY3]Poly // R2[(r, 169)] for r = 0..151
-	r1       [nMany]Poly // r1[0..173]
-	r0       Poly        // r0
+	diag [M1Ext]Poly // R2[(2*k, 2*k+1)] for k = 0..75 (constant before szAuto)
+	r1   [nMany]Poly // r1[0..173]
+	r0   Poly        // r0
 }
 
 // verifyScratch holds large per-call working buffers for VerifyP2, kept in a
-// bounded free-list channel (never wiped by GC) to avoid ~1.7 MB/op of heap
+// bounded free-list channel (never wiped by GC) to avoid ~1.2 MB/op of heap
 // allocations and GC-induced latency spikes under parallel load.
 // VerifyP2 operates solely on public inputs (zero secrets).
 type verifyScratch struct {
-	sz1      [Lambda / 2]szAccum
-	sz2      [Lambda / 2]szAccum
-	svRZ3    [Lambda][nex * D]int64
-	zCRT     [nMany]CRTPoly
-	z1CRT    [M1Ext]CRTPoly
-	z21CRT   [m2Prime]CRTPoly
-	zPairCRT [M1Ext]CRTPoly
+	sz1         [Lambda / 2]szAccum
+	sz2         [Lambda / 2]szAccum
+	svRZ3       [Lambda][nex * D]int64
+	zCRT        [nMany]CRTPoly
+	z1CRT       [M1Ext]CRTPoly
+	autoZ1CRT   [M1Ext]CRTPoly
+	s3AutoZ1CRT [nex]CRTPoly
+	scaledCRT   [nex]CRTPoly
+	z21CRT      [m2Prime]CRTPoly
+	zPairCRT    [M1Ext]CRTPoly
+	b0Z4        [Lambda / 2]Poly
+	b0Z3        [Lambda / 2]Poly
 }
 
 var verifyScratchCh = make(chan *verifyScratch, 64)
@@ -424,19 +428,48 @@ func VerifyP2(cache *StmtCache, t []Poly, pres, ctx []byte) error {
 	hs.Absorb(tgBuf[:tgWritten])
 	hs.Squeeze(hash[:])
 
+	// Early norm checks on z1 and hint before Schwartz-Zippel contractions:
+	// rejects malformed proofs faster and guarantees |z1_i| < 2^30.5 so
+	// contracted CRT products stay strictly below P/2 (~2^149).
+	baseZ1 := uint64(2 * M1Ext * D * 962)
+	const shiftZ1 = uint(2 * Log2Stdev1) // 46
+	numHi := baseZ1 >> (64 - shiftZ1)
+	numLo := baseZ1 << shiftZ1
+	bnd1Hi := numHi / 400
+	remHi := numHi % 400
+	bnd1Lo, _ := bits.Div64(remHi, numLo, 400)
+
+	z1Hi, z1Lo := l2SqrU128(z1[:])
+	if !leU128(z1Hi, z1Lo, bnd1Hi, bnd1Lo) {
+		return errors.New("lnp: z1 norm bound check failed")
+	}
+	for i := range KMSIS {
+		if PolyLInf(&hint[i]) > M {
+			return errors.New("lnp: hint norm bound check failed")
+		}
+	}
+
 	// Step 9: Schwartz-Zippel accumulation into sz1[0..1] and sz2[0..1].
 	sc := getVerifyScratch()
 	defer putVerifyScratch(sc)
 	sc.sz1 = [Lambda / 2]szAccum{}
 	sc.sz2 = [Lambda / 2]szAccum{}
 
+	// Precompute z1 and auto(z1) in CRT domain once for Z4/Z3 contractions and quadManyVerify.
+	var autoPoly Poly
+	for i := range M1Ext {
+		PolyToCRT(&sc.z1CRT[i], &z1[i])
+		PolyAuto(&autoPoly, &z1[i])
+		PolyToCRT(&sc.autoZ1CRT[i], &autoPoly)
+	}
+
 	szAccumulateBeta3(&sc.sz1, &sc.sz2, hash)
 	szAccumulateBeta4(&sc.sz1, &sc.sz2, hash)
 	szAccumulateUpsilon(&sc.sz1, &sc.sz2, hash)
 	szAccumulateBin(&sc.sz1, &sc.sz2, hash)
 	szAccumulateL2(&sc.sz1, &sc.sz2, hash)
-	szAccumulateZ4(&sc.sz1, &sc.sz2, cache, &u, &z4, hash, hashr)
-	szAccumulateZ3(&sc.sz1, &sc.sz2, &sc.svRZ3, &z3, hash, hashr)
+	szAccumulateZ4(&sc.sz1, &sc.sz2, &sc.b0Z4, cache, &u, &z4, sc.autoZ1CRT[:M1], hash, hashr)
+	szAccumulateZ3(&sc.sz1, &sc.sz2, &sc.b0Z3, sc, &z3, hash, hashr)
 
 	// Merge accumulators with automorphism + X^(d/2) rotation.
 	for i := range Lambda / 2 {
@@ -541,7 +574,14 @@ func hashZ34(hash *[32]byte, z3 *[loff3]Poly, z4 *[loff4]Poly) error {
 	for i := range z4 {
 		nbits += Grandom3NBits(z4[i][:], Log2Stdev4)
 	}
-	buf := make([]byte, nbits/8+2)
+	need := nbits/8 + 2
+	var stackBuf [4096]byte
+	var buf []byte
+	if need <= len(stackBuf) {
+		buf = stackBuf[:need]
+	} else {
+		buf = make([]byte, need)
+	}
 	enc := NewEncoder(buf)
 	for i := range z3 {
 		enc.Grandom3(z3[i][:], Log2Stdev3)
@@ -706,11 +746,29 @@ func szAccumulateL2(sz1, sz2 *[Lambda / 2]szAccum, seed [32]byte) {
 	}
 }
 
+// remPosQ reduces any int64 x to [0, Q) without hardware division, exploiting
+// Q = 2^50 + 565: since |x >> 50| <= 2^13 = 8192, |(x>>50)*565| <= 4,628,480 < Q,
+// so (x & (2^50-1)) - (x>>50)*565 lies strictly in (-Q, 2*Q).
+func remPosQ(x int64) int64 {
+	const mask50 = (int64(1) << 50) - 1
+	const qDelta = Q - (int64(1) << 50) // 565
+	r := (x & mask50) - (x>>50)*qDelta
+	if r < 0 {
+		r += Q
+	} else if r >= Q {
+		r -= Q
+	}
+
+	return r
+}
+
 func szAccumulateZ4(
 	sz1, sz2 *[Lambda / 2]szAccum,
+	b0Z4 *[Lambda / 2]Poly,
 	cache *StmtCache,
 	u *[NPrime]Poly,
 	z4 *[loff4]Poly,
+	autoZ1CRT []CRTPoly,
 	seed, rseed [32]byte,
 ) {
 	// V is Lambda x 256 sampled via intmat_urandom(V, Q, Log2Q, seed, domZ4).
@@ -722,20 +780,30 @@ func szAccumulateZ4(
 
 	const ncols = NPrime * D // 896
 	const halfBytes = ncols >> 3
+	const rowStride = 2 * halfBytes
+	const rowBlock = 16
 	var svR [Lambda][ncols]int64
-	var bitsBuf [2 * halfBytes]byte
+	var bitsBlock [rowBlock * rowStride]byte
 
 	var rng RNG
 	rng.Init(rseed, 256)
-	for i := range 256 {
-		if i > 0 {
-			rng.ReinitDom(rseed, uint64(256+i))
+	for iBase := 0; iBase < 256; iBase += rowBlock {
+		for b := range rowBlock {
+			i := iBase + b
+			if i > 0 {
+				rng.ReinitDom(rseed, uint64(256+i))
+			}
+			rng.Urandom(bitsBlock[b*rowStride : (b+1)*rowStride])
 		}
-		rng.Urandom(bitsBuf[:])
-		szAcc4RowsFromBits(svR[0][:], svR[1][:], svR[2][:], svR[3][:], bitsBuf[:halfBytes], bitsBuf[halfBytes:], V[0][i], V[1][i], V[2][i], V[3][i])
+		szAcc4RowsBlock(
+			svR[0][:], svR[1][:], svR[2][:], svR[3][:],
+			bitsBlock[:], rowStride, halfBytes, 0, halfBytes,
+			V[0][iBase:iBase+rowBlock], V[1][iBase:iBase+rowBlock], V[2][iBase:iBase+rowBlock], V[3][iBase:iBase+rowBlock],
+		)
 	}
 
 	// Reduce vR_ mod Q and compute vRu[k] = dot(vR_[k], u_) mod Q.
+	// Q = 2^50 + 565, so remPosQ(x) reduces any int64 to [0, Q) without division.
 	var vR [Lambda][ncols]int64
 	var vRu [Lambda]int64
 	qu := uint64(Q)
@@ -744,23 +812,23 @@ func szAccumulateZ4(
 		for row := range NPrime {
 			base := row * D
 			for j := range D {
-				vr := svR[k][base+j] % Q
+				vr := remPosQ(svR[k][base+j])
 				vR[k][base+j] = vr
-				prod := mulMod(modPos(vr, Q), modPos(u[row][j], Q), qu)
+				prod := mulMod(uint64(vr), modPos(u[row][j], Q), qu) //nolint:gosec // vr in [0, Q)
 				dot = addMod(dot, prod, qu)
 			}
 		}
 		vRu[k] = int64(dot)
 	}
 
-	// Multiply vR by Inv2 mod Q and build vRpol with lrot(D/2) baked in, in CRT domain.
+	// Build vRpol with lrot(D/2) baked in (pulling inv2 out to b0Z4[m] at the end).
 	var vRpolCRT [Lambda][NPrime]CRTPoly
 	var tmpPoly Poly
 	for k := range Lambda {
 		for row := range NPrime {
 			base := row * D
 			for j := range D {
-				val := div2ModQCentered(vR[k][base+j], Q)
+				val := vR[k][base+j]
 				if j < D/2 {
 					tmpPoly[j+D/2] = val //nolint:gosec // j < D/2 guarantees j+D/2 < D
 				} else {
@@ -777,25 +845,49 @@ func szAccumulateZ4(
 		copy(z4Flat[i*D:(i+1)*D], z4[i][:])
 	}
 
-	// Accumulate into sz1 / sz2 for each k = 0..Lambda-1.
+	// Algebraic contraction of Z4 off-diagonal beta columns:
+	//   oDsAZ1[row] = sum_{col=0..66} oDs[row][col] * auto(z1[col]) mod Q  (14 2-prime dots once)
+	//   S(k)        = sum_{row=0..13} vRpol[k][row] * oDsAZ1[row]  mod Q  (4 3-prime dots of len 14)
+	// |oDsAZ1| < 2^92.6 << (p0*p1-p0)/2 (~2^98.9), so 2-prime Garner is exact.
+	var oDsAZ1CRT [NPrime]CRTPoly
 	var accCRT CRTPoly
-	var vRDsPoly Poly
+	for row := range NPrime {
+		accCRT = CRTPoly{}
+		crtPolyDotAdd2(&accCRT, cache.ODs[row][:], autoZ1CRT[:M1])
+		CRTFromPoly2(&tmpPoly, &accCRT)
+		PolyToCRT(&oDsAZ1CRT[row], &tmpPoly)
+	}
+
+	var sZ4 [Lambda]Poly
+	for k := range Lambda {
+		accCRT = CRTPoly{}
+		crtPolyDotAdd(&accCRT, vRpolCRT[k][:], oDsAZ1CRT[:])
+		CRTFromPoly(&sZ4[k], &accCRT)
+	}
+
+	// Merge Z4 beta-column contractions with szAuto (respecting auto(lrot32(f)) = -lrot32(auto(f))),
+	// applying both pulled-out inv2 factors (inv4 total) once at the end:
+	//   b0Z4[m] = inv4 * (auto(S(2m)) - S(2m) + lrot32(auto(S(2m+1))) - lrot32(S(2m+1)))
+	var t1, t2, t3 Poly
+	for m := range Lambda / 2 {
+		PolyAuto(&t1, &sZ4[2*m])
+		polySubQ(&t1, &t1, &sZ4[2*m])
+		PolyAuto(&t2, &sZ4[2*m+1])
+		polyLRot32(&t2, &t2)
+		polyAddQ(&t1, &t1, &t2)
+		polyLRot32(&t3, &sZ4[2*m+1])
+		polySubQ(&t1, &t1, &t3)
+		polyDiv2Q(&t1, &t1)
+		polyDiv2Q(&b0Z4[m], &t1)
+	}
+
+	// Accumulate linear and constant terms into sz1 / sz2 for each k = 0..Lambda-1.
 	for k := range Lambda {
 		var dst *szAccum
 		if k%2 == 0 {
 			dst = &sz1[k/2]
 		} else {
 			dst = &sz2[k/2]
-		}
-
-		// vRDs[k][col] = sum_{row=0..13} vRpol[k][row] * oDs[row][col].
-		for col := range M1 {
-			accCRT = CRTPoly{}
-			crtPolyDotAdd(&accCRT, vRpolCRT[k][:], cache.ODsT[col][:])
-			CRTFromPoly(&vRDsPoly, &accCRT)
-			r := idxS1 + 1 + 2*col
-			polySubQ(&dst.betaCol0[r], &dst.betaCol0[r], &vRDsPoly)
-			polyAddQ(&dst.betaCol1[r], &dst.betaCol1[r], &vRDsPoly)
 		}
 
 		// r1 at iy4 + 1 + 2*i.
@@ -823,10 +915,12 @@ func szAccumulateZ4(
 
 func szAccumulateZ3(
 	sz1, sz2 *[Lambda / 2]szAccum,
-	svR *[Lambda][nex * D]int64,
+	b0Z3 *[Lambda / 2]Poly,
+	sc *verifyScratch,
 	z3 *[loff3]Poly,
 	seed, rseed [32]byte,
 ) {
+	svR := &sc.svRZ3
 	// V is Lambda x 256 sampled via intmat_urandom(V, Q, Log2Q, seed, domZ3).
 	var V [Lambda][256]int64
 	for k := range Lambda {
@@ -836,10 +930,11 @@ func szAccumulateZ3(
 
 	const ncols = nex * D // 4864
 	const halfBytes = ncols >> 3
+	const rowStride = 2 * halfBytes
 	const rowBlock = 16
 	const tileBytes = 128 // 1024 cols -> 4 * 1024 * 8 = 32 KB (fits in L1D)
 	*svR = [Lambda][ncols]int64{}
-	var bitsBlock [rowBlock][2 * halfBytes]byte
+	var bitsBlock [rowBlock * rowStride]byte
 
 	var rng RNG
 	rng.Init(rseed, 0)
@@ -849,20 +944,16 @@ func szAccumulateZ3(
 			if i > 0 {
 				rng.ReinitDom(rseed, uint64(i))
 			}
-			rng.Urandom(bitsBlock[b][:])
+			rng.Urandom(bitsBlock[b*rowStride : (b+1)*rowStride])
 		}
 		for byteOff := 0; byteOff < halfBytes; byteOff += tileBytes {
 			chunk := min(tileBytes, halfBytes-byteOff)
 			colOff := byteOff << 3
-			for b := range rowBlock {
-				i := iBase + b
-				buf := &bitsBlock[b]
-				szAcc4RowsFromBits(
-					svR[0][colOff:], svR[1][colOff:], svR[2][colOff:], svR[3][colOff:],
-					buf[byteOff:byteOff+chunk], buf[halfBytes+byteOff:halfBytes+byteOff+chunk],
-					V[0][i], V[1][i], V[2][i], V[3][i],
-				)
-			}
+			szAcc4RowsBlock(
+				svR[0][colOff:], svR[1][colOff:], svR[2][colOff:], svR[3][colOff:],
+				bitsBlock[:], rowStride, halfBytes, byteOff, chunk,
+				V[0][iBase:iBase+rowBlock], V[1][iBase:iBase+rowBlock], V[2][iBase:iBase+rowBlock], V[3][iBase:iBase+rowBlock],
+			)
 		}
 	}
 
@@ -884,8 +975,13 @@ func szAccumulateZ3(
 		s3ToS1[off+u] = M1 + u
 	}
 
+	for p := range nex {
+		sc.s3AutoZ1CRT[p] = sc.autoZ1CRT[s3ToS1[p]]
+	}
+
 	qu := uint64(Q)
 	var scaled Poly
+	var tZ3 [Lambda]Poly
 	for k := range Lambda {
 		var dst *szAccum
 		if k%2 == 0 {
@@ -894,16 +990,18 @@ func szAccumulateZ3(
 			dst = &sz2[k/2]
 		}
 
-		// Accumulate Inv2 * vRpol[k][p] into both betaCol0 and betaCol1 at row 2*s1Idx+1.
+		// Contract vRpol[k][p] directly against auto(z1[s3ToS1[p]]) via 2-prime lazy IFMA dot
+		// (pulling inv2 out to b0Z3[m]; |T(k)| < 76 * 64 * Q * 2^30.5 < 2^93.1 << p0*p1/2).
 		for p := range nex {
 			base := p * D
 			for j := range D {
-				scaled[j] = div2ModQCentered(svR[k][base+j]%Q, Q)
+				scaled[j] = remPosQ(svR[k][base+j])
 			}
-			r := 2*s3ToS1[p] + 1
-			polyAddQ(&dst.betaCol0[r], &dst.betaCol0[r], &scaled)
-			polyAddQ(&dst.betaCol1[r], &dst.betaCol1[r], &scaled)
+			PolyToCRT2(&sc.scaledCRT[p], &scaled)
 		}
+		var accCRT CRTPoly
+		crtPolyDotAdd2(&accCRT, sc.scaledCRT[:], sc.s3AutoZ1CRT[:])
+		CRTFromPoly2(&tZ3[k], &accCRT)
 
 		// r1 at iy3 + 1 + 2*i.
 		for i := range loff3 {
@@ -921,6 +1019,21 @@ func szAccumulateZ3(
 		}
 		dst.r0[0] = addModQCentered(dst.r0[0], redC(-int64(dotZ3), Q))
 	}
+
+	// Merge Z3 beta-column contractions with szAuto (applying both pulled-out inv2 factors):
+	//   b0Z3[m] = b1Z3[m] = inv4 * (auto(T(2m)) + T(2m) + lrot32(auto(T(2m+1))) + lrot32(T(2m+1)))
+	var t1, t2, t3 Poly
+	for m := range Lambda / 2 {
+		PolyAuto(&t1, &tZ3[2*m])
+		polyAddQ(&t1, &t1, &tZ3[2*m])
+		PolyAuto(&t2, &tZ3[2*m+1])
+		polyLRot32(&t2, &t2)
+		polyAddQ(&t1, &t1, &t2)
+		polyLRot32(&t3, &tZ3[2*m+1])
+		polyAddQ(&t1, &t1, &t3)
+		polyDiv2Q(&t1, &t1)
+		polyDiv2Q(&b0Z3[m], &t1)
+	}
 }
 
 // szAuto merges a2 into a1 matching ___schwartz_zippel_auto:
@@ -931,50 +1044,10 @@ func szAccumulateZ3(
 func szAuto(a1, a2 *szAccum) {
 	var t1, t2, t3 Poly
 
-	// Diagonal blocks (2*k, 2*k+1) stay at (2*k, 2*k+1) under U*auto(.)*U.
+	// Diagonal blocks only have constant coeff [0] before szAuto, so
+	// inv2 * (c1 + auto(c1) + lrot32(c2) + lrot32(auto(c2))) = c1 + c2*X^32.
 	for k := range M1Ext {
-		PolyAuto(&t1, &a1.diag[k])
-		polyAddQ(&t1, &a1.diag[k], &t1)
-		polyLRot32(&t2, &a2.diag[k])
-		polyAddQ(&t1, &t1, &t2)
-		PolyAuto(&t3, &a2.diag[k])
-		polyLRot32(&t3, &t3)
-		polyAddQ(&t1, &t1, &t3)
-		polyDiv2Q(&a1.diag[k], &t1)
-	}
-
-	// Off-diagonal beta columns: before szAuto only odd rows (2*k+1) are non-zero.
-	// U*auto(.)*U maps (2*k+1, 168) -> (2*k, 169) and (2*k+1, 169) -> (2*k, 168).
-	for k := range M1Ext {
-		even := 2 * k
-		odd := 2*k + 1
-
-		b0_1 := a1.betaCol0[odd]
-		b1_1 := a1.betaCol1[odd]
-		b0_2 := a2.betaCol0[odd]
-		b1_2 := a2.betaCol1[odd]
-
-		// Odd rows: inv2 * (orig1 + lrot(orig2, d/2)).
-		polyLRot32(&t2, &b0_2)
-		polyAddQ(&t1, &b0_1, &t2)
-		polyDiv2Q(&a1.betaCol0[odd], &t1)
-
-		polyLRot32(&t2, &b1_2)
-		polyAddQ(&t1, &b1_1, &t2)
-		polyDiv2Q(&a1.betaCol1[odd], &t1)
-
-		// Even rows: (2*k, 168) gets auto(b1), (2*k, 169) gets auto(b0).
-		PolyAuto(&t1, &b1_1)
-		PolyAuto(&t2, &b1_2)
-		polyLRot32(&t2, &t2)
-		polyAddQ(&t1, &t1, &t2)
-		polyDiv2Q(&a1.betaCol0[even], &t1)
-
-		PolyAuto(&t1, &b0_1)
-		PolyAuto(&t2, &b0_2)
-		polyLRot32(&t2, &t2)
-		polyAddQ(&t1, &t1, &t2)
-		polyDiv2Q(&a1.betaCol1[even], &t1)
+		a1.diag[k][D/2] = a2.diag[k][0]
 	}
 
 	// r1[0..nEval-1]: U*auto swaps pairs (2*k, 2*k+1).
@@ -1032,27 +1105,6 @@ func quadManyVerify(
 	tB *[L + LExt]Poly,
 ) error {
 	sz := &sc.sz1
-	// Early norm checks on z1 and hint: equivalent to checking at the end,
-	// rejects malformed proofs faster, and guarantees |z1_i| < 2^32 so
-	// factored CRT products stay strictly below p0*p1*p2 (~2^150).
-	baseZ1 := uint64(2 * M1Ext * D * 962)
-	const shiftZ1 = uint(2 * Log2Stdev1) // 46
-	numHi := baseZ1 >> (64 - shiftZ1)
-	numLo := baseZ1 << shiftZ1
-	bnd1Hi := numHi / 400
-	remHi := numHi % 400
-	bnd1Lo, _ := bits.Div64(remHi, numLo, 400)
-
-	z1Hi, z1Lo := l2SqrU128(z1[:])
-	if !leU128(z1Hi, z1Lo, bnd1Hi, bnd1Lo) {
-		return errors.New("lnp: z1 norm bound check failed")
-	}
-	for i := range KMSIS {
-		if PolyLInf(&hint[i]) > M {
-			return errors.New("lnp: hint norm bound check failed")
-		}
-	}
-
 	const numEqs = Lambda/2 + 2 // 4
 
 	// Sample mu[0..3] via polyvec_urandom(mu, Q, Log2Q, hash, 0).
@@ -1094,7 +1146,7 @@ func quadManyVerify(
 	PolyToCRT(&r2B01, &b01Poly)
 
 	// --- lnp_quad_verify ---
-	// Convert z1, z21, c, c<<DCompD, tA1, tB to CRT.
+	// z1CRT and autoZ1CRT are already computed in sc; convert z21, c, c<<DCompD, tA1, tB.
 	z1CRT := &sc.z1CRT
 	z21CRT := &sc.z21CRT
 	var (
@@ -1103,47 +1155,56 @@ func quadManyVerify(
 		tA1CRT    [KMSIS]CRTPoly
 		tBCRT     [L + LExt]CRTPoly
 	)
-	for i := range M1Ext {
-		PolyToCRT(&z1CRT[i], &z1[i])
-	}
 	for i := range m2Prime {
-		PolyToCRT(&z21CRT[i], &z21[i])
+		PolyToCRT2(&z21CRT[i], &z21[i])
 	}
 	PolyToCRT(&cCRT, c)
 	var cShift Poly
 	for j := range D {
 		cShift[j] = c[j] << DCompD
 	}
-	PolyToCRT(&cShiftCRT, &cShift)
+	PolyToCRT2(&cShiftCRT, &cShift)
 	for i := range KMSIS {
-		PolyToCRT(&tA1CRT[i], &tA1[i])
+		PolyToCRT2(&tA1CRT[i], &tA1[i])
 	}
 	for i := range L + LExt {
-		PolyToCRT(&tBCRT[i], &tB[i])
+		PolyToCRT2(&tBCRT[i], &tB[i])
 	}
 
-	// 1. Recover w1: tmp1 = A1*z1 + A2prime*z21 - (c << D)*tA1.
+	// 1. Recover w1: tmp1 = A1*z1 + A2prime*z21 - (c << D)*tA1 (exact in 2-prime CRT).
 	var tmp1 [KMSIS]Poly
 	var w1 [KMSIS]Poly
 	for i := range KMSIS {
 		var acc CRTPoly
-		crtPolyDotAdd(&acc, pp.A1[i][:M1Ext], z1CRT[:])
-		crtPolyDotAdd(&acc, pp.A2Prime[i][:m2Prime], z21CRT[:])
+		crtPolyDotAdd2(&acc, pp.A1[i][:M1Ext], z1CRT[:])
+		crtPolyDotAdd2(&acc, pp.A2Prime[i][:m2Prime], z21CRT[:])
 		var ct CRTPoly
-		CRTMulAdd(&ct, &cShiftCRT, &tA1CRT[i])
-		CRTSub(&acc, &acc, &ct)
-		CRTFromPoly(&tmp1[i], &acc)
+		crtPolyMAC(&ct[0], &cShiftCRT[0], &tA1CRT[i][0], 0)
+		crtPolyMAC(&ct[1], &cShiftCRT[1], &tA1CRT[i][1], 1)
+		for pi := range 2 {
+			pu := moduliPU[pi]
+			for j := range D {
+				acc[pi][j] = int64(subMod(uint64(acc[pi][j]), uint64(ct[pi][j]), pu)) //nolint:gosec // in [0, p)
+			}
+		}
+		CRTFromPoly2(&tmp1[i], &acc)
 		DCompressUseGhint(&w1[i], &hint[i], &tmp1[i])
 	}
 
-	// 2. Recover f = c*tB[11] - Bprime[11]*z21.
+	// 2. Recover f = c*tB[11] - Bprime[11]*z21 (exact in 2-prime CRT).
 	var fPoly Poly
 	{
 		var acc, bz CRTPoly
-		CRTMulAdd(&acc, &cCRT, &tBCRT[quadManyL])
-		crtPolyDotAdd(&bz, pp.BPrime[quadManyL][:m2Prime], z21CRT[:])
-		CRTSub(&acc, &acc, &bz)
-		CRTFromPoly(&fPoly, &acc)
+		crtPolyMAC(&acc[0], &cCRT[0], &tBCRT[quadManyL][0], 0)
+		crtPolyMAC(&acc[1], &cCRT[1], &tBCRT[quadManyL][1], 1)
+		crtPolyDotAdd2(&bz, pp.BPrime[quadManyL][:m2Prime], z21CRT[:])
+		for pi := range 2 {
+			pu := moduliPU[pi]
+			for j := range D {
+				acc[pi][j] = int64(subMod(uint64(acc[pi][j]), uint64(bz[pi][j]), pu)) //nolint:gosec // in [0, p)
+			}
+		}
+		CRTFromPoly2(&fPoly, &acc)
 	}
 
 	// 3. Build z (length nMany=174) in CRT domain.
@@ -1151,19 +1212,34 @@ func quadManyVerify(
 	var autoPoly Poly
 	for i := range M1Ext {
 		zCRT[2*i] = z1CRT[i]
-		PolyAuto(&autoPoly, &z1[i])
-		PolyToCRT(&zCRT[2*i+1], &autoPoly)
+		zCRT[2*i+1] = sc.autoZ1CRT[i]
 	}
+	var zBetaPoly, autoZBetaPoly Poly
 	for i := range quadManyL {
 		var acc, bz CRTPoly
-		CRTMulAdd(&acc, &cCRT, &tBCRT[i])
-		crtPolyDotAdd(&bz, pp.BPrime[i][:m2Prime], z21CRT[:])
-		CRTSub(&acc, &acc, &bz)
-		CRTFromPoly(&tmpPoly, &acc)
+		crtPolyMAC(&acc[0], &cCRT[0], &tBCRT[i][0], 0)
+		crtPolyMAC(&acc[1], &cCRT[1], &tBCRT[i][1], 1)
+		crtPolyDotAdd2(&bz, pp.BPrime[i][:m2Prime], z21CRT[:])
+		for pi := range 2 {
+			pu := moduliPU[pi]
+			for j := range D {
+				acc[pi][j] = int64(subMod(uint64(acc[pi][j]), uint64(bz[pi][j]), pu)) //nolint:gosec // in [0, p)
+			}
+		}
+		CRTFromPoly2(&tmpPoly, &acc)
 		PolyToCRT(&zCRT[2*(M1Ext+i)], &tmpPoly)
 		PolyAuto(&autoPoly, &tmpPoly)
 		PolyToCRT(&zCRT[2*(M1Ext+i)+1], &autoPoly)
+		if i == loffTotal {
+			zBetaPoly = tmpPoly
+			autoZBetaPoly = autoPoly
+		}
 	}
+	var zBetaDiffCRT, zBetaSumCRT CRTPoly
+	polySubQ(&tmpPoly, &zBetaPoly, &autoZBetaPoly)
+	PolyToCRT(&zBetaDiffCRT, &tmpPoly)
+	polyAddQ(&tmpPoly, &zBetaPoly, &autoZBetaPoly)
+	PolyToCRT(&zBetaSumCRT, &tmpPoly)
 
 	// 4. Compute v = z^T*R2*z + c*(r1*z + c*r0) - f using exact algebraic
 	// factorization over R_Q = Z_Q[X]/(X^64+1):
@@ -1213,31 +1289,20 @@ func quadManyVerify(
 
 		var quadAcc CRTPoly
 		for m := range Lambda / 2 {
-			var szAcc, b0Acc, b1Acc CRTPoly
+			var szAcc CRTPoly
 			for k := range M1Ext {
-				if sz[m].diag[k] == zeroPoly {
+				a, b := sz[m].diag[k][0], sz[m].diag[k][D/2]
+				if a == 0 && b == 0 {
 					continue
 				}
-				PolyToCRT(&tmpCRT, &sz[m].diag[k])
+				diagToCRTDispatch(&tmpCRT, a, b)
 				CRTMulAdd(&szAcc, &zPairCRT[k], &tmpCRT)
 			}
-			for r := range idxY3 {
-				if sz[m].betaCol0[r] != zeroPoly {
-					PolyToCRT(&tmpCRT, &sz[m].betaCol0[r])
-					CRTMulAdd(&b0Acc, &zCRT[r], &tmpCRT)
-				}
-				if sz[m].betaCol1[r] != zeroPoly {
-					PolyToCRT(&tmpCRT, &sz[m].betaCol1[r])
-					CRTMulAdd(&b1Acc, &zCRT[r], &tmpCRT)
-				}
-			}
-			CRTFromPoly(&tmpPoly, &b0Acc)
-			PolyToCRT(&tmpCRT, &tmpPoly)
-			CRTMulAdd(&szAcc, &tmpCRT, &zCRT[idxBeta])
-
-			CRTFromPoly(&tmpPoly, &b1Acc)
-			PolyToCRT(&tmpCRT, &tmpPoly)
-			CRTMulAdd(&szAcc, &tmpCRT, &zCRT[idxBeta+1])
+			// Pre-contracted Z4 (antisymmetric) and Z3 (symmetric) beta columns.
+			PolyToCRT(&tmpCRT, &sc.b0Z4[m])
+			CRTMulAdd(&szAcc, &tmpCRT, &zBetaDiffCRT)
+			PolyToCRT(&tmpCRT, &sc.b0Z3[m])
+			CRTMulAdd(&szAcc, &tmpCRT, &zBetaSumCRT)
 
 			CRTFromPoly(&tmpPoly, &szAcc)
 			PolyToCRT(&tmpCRT, &tmpPoly)

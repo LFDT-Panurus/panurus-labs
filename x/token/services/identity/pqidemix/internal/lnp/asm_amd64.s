@@ -367,6 +367,95 @@ bits_loop:
 bits_done:
 	RET
 
+// func szAcc4RowsBlockAVX512(acc0, acc1, acc2, acc3 *int64, pBitsBase, nBitsBase *byte, rowStride int, s0, s1, s2, s3 *int64, nrows, nbytes int)
+// Register-resident multi-row fused BrandomK1 + 4-row accumulation: loads each
+// 8-column accumulator chunk into Z0..Z3 once, accumulates nrows rows in registers,
+// and stores back once (16x less L1D traffic for nrows=16).
+TEXT ·szAcc4RowsBlockAVX512(SB), NOSPLIT, $0-104
+	MOVQ nrows+88(FP), AX
+	TESTQ AX, AX
+	JLE   blk_done
+	MOVQ nbytes+96(FP), AX
+	TESTQ AX, AX
+	JLE   blk_done
+
+	MOVQ acc0+0(FP), R8
+	MOVQ acc1+8(FP), R9
+	MOVQ acc2+16(FP), R10
+	MOVQ acc3+24(FP), R11
+	MOVQ s0+56(FP), R12
+	MOVQ s1+64(FP), R13
+	MOVQ s2+72(FP), R14
+	MOVQ s3+80(FP), R15
+
+	XORQ BX, BX               // byte index b = 0
+
+blk_col_loop:
+	MOVQ BX, CX
+	SHLQ $6, CX               // byte offset = b * 64 (8 int64s)
+
+	VMOVDQU64 (R8)(CX*1), Z0
+	VMOVDQU64 (R9)(CX*1), Z1
+	VMOVDQU64 (R10)(CX*1), Z2
+	VMOVDQU64 (R11)(CX*1), Z3
+
+	MOVQ pBitsBase+32(FP), SI
+	ADDQ BX, SI
+	MOVQ nBitsBase+40(FP), DI
+	ADDQ BX, DI
+
+	XORQ CX, CX               // row index r = 0
+
+blk_row_loop:
+	MOVBLZX (SI), AX          // p byte
+	MOVBLZX (DI), DX          // n byte
+	MOVL    DX, AX
+	NOTL    AX
+	MOVBLZX (SI), DX
+	ANDL    DX, AX            // p & ^n -> +1 mask
+	KMOVB   AX, K1
+	NOTL    DX
+	MOVBLZX (DI), AX
+	ANDL    AX, DX            // n & ^p -> -1 mask
+	KMOVB   DX, K2
+
+	VPBROADCASTQ (R12)(CX*8), Z4
+	VPADDQ       Z4, Z0, K1, Z0
+	VPSUBQ       Z4, Z0, K2, Z0
+
+	VPBROADCASTQ (R13)(CX*8), Z5
+	VPADDQ       Z5, Z1, K1, Z1
+	VPSUBQ       Z5, Z1, K2, Z1
+
+	VPBROADCASTQ (R14)(CX*8), Z6
+	VPADDQ       Z6, Z2, K1, Z2
+	VPSUBQ       Z6, Z2, K2, Z2
+
+	VPBROADCASTQ (R15)(CX*8), Z7
+	VPADDQ       Z7, Z3, K1, Z3
+	VPSUBQ       Z7, Z3, K2, Z3
+
+	ADDQ rowStride+48(FP), SI
+	ADDQ rowStride+48(FP), DI
+	INCQ CX
+	CMPQ CX, nrows+88(FP)
+	JL   blk_row_loop
+
+	MOVQ BX, CX
+	SHLQ $6, CX
+	VMOVDQU64 Z0, (R8)(CX*1)
+	VMOVDQU64 Z1, (R9)(CX*1)
+	VMOVDQU64 Z2, (R10)(CX*1)
+	VMOVDQU64 Z3, (R11)(CX*1)
+
+	INCQ BX
+	CMPQ BX, nbytes+96(FP)
+	JL   blk_col_loop
+
+	VZEROUPPER
+blk_done:
+	RET
+
 // func dotFromBitsAVX512(sFlat *int64, pBits, nBits *byte, nbytes int) int64
 // Fused BrandomK1 + dot product: computes sum_j (p_j - n_j) * sFlat[j].
 TEXT ·dotFromBitsAVX512(SB), NOSPLIT, $0-40
@@ -418,17 +507,49 @@ dot_bits_zero:
 	RET
 
 // CRT_DOT_CHUNK(OFF, ZACC) accumulates a[OFF..OFF+63] * b[OFF..OFF+63] into ZACC.
-#define CRT_DOT_CHUNK(OFF, ZACC) \
-	VMOVDQU64 OFF(SI), Z8 \
-	VMOVDQU64 OFF(DX), Z9 \
-	MONTMUL52(Z8, Z9, Z10) \
-	VPADDQ    Z10, ZACC, Z11 \
-	VPSUBQ    Z28, Z11, Z12 \
-	VPMINUQ   Z12, Z11, ZACC
+// CRT_DOT_LAZY(OFF, ZLO, ZHI) accumulates 104-bit a[OFF..OFF+63]*b[OFF..OFF+63]
+// into (ZLO, ZHI) without per-term Montgomery reduction.
+#define CRT_DOT_LAZY(OFF, ZLO, ZHI) \
+	VMOVDQU64   OFF(SI), Z16 \
+	VMOVDQU64   OFF(DX), Z17 \
+	VPMADD52LUQ Z16, Z17, ZLO \
+	VPMADD52HUQ Z16, Z17, ZHI
+
+// CRT_DOT_REDUCE(OFF, ZLO, ZHI) reduces (ZLO, ZHI) = sum_{k<252} a_k*b_k
+// via one 52-bit Montgomery reduction and 6-step binary subtraction (< 64*p -> [0, p)),
+// then adds into acc[OFF..OFF+63] mod p.
+#define CRT_DOT_REDUCE(OFF, ZLO, ZHI) \
+	VPSRLQ      $52, ZLO, Z24 \
+	VPADDQ      Z24, ZHI, ZHI \
+	VPXORQ      Z26, Z26, Z26 \
+	VPMADD52LUQ ZLO, Z29, Z26 \
+	VPANDQ      Z30, ZLO, Z24 \
+	VPMADD52LUQ Z26, Z28, Z24 \
+	VPSRLQ      $52, Z24, Z24 \
+	VPADDQ      Z24, ZHI, ZHI \
+	VPMADD52HUQ Z26, Z28, ZHI \
+	VPSUBQ      Z22, ZHI, Z27 \
+	VPMINUQ     Z27, ZHI, ZHI \
+	VPSUBQ      Z21, ZHI, Z27 \
+	VPMINUQ     Z27, ZHI, ZHI \
+	VPSUBQ      Z20, ZHI, Z27 \
+	VPMINUQ     Z27, ZHI, ZHI \
+	VPSUBQ      Z19, ZHI, Z27 \
+	VPMINUQ     Z27, ZHI, ZHI \
+	VPSUBQ      Z18, ZHI, Z27 \
+	VPMINUQ     Z27, ZHI, ZHI \
+	VPSUBQ      Z28, ZHI, Z27 \
+	VPMINUQ     Z27, ZHI, ZHI \
+	VMOVDQU64   OFF(DI), Z24 \
+	VPADDQ      ZHI, Z24, Z24 \
+	VPSUBQ      Z28, Z24, Z27 \
+	VPMINUQ     Z27, Z24, Z24 \
+	VMOVDQU64   Z24, OFF(DI)
 
 // func crtPolyDotIFMA(acc *[D]int64, aBase, bBase *int64, n int, p, pinvNeg52 uint64)
 // Computes acc[j] = (acc[j] + sum_{k=0..n-1} montMul52(a[k][j], b[k][j])) mod p
-// where consecutive polynomials in a and b are separated by stride 1536 bytes (sizeof(CRTPoly)).
+// using lazy 104-bit IFMA accumulation (1 Montgomery reduction per <=252 terms).
+// Consecutive polynomials in a and b are separated by stride 1536 bytes (sizeof(CRTPoly)).
 TEXT ·crtPolyDotIFMA(SB), NOSPLIT, $0-48
 	MOVQ acc+0(FP), DI
 	MOVQ aBase+8(FP), SI
@@ -440,41 +561,67 @@ TEXT ·crtPolyDotIFMA(SB), NOSPLIT, $0-48
 
 	VPBROADCASTQ p+32(FP), Z28
 	VPBROADCASTQ pinvNeg52+40(FP), Z29
+	MOVQ         $0x000fffffffffffff, AX
+	VPBROADCASTQ AX, Z30
 
-	// Load acc[0..63] into Z0..Z7 once.
-	VMOVDQU64 0(DI), Z0
-	VMOVDQU64 64(DI), Z1
-	VMOVDQU64 128(DI), Z2
-	VMOVDQU64 192(DI), Z3
-	VMOVDQU64 256(DI), Z4
-	VMOVDQU64 320(DI), Z5
-	VMOVDQU64 384(DI), Z6
-	VMOVDQU64 448(DI), Z7
+	// Precompute 2p, 4p, 8p, 16p, 32p for exact 6-step reduction (< 64p -> [0, p)).
+	VPADDQ Z28, Z28, Z18
+	VPADDQ Z18, Z18, Z19
+	VPADDQ Z19, Z19, Z20
+	VPADDQ Z20, Z20, Z21
+	VPADDQ Z21, Z21, Z22
+
+dot_chunk_loop:
+	MOVQ CX, R8
+	CMPQ R8, $252
+	JLE  dot_chunk_ok
+	MOVQ $252, R8
+dot_chunk_ok:
+	SUBQ R8, CX
+
+	VPXORQ Z0, Z0, Z0
+	VPXORQ Z1, Z1, Z1
+	VPXORQ Z2, Z2, Z2
+	VPXORQ Z3, Z3, Z3
+	VPXORQ Z4, Z4, Z4
+	VPXORQ Z5, Z5, Z5
+	VPXORQ Z6, Z6, Z6
+	VPXORQ Z7, Z7, Z7
+	VPXORQ Z8, Z8, Z8
+	VPXORQ Z9, Z9, Z9
+	VPXORQ Z10, Z10, Z10
+	VPXORQ Z11, Z11, Z11
+	VPXORQ Z12, Z12, Z12
+	VPXORQ Z13, Z13, Z13
+	VPXORQ Z14, Z14, Z14
+	VPXORQ Z15, Z15, Z15
 
 dot_loop:
-	CRT_DOT_CHUNK(0, Z0)
-	CRT_DOT_CHUNK(64, Z1)
-	CRT_DOT_CHUNK(128, Z2)
-	CRT_DOT_CHUNK(192, Z3)
-	CRT_DOT_CHUNK(256, Z4)
-	CRT_DOT_CHUNK(320, Z5)
-	CRT_DOT_CHUNK(384, Z6)
-	CRT_DOT_CHUNK(448, Z7)
+	CRT_DOT_LAZY(0, Z0, Z8)
+	CRT_DOT_LAZY(64, Z1, Z9)
+	CRT_DOT_LAZY(128, Z2, Z10)
+	CRT_DOT_LAZY(192, Z3, Z11)
+	CRT_DOT_LAZY(256, Z4, Z12)
+	CRT_DOT_LAZY(320, Z5, Z13)
+	CRT_DOT_LAZY(384, Z6, Z14)
+	CRT_DOT_LAZY(448, Z7, Z15)
 
 	ADDQ $1536, SI
 	ADDQ $1536, DX
-	DECQ CX
+	DECQ R8
 	JNZ  dot_loop
 
-	// Store acc[0..63] back once.
-	VMOVDQU64 Z0, 0(DI)
-	VMOVDQU64 Z1, 64(DI)
-	VMOVDQU64 Z2, 128(DI)
-	VMOVDQU64 Z3, 192(DI)
-	VMOVDQU64 Z4, 256(DI)
-	VMOVDQU64 Z5, 320(DI)
-	VMOVDQU64 Z6, 384(DI)
-	VMOVDQU64 Z7, 448(DI)
+	CRT_DOT_REDUCE(0, Z0, Z8)
+	CRT_DOT_REDUCE(64, Z1, Z9)
+	CRT_DOT_REDUCE(128, Z2, Z10)
+	CRT_DOT_REDUCE(192, Z3, Z11)
+	CRT_DOT_REDUCE(256, Z4, Z12)
+	CRT_DOT_REDUCE(320, Z5, Z13)
+	CRT_DOT_REDUCE(384, Z6, Z14)
+	CRT_DOT_REDUCE(448, Z7, Z15)
+
+	TESTQ CX, CX
+	JNZ   dot_chunk_loop
 
 	VZEROUPPER
 dot_done:

@@ -1578,14 +1578,23 @@ func quadManyProveForP(
 	PolyToCRT(&r2B01, &b01Poly)
 	r2B11 = r2B00
 
+	var zeroPoly Poly
 	for idx := range nMany {
 		var acc CRTPoly
+		nonZero := false
 		for i := range p.Lambda / 2 {
-			PolyToCRT(&tmpCRT, &sz[i].r1[idx])
-			CRTMulAdd(&acc, &muCRT[i], &tmpCRT)
+			if sz[i].r1[idx] != zeroPoly {
+				PolyToCRT(&tmpCRT, &sz[i].r1[idx])
+				CRTMulAdd(&acc, &muCRT[i], &tmpCRT)
+				nonZero = true
+			}
 		}
-		CRTFromPolyForQ(&tmpPoly, &acc, p.Q, p.PModQ, p.PpModQ)
-		PolyToCRT(&r1[idx], &tmpPoly)
+		if nonZero {
+			CRTFromPolyForQ(&tmpPoly, &acc, p.Q, p.PModQ, p.PpModQ)
+			PolyToCRT(&r1[idx], &tmpPoly)
+		} else {
+			r1[idx] = CRTPoly{}
+		}
 	}
 
 	// Precompute g1Vec = r1 + R2*s + R2^T*s once outside the rejection loop so

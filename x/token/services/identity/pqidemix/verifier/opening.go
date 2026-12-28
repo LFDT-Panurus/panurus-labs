@@ -39,10 +39,11 @@ const (
 var ErrInvalid = errors.New("verifier: invalid input or proof")
 
 type schemePP struct {
-	AR   [8][16]lnp.Poly
-	AM   [8][NAttrs]lnp.Poly
-	ATAU [8][8]lnp.Poly
-	Acom [lnp.ComRows][1 + lnp.ComRho]lnp.Poly
+	AR      [8][16]lnp.Poly
+	AM      [8][NAttrs]lnp.Poly
+	ATAU    [8][8]lnp.Poly
+	Acom    [lnp.ComRows][1 + lnp.ComRho]lnp.Poly
+	AcomNTT [lnp.ComRows][1 + lnp.ComRho][lnp.D]int64
 }
 
 var (
@@ -107,6 +108,7 @@ func initSchemePP() *schemePP {
 			dom := (uint64(1) << 32) | uint64(i*comCols+j)
 			lnp.PolyUrandom(&pp.Acom[i][j], lnp.ModP, lnp.LogModP, comSeed, dom)
 			lnp.PolyRedC(&pp.Acom[i][j], &pp.Acom[i][j], lnp.ModP)
+			lnp.PolyToP0NTT(&pp.AcomNTT[i][j], &pp.Acom[i][j])
 		}
 	}
 
@@ -156,18 +158,16 @@ func OpeningVerify(nym, attr, opening []byte) error {
 
 	pp := getSchemePP()
 
-	// Compute got[i] = Acom[i][0]*a[0] + sum_{c=0..10} Acom[i][1+c]*rho[c] mod 12289.
-	var prod lnp.Poly
+	// Compute got[i] = Acom[i][0]*a[0] + sum_{c=0..10} Acom[i][1+c]*rho[c] mod 12289
+	// using single-prime p0 NTT (max exact coeff <= 2.6e9 << p0/2 ~ 5.6e14).
+	var vecNTT [1 + lnp.ComRho][lnp.D]int64
+	lnp.PolyToP0NTT(&vecNTT[0], &a[0])
+	for c := range lnp.ComRho {
+		lnp.PolyToP0NTT(&vecNTT[1+c], &rho[c])
+	}
+	var acc lnp.Poly
 	for i := range lnp.ComRows {
-		var acc lnp.Poly
-		lnp.PolyMulModP(&acc, &pp.Acom[i][0], &a[0])
-		for c := range lnp.ComRho {
-			lnp.PolyMulModP(&prod, &pp.Acom[i][1+c], &rho[c])
-			for k := range lnp.D {
-				acc[k] += prod[k]
-			}
-		}
-		lnp.PolyRedC(&acc, &acc, lnp.ModP)
+		lnp.P0NTTDotToPolyModP(&acc, pp.AcomNTT[i][:], vecNTT[:])
 		if acc != nymv[i] {
 			return errors.Wrap(ErrInvalid, "commitment opening mismatch")
 		}

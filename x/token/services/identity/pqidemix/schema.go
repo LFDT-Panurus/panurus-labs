@@ -100,29 +100,19 @@ func appendLenPrefixed(dst, b []byte) []byte {
 	return append(dst, b...)
 }
 
-// writeLenPrefixed writes uint32 big-endian len(b) followed by b to h.
-func writeLenPrefixed(write func([]byte) (int, error), b []byte) {
-	var lenBuf [4]byte
-	n := len(b)
-	if n < 0 || n > 0xffffffff {
-		panic("pqidemix: field length exceeds uint32")
-	}
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(n))
-	_, _ = write(lenBuf[:])
-	_, _ = write(b)
-}
-
-// ctxP2 builds the canonical Fiat-Shamir context for P2 presentations:
+// ctxP2HashedInto builds the canonical Fiat-Shamir context for P2 presentations
+// into dst (reusing dst if cap(dst) is sufficient):
 //
 //	"panurus/pqidemix/id/v1" || byte(profileID) || byte(ephemAlgID) || SHA-256(ipk) ||
 //	len32(nymEID) || nymEID || len32(nymRH) || nymRH || len32(epk) || epk
-func ctxP2(profileID, ephemAlgID uint8, ipk, nymEID, nymRH, epk []byte) []byte {
-	return ctxP2Hashed(profileID, ephemAlgID, sha256.Sum256(ipk), nymEID, nymRH, epk)
-}
-
-func ctxP2Hashed(profileID, ephemAlgID uint8, ipkHash [32]byte, nymEID, nymRH, epk []byte) []byte {
+func ctxP2HashedInto(dst []byte, profileID, ephemAlgID uint8, ipkHash [32]byte, nymEID, nymRH, epk []byte) []byte {
 	total := len(idCtxDomain) + 2 + len(ipkHash) + 4 + len(nymEID) + 4 + len(nymRH) + 4 + len(epk)
-	ctx := make([]byte, 0, total)
+	var ctx []byte
+	if cap(dst) >= total {
+		ctx = dst[:0]
+	} else {
+		ctx = make([]byte, 0, total)
+	}
 	ctx = append(ctx, idCtxDomain...)
 	ctx = append(ctx, profileID, ephemAlgID)
 	ctx = append(ctx, ipkHash[:]...)
@@ -145,11 +135,19 @@ func ctxSig(profileID, ephemAlgID uint8, ipk, nymEID, nymRH []byte) []byte {
 }
 
 func ctxSigHashedInto(dst *[ctxSigLen]byte, profileID, ephemAlgID uint8, ipkHash [32]byte, nymEID, nymRH []byte) []byte {
-	nh := sha256.New()
-	nh.Write(nymEID)
-	nh.Write(nymRH)
 	var nymHash [32]byte
-	nh.Sum(nymHash[:0])
+	const nymPairStackLen = 768
+	if len(nymEID)+len(nymRH) <= nymPairStackLen {
+		var nymBuf [nymPairStackLen]byte
+		n := copy(nymBuf[:], nymEID)
+		n += copy(nymBuf[n:], nymRH)
+		nymHash = sha256.Sum256(nymBuf[:n])
+	} else {
+		nh := sha256.New()
+		nh.Write(nymEID)
+		nh.Write(nymRH)
+		nh.Sum(nymHash[:0])
+	}
 
 	off := copy(dst[:], sigDomain)
 	dst[off] = profileID
@@ -174,16 +172,37 @@ func ctxSigHashed(profileID, ephemAlgID uint8, ipkHash [32]byte, nymEID, nymRH [
 //	SHA-256("panurus/pqidemix/signerinfo/ad/v1" || len32(nymEID) || nymEID ||
 //	byte(profileID) || byte(ephemAlgID) || len32(epk) || epk ||
 //	len32(nymRH) || nymRH || len32(pres) || pres)
-func signerInfoAD(nymEID []byte, profileID, ephemAlgID uint8, epk, nymRH, pres []byte) []byte {
+func signerInfoADInto(dst *[32]byte, nymEID []byte, profileID, ephemAlgID uint8, epk, nymRH, pres []byte) []byte {
 	h := sha256.New()
-	h.Write([]byte(signerInfoADDomain))
-	writeLenPrefixed(h.Write, nymEID)
-	h.Write([]byte{profileID, ephemAlgID})
-	writeLenPrefixed(h.Write, epk)
-	writeLenPrefixed(h.Write, nymRH)
-	writeLenPrefixed(h.Write, pres)
+	var dom [len(signerInfoADDomain)]byte
+	copy(dom[:], signerInfoADDomain)
+	h.Write(dom[:])
+	var lb [4]byte
+	binary.BigEndian.PutUint32(lb[:], uint32(len(nymEID))) //nolint:gosec // bounded by maxNymLen
+	h.Write(lb[:])
+	h.Write(nymEID)
+	var ids [2]byte
+	ids[0] = profileID
+	ids[1] = ephemAlgID
+	h.Write(ids[:])
+	binary.BigEndian.PutUint32(lb[:], uint32(len(epk))) //nolint:gosec // bounded by maxEphemWireLen
+	h.Write(lb[:])
+	h.Write(epk)
+	binary.BigEndian.PutUint32(lb[:], uint32(len(nymRH))) //nolint:gosec // bounded by maxNymLen
+	h.Write(lb[:])
+	h.Write(nymRH)
+	binary.BigEndian.PutUint32(lb[:], uint32(len(pres))) //nolint:gosec // bounded by MaxLenPres
+	h.Write(lb[:])
+	h.Write(pres)
 
-	return h.Sum(nil)
+	return h.Sum(dst[:0])
+}
+
+func signerInfoAD(nymEID []byte, profileID, ephemAlgID uint8, epk, nymRH, pres []byte) []byte {
+	var out [32]byte
+	signerInfoADInto(&out, nymEID, profileID, ephemAlgID, epk, nymRH, pres)
+
+	return out[:]
 }
 
 // secretKeyIdentifier is the identifier of the wallet secret in the keystore.

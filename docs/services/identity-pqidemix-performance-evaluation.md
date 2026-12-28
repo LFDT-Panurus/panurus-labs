@@ -46,39 +46,39 @@ All 49 `pqidemix` runs (`1, 2, 4, 8, 16, 24, 32` workers × 7 functions) and all
 
 | Benchmark | Classical `idemix` | `pqidemix` Baseline | `pqidemix` Optimized | Speedup vs Baseline | vs Classical `idemix` |
 |---|---:|---:|---:|---:|---:|
-| `Identity` (`BenchmarkKmIdentity`) | 4.48 ms | 113.9 ms (123k allocs) | **12.6–12.9 ms** (588–620 KB, 228–229 allocs) | **8.9×** | 2.8–2.9× slower (lattice P2 proof) |
-| `Sign` | ~0.27 ms | ~0.35 ms | **282 µs** (53.1 KB, 5 allocs) | **1.2×** | **Parity** |
-| `VerifyCold` | ~0.36 ms | 32.4 ms (2.97 MB, 925 allocs) | **3.14 ms** (56.6 KB, 38 allocs) | **10.3×** | 8.7× slower (cold lattice verify) |
-| `VerifyCached` | ~0.36 ms | 220 µs | **68.5 µs** (546 B, 4 allocs) | **3.2×** | **5.3× faster** |
-| `MatchIdentityCold` | — | ~33 ms | **3.30 ms** (23.6 KB, 38 allocs) | **10.0×** | — |
-| `MatchIdentityCached` | — | ~500 µs | **326 µs** (272 B, 5 allocs) | **1.5×** | — |
+| `Identity` (`BenchmarkKmIdentity`) | 4.48 ms | 113.9 ms (123k allocs) | **10.3–11.6 ms** (490–518 KB, 78 allocs) | **9.8–11.0×** | 2.3–2.6× slower (lattice P2 proof) |
+| `Sign` | ~0.27 ms | ~0.35 ms | **285 µs** (53.1 KB, 5 allocs) | **1.2×** | **Parity** |
+| `VerifyCold` | ~0.36 ms | 32.4 ms (2.97 MB, 925 allocs) | **2.22 ms** (33.8 KB, 8 allocs) | **14.6×** | 6.2× slower (cold lattice verify) |
+| `VerifyCached` | ~0.36 ms | 220 µs | **68.3 µs** (546 B, 4 allocs) | **3.2×** | **5.3× faster** |
+| `MatchIdentityCold` | — | ~33 ms | **2.15 ms** (776 B, 8 allocs) | **15.4×** | — |
+| `MatchIdentityCached` | — | ~500 µs | **85.0 µs** (272 B, 5 allocs) | **5.9×** | — |
 
 ### Parallel Throughput & CV (`token/services/benchmark`, 32 workers, 3s)
 
 | Benchmark | Classical `idemix` (32w) | `pqidemix` Baseline (32w) | `pqidemix` Optimized (32w) | P50 (32w) | CV (1w / 16w / 32w) | Errors |
 |---|---:|---:|---:|---:|---:|---:|
-| `KMIdentity` | 5,451/s (CV 24.5%) | 29.2/s | **2,284/s** (**78× baseline**) | 11.5 ms | 48.0% / 45.4% / 45.1% | 0 |
-| `Sign` | 61,242/s (CV 106.8%) | 70,673/s | **97,500/s** (**1.59× idemix**) | 230 µs | 78.7% / 83.3% / 104.6% | 0 |
-| `VerifyCold` | 72,164/s (CV 100.4%) | 834/s | **9,662/s** (**11.6× baseline**) | 3.22 ms | 6.0% / 5.7% / 9.9% | 0 |
-| `VerifyCached` | 72,164/s (CV 100.4%) | 44,791/s | **453,834/s** (**6.3× idemix**) | 67.7 µs | 27.3% / 19.3% / 127.6% | 0 |
-| `DeserializeSigner` | 6,505/s (CV 26.9%) | 22,136/s | **66,366/s** (**10.2× idemix**) | 260 µs | 12.9% / 163.9% / 167.4% | 0 |
-| `MatchIdentityCold` | — | 822/s | **9,592/s** (**11.7× baseline**) | 3.29 ms | 4.7% / 4.2% / 5.5% | 0 |
-| `MatchIdentityCached` | — | 46,099/s | **97,533/s** (**2.1× baseline**) | 326 µs | 2.2% / 14.5% / 2.7% | 0 |
+| `KMIdentity` | 5,451/s (CV 24.5%) | 29.2/s | **2,783/s** (**95× baseline**) | 9.70 ms | 36.4% / 43.9% / 42.3% | 0 |
+| `Sign` | 61,242/s (CV 106.8%) | 70,673/s | **97,163/s** (**1.59× idemix**) | 230 µs | 79.4% / 82.5% / 105.6% | 0 |
+| `VerifyCold` | 72,164/s (CV 100.4%) | 834/s | **14,404/s** (**17.3× baseline**) | 2.18 ms | 4.1% / 4.0% / 6.6% | 0 |
+| `VerifyCached` | 72,164/s (CV 100.4%) | 44,791/s | **460,680/s** (**6.4× idemix**) | 67.6 µs | 13.0% / 15.2% / 37.7% | 0 |
+| `DeserializeSigner` | 6,505/s (CV 26.9%) | 22,136/s | **161,272/s** (**24.8× idemix**) | 132 µs | 14.9% / 56.5% / 153.5% | 0 |
+| `MatchIdentityCold` | — | 822/s | **14,819/s** (**18.0× baseline**) | 2.14 ms | 1.4% / 8.0% / 3.8% | 0 |
+| `MatchIdentityCached` | — | 46,099/s | **365,183/s** (**7.9× baseline**) | 84.7 µs | 3.8% / 6.7% / 11.4% | 0 |
 
 ### Worker-Scaling Data (`1 → 32` Workers)
 
 | Function | 1w (ops/s) | 2w (ops/s) | 4w (ops/s) | 8w (ops/s) | 16w (ops/s) | 24w (ops/s) | 32w (ops/s) | 1→32w Scaling |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `pqidemix KMIdentity` | 68.8 | 154.6 | 309.7 | 594.3 | 1,186 | 1,754 | **2,284** | **33.2×** |
+| `pqidemix KMIdentity` | 92.8 | 183.1 | 373.6 | 706.4 | 1,408 | 2,109 | **2,783** | **30.0×** |
 | `idemix KMIdentity` | 221.6 | 435.9 | 865.5 | 1,711 | 3,236 | 4,644 | **5,451** | 24.6× |
-| `pqidemix VerifyCold` | 298.6 | 620.1 | 1,222 | 2,442 | 4,955 | 7,473 | **9,662** | **32.4×** |
-| `pqidemix MatchIdentityCold` | 272.3 | 580.0 | 1,197 | 2,374 | 4,780 | 7,106 | **9,592** | **35.2×** |
-| `pqidemix VerifyCached` | 14,594 | 27,712 | 58,307 | 116,542 | 231,013 | 347,656 | **453,834** | **31.1×** |
+| `pqidemix VerifyCold` | 457.1 | 897.0 | 1,833 | 3,624 | 7,298 | 10,897 | **14,404** | **31.5×** |
+| `pqidemix MatchIdentityCold` | 469.6 | 926.6 | 1,868 | 3,724 | 7,342 | 11,101 | **14,819** | **31.6×** |
+| `pqidemix VerifyCached` | 14,576 | 29,168 | 57,752 | 116,044 | 232,042 | 348,189 | **460,680** | **31.6×** |
 | `idemix Verify` | 2,925 | 5,726 | 11,286 | 21,249 | 38,718 | 52,840 | **72,164** | 24.7× |
-| `pqidemix Sign` | 3,606 | 6,553 | 14,076 | 27,354 | 53,976 | 80,821 | **97,500** | **27.0×** |
+| `pqidemix Sign` | 3,540 | 7,131 | 13,816 | 27,606 | 53,978 | 79,216 | **97,163** | **27.5×** |
 | `idemix Sign` | 3,897 | 7,670 | 15,168 | 29,333 | 53,771 | 63,928 | **61,242** | 15.7× |
-| `pqidemix MatchIdentityCached` | 3,058 | 6,121 | 12,181 | 24,401 | 47,531 | 73,160 | **97,533** | **31.9×** |
-| `pqidemix DeserializeSigner` | 4,252 | 8,173 | 15,630 | 28,147 | 46,725 | 65,077 | **66,366** | **15.6×** |
+| `pqidemix MatchIdentityCached` | 11,826 | 23,392 | 46,670 | 93,332 | 185,435 | 276,912 | **365,183** | **30.9×** |
+| `pqidemix DeserializeSigner` | 8,155 | 16,027 | 31,501 | 60,970 | 114,925 | 157,306 | **161,272** | **19.8×** |
 | `idemix DeserializeSigner` | 227.7 | 452.6 | 906.1 | 1,792 | 3,516 | 5,206 | **6,505** | 28.6× |
 
 ---
@@ -209,30 +209,39 @@ export SSH_OPTS="-n -i $PERF_SSH_KEY -o ServerAliveInterval=30 -o ServerAliveCou
 1. **Algorithmic & Go-Level (`internal/lnp`, `prover`, `pqidemix`)**:
    - Word-level 64-bit bitstream `Encoder`/`Decoder`, zero-division `div2ModQCentered`, fused `nttInverseScaled`, and
      Montgomery CRT reconstruction.
-   - Algebraic factorization of quadratic Schwartz-Zippel verification (`quadManyVerify`) and proving
-     (`g1Vec = r1 + R2*s + R2^T*s`), transposed `ODsT`, and 1-prime NTT mod `p0` for small-norm products.
+   - Algebraic factorization & contraction of `VerifyP2`: direct contraction of Z4 (`oDs_az1 = ODs * auto(z1)`,
+     reducing 268 → 14 dot products with 14 mod-`Q` CRT reductions preserving $|S(k)| < 2^{108} \ll P/2$) and Z3
+     beta columns (eliminating `betaCol0`/`betaCol1` and 622 KB of scratch), 0-NTT `diagToCRTDispatch`, exact
+     2-prime CRT + branchless Garner mod `Q` ($Q - p_0 = 2356$) for short-vector dot products, division-free
+     `remPosQ` ($Q = 2^{50} + 565$), pulled-out `inv2`, and single-prime `p0`-NTT (`AcomNTT`) for `OpeningVerify`
+     and `computeNym`.
    - Prover statement cache (`NewProverStmtCache`, `ProveP2Cached`), cached credential verification hash
      (`verifiedCredHash`), and `DefaultProverLimit()` scaled to `GOMAXPROCS`.
-   - Strict canonical zero-copy DER (`unmarshalSignatureInto`) and canonical JSON (`unmarshalAuditInfoCanonicalInto`,
-     `unmarshalSignerInfoCanonical`) fast paths.
+   - Strict canonical zero-copy DER (`unmarshalSignatureInto`), SIMD `bytes.IndexByte`-accelerated canonical JSON
+     decoders (`scanJSONBase64` with explicit `\r`/`\n`/`\\` rejection), and pre-sized canonical JSON marshalers
+     (`marshalAuditInfoCanonical`, `marshalSignerInfoCanonical`).
 2. **amd64 Assembly (`internal/lnp/asm_amd64.s`, `internal/lnp/aes_amd64.s`)**:
-   - 52-bit Montgomery (`R = 2^52`) AVX-512IFMA kernels for forward/inverse NTT, fused `PolyToCRT`, batched dot-product
-     MAC (`crtPolyDotIFMA`), and P2 ECRT recombination.
-   - AVX-512 fused bitmask accumulation (`szAcc4RowsFromBitsAVX512`, `dotFromBitsAVX512`) with L1D cache tiling and
+   - 52-bit Montgomery (`R = 2^52`) AVX-512IFMA kernels for forward/inverse NTT, fused `PolyToCRT`, **lazy-reduced
+     104-bit `crtPolyDotIFMA`** (1 Montgomery reduction per ≤252 terms), and P2 ECRT recombination.
+   - **Register-resident 16-row tiled `szAcc4RowsBlockAVX512`** (16× less L1D traffic), `dotFromBitsAVX512`, and
      inline 4-block parallel AES-256-CTR (`aes256CTRBlocksNI`).
    - Runtime CPU feature dispatch via `golang.org/x/sys/cpu` with portable `purego` fallback.
-3. **AVX-to-SSE Stall & CV Stabilization (`ephem`, `pqidemix`, `internal/lnp`)**:
+3. **AVX-to-SSE Stall, Escape & CV Stabilization (`ephem`, `pqidemix`, `internal/lnp`)**:
    - Added `VZEROUPPER` (`ephem/vzeroupper_amd64.s`) after `cloudflare/circl` ML-DSA calls to prevent 70-cycle
      AVX-to-SSE transition stalls in `crypto/sha256.blockSHANI`.
-   - Made `RNG.Urandom` non-escaping so `urandomI64` and `szAccumulateZ3`/`Z4` perform zero heap allocations for working
-     buffers.
+   - Fixed `RNG` fallback escape (`rng.go`) and stack-buffered `ctxP2HashedInto`, `ctxSigHashedInto`,
+     `presCacheKeyDirect`, and `hashZ34` so `VerifyCold`/`MatchIdentityCold` drop from 38 → 8 allocs/op and
+     `KMIdentity` drops from 229 → 78 allocs/op.
    - Replaced `sync.Pool` with bounded GC-immune free-list channels (`verifyScratchCh`, `proveP2ScratchCh`,
      `auditDecodeScratchCh`) with explicit secret wiping (`clear(...)`) before reuse.
-   - Eliminated write-lock contention on `epkCache` hits (`!epkHit`), converted `KeyManager.closed` and
-     `presVerifier.closed` to `atomic.Bool`, and consolidated duplicate ML-DSA key expansions via
-     `ephem.KeyGenWithSigner` and `ephem.NewSignerChecked`.
+   - Replaced `container/list` + write-lock-on-hit LRU in `presCache` and `epkCache` with flat padded per-shard
+     second-chance CLOCK arrays (pure `RLock` on hit, zero pointer chasing), added a bounded **public-only**
+     `signerInfoCache` (verified by exact `bytes.Equal`, zero secrets cached), and shortened `secretMu.RLock` in
+     `openESK`/`sealESK` using a stack-wiped key copy.
 4. **Security Invariants Preserved**:
    - Identical cryptographic parameters and KAT bit-exactness across all profiles.
-   - Constant-time Gaussian rejection sampling preserved via branchless degree-13 `expNegUnit` (`< 2^-56` error).
-   - All secret-bearing buffers (`proveP2Scratch`, `RNG.rk`, `KeyManager.Close()`, `AuditInfo` openings in
-     `MatchIdentity`) are explicitly zeroized after use; no private keys are cached beyond the `Signer` lifetime.
+   - Constant-time Gaussian rejection sampling preserved via branchless degree-13 Estrin `expNegUnit` (`< 2^-56` error)
+     and full-table `cdfSampler155`.
+   - All secret-bearing buffers (`proveP2Scratch`, `RNG.rk`, `KeyManager.Close()`, stack `siKey` copies, `AuditInfo`
+     openings in `MatchIdentity`) are explicitly zeroized after use; no private keys or expanded AES round keys are
+     cached in `KeyManager`.

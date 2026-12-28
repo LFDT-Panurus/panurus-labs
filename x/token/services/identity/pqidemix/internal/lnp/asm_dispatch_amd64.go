@@ -51,6 +51,9 @@ func crtCombineP2IFMA(dst *Poly, r0, r1, r2 *[D]uint64, args *crtP2CombineArgs)
 func szAcc4RowsFromBitsAVX512(acc0, acc1, acc2, acc3 *int64, pBits, nBits *byte, s0, s1, s2, s3 int64, nbytes int)
 
 //go:noescape
+func szAcc4RowsBlockAVX512(acc0, acc1, acc2, acc3 *int64, pBitsBase, nBitsBase *byte, rowStride int, s0, s1, s2, s3 *int64, nrows, nbytes int)
+
+//go:noescape
 func dotFromBitsAVX512(sFlat *int64, pBits, nBits *byte, nbytes int) int64
 
 //go:noescape
@@ -82,6 +85,26 @@ func crtPolyDotAdd(acc *CRTPoly, a, b []CRTPoly) {
 	}
 	for i := range n {
 		CRTMulAdd(acc, &a[i], &b[i])
+	}
+}
+
+func crtPolyDotAdd2(acc *CRTPoly, a, b []CRTPoly) {
+	n := len(a)
+	if n == 0 {
+		return
+	}
+	if len(b) < n {
+		panic("lnp: crtPolyDotAdd2 slice length mismatch")
+	}
+	if useAVX512IFMA {
+		crtPolyDotIFMA(&acc[0], &a[0][0][0], &b[0][0][0], n, moduliPU[0], moduliMontPInvNeg52[0])
+		crtPolyDotIFMA(&acc[1], &a[0][1][0], &b[0][1][0], n, moduliPU[1], moduliMontPInvNeg52[1])
+
+		return
+	}
+	for i := range n {
+		crtPolyMAC(&acc[0], &a[i][0], &b[i][0], 0)
+		crtPolyMAC(&acc[1], &a[i][1], &b[i][1], 1)
 	}
 }
 
@@ -118,6 +141,32 @@ func szAcc4RowsFromBits(acc0, acc1, acc2, acc3 []int64, pBits, nBits []byte, s0,
 		return
 	}
 	szAcc4RowsFromBitsGeneric(acc0, acc1, acc2, acc3, pBits, nBits, s0, s1, s2, s3)
+}
+
+func szAcc4RowsBlock(acc0, acc1, acc2, acc3 []int64, bitsBlock []byte, rowStride, halfBytes, byteOff, chunk int, s0, s1, s2, s3 []int64) {
+	nrows := len(s0)
+	if nrows == 0 || chunk == 0 {
+		return
+	}
+	if useAVX512Core {
+		ncols := chunk * 8
+		if len(acc0) < ncols || len(acc1) < ncols || len(acc2) < ncols || len(acc3) < ncols ||
+			len(s1) < nrows || len(s2) < nrows || len(s3) < nrows ||
+			(nrows-1)*rowStride+halfBytes+byteOff+chunk > len(bitsBlock) {
+			panic("lnp: szAcc4RowsBlock slice length mismatch")
+		}
+		szAcc4RowsBlockAVX512(
+			&acc0[0], &acc1[0], &acc2[0], &acc3[0],
+			&bitsBlock[byteOff], &bitsBlock[halfBytes+byteOff], rowStride,
+			&s0[0], &s1[0], &s2[0], &s3[0], nrows, chunk,
+		)
+
+		return
+	}
+	for r := range nrows {
+		row := bitsBlock[r*rowStride : (r+1)*rowStride]
+		szAcc4RowsFromBitsGeneric(acc0, acc1, acc2, acc3, row[byteOff:byteOff+chunk], row[halfBytes+byteOff:halfBytes+byteOff+chunk], s0[r], s1[r], s2[r], s3[r])
+	}
 }
 
 func dotFromBits(sFlat []int64, pBits, nBits []byte) int64 {
@@ -158,6 +207,60 @@ func polyToCRTDispatch(dst *CRTPoly, src *Poly) {
 		return
 	}
 	polyToCRTGeneric(dst, src)
+}
+
+func polyToCRT2Dispatch(dst *CRTPoly, src *Poly) {
+	if useAVX512IFMA {
+		minP := min(ModuliP[0], ModuliP[1])
+		lo := -2 * minP
+		hi := 3 * minP
+		for j := range D {
+			if src[j] < lo || src[j] >= hi {
+				polyToCRT2Generic(dst, src)
+
+				return
+			}
+		}
+		nttForwardFromPolyIFMA(&dst[0], src, &nttFwdTables52[0])
+		nttForwardFromPolyIFMA(&dst[1], src, &nttFwdTables52[1])
+
+		return
+	}
+	polyToCRT2Generic(dst, src)
+}
+
+func diagToCRTDispatch(dst *CRTPoly, a, b int64) {
+	if useAVX512IFMA {
+		for pi := range 3 {
+			ft := &nttFwdTables52[pi]
+			p := ModuliP[pi]
+			pu := ft.P
+			// Convert a, b to 52-bit Montgomery domain: x * 2^52 mod p.
+			r1 := (uint64(1) << 52) % pu
+			aM := mulMod(modPos(a, p), r1, pu)
+			bM := mulMod(modPos(b, p), r1, pu)
+			// S1 = w1 * 2^52 mod p, so (S1 * bM * 2^-52) mod p = w1 * b * 2^52 mod p.
+			// Equivalently, since bM = b * 2^52, mulMod(modPos(b,p), S1, pu) == w1 * b * 2^52 mod p!
+			_ = bM
+			t := mulMod(modPos(b, p), ft.S1, pu)
+			u := int64(addMod(aM, t, pu)) //nolint:gosec // in [0, p)
+			v := int64(subMod(aM, t, pu)) //nolint:gosec // in [0, p)
+			d := &dst[pi]
+			for row := 0; row < D; row += 8 {
+				d[row+0] = u
+				d[row+1] = u
+				d[row+2] = u
+				d[row+3] = u
+				d[row+4] = v
+				d[row+5] = v
+				d[row+6] = v
+				d[row+7] = v
+			}
+		}
+
+		return
+	}
+	diagToCRTGeneric(dst, a, b)
 }
 
 func polyAddQDispatch(dst, a, b *Poly, q int64) {

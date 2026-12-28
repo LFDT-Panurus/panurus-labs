@@ -7,6 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 package lnp
 
 import (
+	"math"
 	"math/big"
 	"testing"
 
@@ -654,4 +655,100 @@ func TestRejOnetimeMatchesRejStandard(t *testing.T) {
 	r1.Urandom(tail1[:])
 	r2.Urandom(tail2[:])
 	assert.Equal(t, tail2, tail1)
+}
+
+func TestRemPosQ(t *testing.T) {
+	cases := []int64{
+		0, 1, -1,
+		Q - 1, Q, Q + 1,
+		-Q + 1, -Q, -Q - 1,
+		2*Q - 1, 2 * Q, -2 * Q,
+		256*Q - 1, -256 * Q,
+		(int64(1) << 62), -(int64(1) << 62),
+		math.MaxInt64, math.MinInt64,
+	}
+	for _, x := range cases {
+		got := remPosQ(x)
+		require.GreaterOrEqual(t, got, int64(0), "remPosQ(%d)", x)
+		assert.Equal(t, modPos(x, Q), uint64(got), "remPosQ(%d)", x) //nolint:gosec // got >= 0 verified above
+	}
+}
+
+func TestP0NTTDotToPolyModPMatchesSchoolbook(t *testing.T) {
+	var rng RNG
+	rng.Init([32]byte{0x42, 0x99}, 1)
+	defer rng.Wipe()
+
+	const cols = 1 + ComRho
+	for trial := range 25 {
+		var a [cols]Poly
+		var b [cols]Poly
+		var aNTT [cols][D]int64
+		var bNTT [cols][D]int64
+		for c := range cols {
+			for j := range D {
+				a[c][j] = int64(rng.UrandomU64()%uint64(ModP)) - (ModP-1)/2
+				if c == 0 {
+					b[c][j] = int64(rng.UrandomU64()%uint64(ModP)) - (ModP-1)/2
+				} else {
+					b[c][j] = int64(rng.UrandomU64()%5) - 2
+				}
+			}
+			PolyToP0NTT(&aNTT[c], &a[c])
+			PolyToP0NTT(&bNTT[c], &b[c])
+		}
+
+		var want, prod Poly
+		for c := range cols {
+			PolyMulModP(&prod, &a[c], &b[c])
+			for j := range D {
+				want[j] += prod[j]
+			}
+		}
+		PolyRedC(&want, &want, ModP)
+
+		var got Poly
+		P0NTTDotToPolyModP(&got, aNTT[:], bNTT[:])
+		assert.Equal(t, want, got, "trial %d", trial)
+	}
+}
+
+func TestCRTFromPoly2AndDiagToCRT(t *testing.T) {
+	var rng RNG
+	rng.Init([32]byte{0x77, 0x11}, 9)
+	defer rng.Wipe()
+
+	// Verify diagToCRTDispatch matches PolyToCRT(a + b*X^32) bit-for-bit.
+	for range 20 {
+		a := redC(int64(rng.UrandomU64()%uint64(Q)), Q)
+		b := redC(int64(rng.UrandomU64()%uint64(Q)), Q)
+		var p Poly
+		p[0] = a
+		p[D/2] = b
+		var want, got CRTPoly
+		PolyToCRT(&want, &p)
+		diagToCRTDispatch(&got, a, b)
+		assert.Equal(t, want, got)
+	}
+
+	// Verify 2-prime Garner CRTFromPoly2 matches 3-prime CRTFromPoly on short-vector products.
+	for range 20 {
+		var a, b [8]Poly
+		var aCRT, bCRT [8]CRTPoly
+		for i := range 8 {
+			for j := range D {
+				a[i][j] = redC(int64(rng.UrandomU64()%uint64(Q)), Q)
+				b[i][j] = int64(rng.UrandomU64()%uint64(1<<30)) - (1 << 29)
+			}
+			PolyToCRT(&aCRT[i], &a[i])
+			PolyToCRT(&bCRT[i], &b[i])
+		}
+		var acc3, acc2 CRTPoly
+		crtPolyDotAdd(&acc3, aCRT[:], bCRT[:])
+		crtPolyDotAdd2(&acc2, aCRT[:], bCRT[:])
+		var want, got Poly
+		CRTFromPoly(&want, &acc3)
+		CRTFromPoly2(&got, &acc2)
+		assert.Equal(t, want, got)
+	}
 }

@@ -65,10 +65,11 @@ var ErrInvalid = errors.New("prover: invalid input")
 var errCleared = errors.Wrap(ErrInvalid, "object was cleared")
 
 type schemePP struct {
-	AR   [8][16]lnp.Poly
-	AM   [8][NAttrs]lnp.Poly
-	ATAU [8][8]lnp.Poly
-	Acom [lnp.ComRows][1 + lnp.ComRho]lnp.Poly
+	AR      [8][16]lnp.Poly
+	AM      [8][NAttrs]lnp.Poly
+	ATAU    [8][8]lnp.Poly
+	Acom    [lnp.ComRows][1 + lnp.ComRho]lnp.Poly
+	AcomNTT [lnp.ComRows][1 + lnp.ComRho][lnp.D]int64
 }
 
 var (
@@ -133,6 +134,7 @@ func initSchemePP() *schemePP {
 			dom := (uint64(1) << 32) | uint64(i*comCols+j)
 			lnp.PolyUrandom(&pp.Acom[i][j], lnp.ModP, lnp.LogModP, comSeed, dom)
 			lnp.PolyRedC(&pp.Acom[i][j], &pp.Acom[i][j], lnp.ModP)
+			lnp.PolyToP0NTT(&pp.AcomNTT[i][j], &pp.Acom[i][j])
 		}
 	}
 
@@ -179,22 +181,18 @@ func l2SqrWithin(polys []lnp.Poly, bound uint64) bool {
 
 func computeNym(dst *[lnp.ComRows]lnp.Poly, a *lnp.Poly, rho *[lnp.ComRho]lnp.Poly) {
 	pp := getSchemePP()
-	var prod lnp.Poly
+	var vecNTT [1 + lnp.ComRho][lnp.D]int64
 	defer func() {
-		clear(prod[:])
-		runtime.KeepAlive(&prod)
+		clear(vecNTT[:])
+		runtime.KeepAlive(&vecNTT)
 	}()
 
+	lnp.PolyToP0NTT(&vecNTT[0], a)
+	for c := range lnp.ComRho {
+		lnp.PolyToP0NTT(&vecNTT[1+c], &rho[c])
+	}
 	for i := range lnp.ComRows {
-		var acc lnp.Poly
-		lnp.PolyMulModP(&acc, &pp.Acom[i][0], a)
-		for c := range lnp.ComRho {
-			lnp.PolyMulModP(&prod, &pp.Acom[i][1+c], &rho[c])
-			for k := range lnp.D {
-				acc[k] += prod[k]
-			}
-		}
-		lnp.PolyRedC(&dst[i], &acc, lnp.ModP)
+		lnp.P0NTTDotToPolyModP(&dst[i], pp.AcomNTT[i][:], vecNTT[:])
 	}
 }
 

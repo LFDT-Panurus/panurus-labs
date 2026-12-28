@@ -9,7 +9,6 @@ package pqidemix
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/anoncreds"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ephem"
@@ -62,7 +61,7 @@ type AuditInfo struct {
 
 // Bytes serializes the audit info.
 func (a *AuditInfo) Bytes() ([]byte, error) {
-	return json.Marshal(a)
+	return marshalAuditInfoCanonical(a)
 }
 
 // EnrollmentID returns the enrollment id.
