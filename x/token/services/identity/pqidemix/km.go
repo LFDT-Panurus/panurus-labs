@@ -405,8 +405,8 @@ func NewKeyManager(conf *Config, keystore idriver.Keystore, identityStore Identi
 	defer func() {
 		if !ok {
 			des.Close()
-			clear(km.usk)
-			clear(km.siKey)
+			wipeBytes(km.usk)
+			wipeBytes(km.siKey)
 		}
 	}()
 	if conf.Signer == nil {
@@ -425,7 +425,7 @@ func NewKeyManager(conf *Config, keystore idriver.Keystore, identityStore Identi
 		if err := keystore.Get(keystorePrefix+hex.EncodeToString(conf.Signer.Ski), &secret); err != nil {
 			return nil, errors.Wrapf(err, "failed to retrieve the wallet secret with ski [%s]", hex.EncodeToString(conf.Signer.Ski))
 		}
-		defer clear(secret)
+		defer wipeBytes(secret)
 	default:
 		logger.Debugf("pqidemix config [%s] has no secret, it will be considered remote", conf.Name)
 		ok = true
@@ -498,8 +498,8 @@ func (k *KeyManager) Close() {
 	// waits for any in-flight secret readers before wiping usk and siKey
 	k.secretMu.Lock()
 	k.secretClosed = true
-	clear(k.usk)
-	clear(k.siKey)
+	wipeBytes(k.usk)
+	wipeBytes(k.siKey)
 	k.secretMu.Unlock()
 	if k.siCache != nil {
 		k.siCache.clear()
@@ -514,7 +514,7 @@ func (k *KeyManager) isClosed() bool {
 func (k *KeyManager) sealESK(ad, seed []byte) ([]byte, error) {
 	var keyBuf [signerInfoKeyLen]byte
 	defer func() {
-		clear(keyBuf[:])
+		wipeBytes(keyBuf[:])
 		runtime.KeepAlive(&keyBuf)
 	}()
 	k.secretMu.RLock()
@@ -532,7 +532,7 @@ func (k *KeyManager) sealESK(ad, seed []byte) ([]byte, error) {
 func (k *KeyManager) openESK(ad, enc []byte) ([]byte, error) {
 	var keyBuf [signerInfoKeyLen]byte
 	defer func() {
-		clear(keyBuf[:])
+		wipeBytes(keyBuf[:])
 		runtime.KeepAlive(&keyBuf)
 	}()
 	k.secretMu.RLock()
@@ -603,7 +603,7 @@ func (k *KeyManager) Identity(ctx context.Context, auditInfo []byte) (*idriver.I
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to generate ephemeral keypair")
 	}
-	defer clear(seed)
+	defer wipeBytes(seed)
 	signerOwned := false
 	defer func() {
 		if !signerOwned {
@@ -703,8 +703,8 @@ func (k *KeyManager) eidRHCommitments(auditInfo []byte) (*anoncreds.Commitment, 
 		return nil, nil, errors.Wrap(err, "failed to deserialize the passed audit info")
 	}
 	defer func() {
-		clear(ai.OpeningEID)
-		clear(ai.OpeningRH)
+		wipeBytes(ai.OpeningEID)
+		wipeBytes(ai.OpeningRH)
 	}()
 	if ai.EID != k.conf.Signer.EnrollmentID {
 		return nil, nil, errors.New("the passed audit info is for another enrollment id")
@@ -848,7 +848,7 @@ func (k *KeyManager) deserializeSigner(ctx context.Context, raw []byte) (*Signer
 	if err != nil {
 		return nil, err
 	}
-	defer clear(seed)
+	defer wipeBytes(seed)
 
 	es, err := ephem.NewSignerChecked(parsed.ephemAlgID, seed, parsed.epk)
 	if err != nil {

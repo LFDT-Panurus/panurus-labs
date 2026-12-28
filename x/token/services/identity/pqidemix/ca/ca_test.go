@@ -11,16 +11,18 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ca"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ca/cissuer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/anoncreds"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ca"
 )
 
 func TestNewIssuerKeyAndReadWrite(t *testing.T) {
-	isk, ipk := ca.NewIssuerKey()
-	assert.Len(t, isk, cissuer.SecKeyLen)
-	assert.Len(t, ipk, cissuer.PubKeyLen)
+	isk, ipk, err := ca.NewIssuerKey()
+	require.NoError(t, err)
+	assert.Len(t, isk, anoncreds.PrivKeyLen)
+	assert.Len(t, ipk, anoncreds.PubKeyLen)
 
 	dir := t.TempDir()
 	require.NoError(t, ca.WriteIssuerKeys(dir, isk, ipk))
@@ -29,6 +31,9 @@ func TestNewIssuerKeyAndReadWrite(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, isk, gotSK)
 	assert.Equal(t, ipk, gotPK)
+
+	// Swapped (ipk, isk) must be rejected by WriteIssuerKeys.
+	require.Error(t, ca.WriteIssuerKeys(t.TempDir(), ipk, isk))
 
 	// Writing with nil sk only writes the public key.
 	pubOnlyDir := t.TempDir()
@@ -41,7 +46,8 @@ func TestNewIssuerKeyAndReadWrite(t *testing.T) {
 }
 
 func TestIssueSignerConfigAndFiles(t *testing.T) {
-	isk, ipk := ca.NewIssuerKey()
+	isk, ipk, err := ca.NewIssuerKey()
+	require.NoError(t, err)
 
 	signer, err := ca.IssueSignerConfig(isk, ipk, "org1", "member", "alice", "rh-001")
 	require.NoError(t, err)
@@ -53,7 +59,7 @@ func TestIssueSignerConfigAndFiles(t *testing.T) {
 	assert.Equal(t, "alice", signer.EnrollmentID)
 	assert.Equal(t, "rh-001", signer.RevocationHandle)
 	assert.NotEmpty(t, signer.Cred)
-	assert.Greater(t, len(signer.Sk), cissuer.AttrLen)
+	assert.Greater(t, len(signer.Sk), anoncreds.AttrLen)
 
 	dir := t.TempDir()
 	require.NoError(t, ca.WriteIssuerKeys(dir, nil, ipk))
@@ -74,7 +80,8 @@ func TestIssueSignerConfigAndFiles(t *testing.T) {
 }
 
 func TestIssueSignerConfigWithAlg(t *testing.T) {
-	isk, ipk := ca.NewIssuerKey()
+	isk, ipk, err := ca.NewIssuerKey()
+	require.NoError(t, err)
 
 	signer, err := ca.IssueSignerConfigWithAlg(isk, ipk, ca.Profile128, ca.AlgMLDSA44, "org2", "admin", "bob", "rh-002")
 	require.NoError(t, err)
@@ -82,7 +89,7 @@ func TestIssueSignerConfigWithAlg(t *testing.T) {
 	assert.Equal(t, ca.Profile128, signer.ProfileID)
 	assert.Equal(t, ca.AlgMLDSA44, signer.EphemAlgID)
 	assert.NotEmpty(t, signer.Cred)
-	assert.Greater(t, len(signer.Sk), cissuer.AttrLen)
+	assert.Greater(t, len(signer.Sk), anoncreds.AttrLen)
 
 	// Invalid profile ID and algorithm ID must fail.
 	_, err = ca.IssueSignerConfigWithAlg(isk, ipk, 0x99, ca.AlgMLDSA65, "org2", "admin", "bob", "rh-002")

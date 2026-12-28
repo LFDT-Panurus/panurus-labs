@@ -8,7 +8,7 @@ SPDX-License-Identifier: Apache-2.0
 // bit-exact with liblazer.a for the pqidemix P2 Profile128 parameters.
 package lnp
 
-// Ring and compression parameters for P2 (Profile128, pqidemix_params.h).
+// Ring and compression parameters for P2 (Profile128, internal/lnp/params/pqidemix_p2_params.py).
 const (
 	// D is the cyclotomic ring degree (X^D + 1).
 	D = 64

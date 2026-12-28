@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/anoncreds"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ephem"
@@ -119,11 +120,15 @@ func NewConfigFromRaw(ipk []byte, raw []byte) (*Config, error) {
 	// the raw configuration is machine-written (Marshal), but may come from
 	// configuration files: strict, not canonical
 	if err := strictUnmarshal(raw, conf); err != nil {
+		if conf.Signer != nil {
+			wipeBytes(conf.Signer.Sk)
+		}
+
 		return nil, errors.Wrap(err, "failed to unmarshal configuration")
 	}
 	if err := conf.validate(ipk); err != nil {
 		if conf.Signer != nil {
-			clear(conf.Signer.Sk)
+			wipeBytes(conf.Signer.Sk)
 		}
 
 		return nil, err
@@ -205,16 +210,18 @@ func newConfigWithIPK(ipk []byte, dir string, ignoreVerifyOnlyWallet bool) (*Con
 
 		return conf, nil
 	}
-	defer clear(raw)
+	defer wipeBytes(raw)
 	signer := &SignerConfig{}
 	if err := strictUnmarshal(raw, signer); err != nil {
+		wipeBytes(signer.Sk)
+
 		return nil, errors.Wrapf(err, "failed to unmarshal signer config at [%s]", path)
 	}
 	conf.ProfileID = signer.ProfileID
 	conf.EphemAlgID = signer.EphemAlgID
 	conf.Signer = signer
 	if err := conf.validate(ipk); err != nil {
-		clear(signer.Sk)
+		wipeBytes(signer.Sk)
 
 		return nil, err
 	}
@@ -273,13 +280,21 @@ func WriteSignerConfig(dir string, signer *SignerConfig, full bool) error {
 	if err != nil {
 		return errors.Wrap(err, "failed to marshal signer config")
 	}
-	defer clear(raw)
+	defer wipeBytes(raw)
 
 	return writeFile(filepath.Join(dir, ConfigDirUser, name), raw)
 }
 
-// WriteIssuerKeys writes the issuer key pair to dir/msp.
+// WriteIssuerKeys writes the issuer key pair to dir/msp after validating key
+// lengths and public key structure. If sk is empty, only the issuer public key
+// is written.
 func WriteIssuerKeys(dir string, sk, pk []byte) error {
+	if len(pk) != anoncreds.PubKeyLen || !anoncreds.PubKeyOK(pk) {
+		return errors.Errorf("invalid issuer public key (len %d, expected %d)", len(pk), anoncreds.PubKeyLen)
+	}
+	if len(sk) != 0 && len(sk) != anoncreds.PrivKeyLen {
+		return errors.Errorf("invalid issuer secret key length [%d], expected [%d]", len(sk), anoncreds.PrivKeyLen)
+	}
 	if err := writeFile(filepath.Join(dir, ExtraPathElement, ConfigFileIssuerPublicKey), pk); err != nil {
 		return err
 	}
@@ -290,18 +305,31 @@ func WriteIssuerKeys(dir string, sk, pk []byte) error {
 	return writeFile(filepath.Join(dir, ExtraPathElement, ConfigFileIssuerSecretKey), sk)
 }
 
-// ReadIssuerKeys reads the issuer key pair from dir/msp.
+// ReadIssuerKeys reads and validates the issuer key pair from dir/msp.
 func ReadIssuerKeys(dir string) (sk, pk []byte, err error) {
 	pk, err = readFile(filepath.Join(dir, ExtraPathElement, ConfigFileIssuerPublicKey))
 	if err != nil {
 		return nil, nil, err
 	}
+	if len(pk) != anoncreds.PubKeyLen || !anoncreds.PubKeyOK(pk) {
+		return nil, nil, errors.Errorf("invalid issuer public key at [%s] (len %d, expected %d)", dir, len(pk), anoncreds.PubKeyLen)
+	}
 	sk, err = readFile(filepath.Join(dir, ExtraPathElement, ConfigFileIssuerSecretKey))
 	if err != nil {
 		return nil, nil, err
 	}
+	if len(sk) != anoncreds.PrivKeyLen {
+		wipeBytes(sk)
+
+		return nil, nil, errors.Errorf("invalid issuer secret key length [%d] at [%s], expected [%d]", len(sk), dir, anoncreds.PrivKeyLen)
+	}
 
 	return sk, pk, nil
+}
+
+func wipeBytes(b []byte) {
+	clear(b)
+	runtime.KeepAlive(b)
 }
 
 func readFile(path string) ([]byte, error) {
@@ -351,6 +379,11 @@ func writeFile(path string, raw []byte) error {
 		_ = tmp.Close()
 
 		return errors.Wrapf(err, "failed to write [%s]", tmpPath)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+
+		return errors.Wrapf(err, "failed to sync [%s]", tmpPath)
 	}
 	if err := tmp.Close(); err != nil {
 		return errors.Wrapf(err, "failed to close [%s]", tmpPath)

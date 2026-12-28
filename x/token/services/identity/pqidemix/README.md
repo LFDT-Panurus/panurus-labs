@@ -4,10 +4,10 @@ A `membership.KeyManager` / `KeyManagerProvider` / `Deserializer` implementing
 post-quantum Idemix-equivalent anonymous credentials for Panurus owner wallets.
 Identity type `pqidemix` (8), defined in `km.go` (not reserved in core Panurus).
 
-Status: **experimental**. This module is **100% pure Go + Go-Asm (`CGO_ENABLED=0`)**
-and registered in `GO_MODULES` (no C compiler or `liblazer.a` required for wallets,
-verifiers, or auditors). The offline Falcon-512 issuer CA lives in its own
-sub-module [`x/token/services/identity/pqidemix/ca`](ca/). Leaves
+Status: **experimental**. The entire module — including wallets, verifiers,
+auditors, and the offline Falcon-512 issuer CA in [`ca/`](ca/) — is **100% pure
+Go + Go-Asm (`CGO_ENABLED=0`)** and registered in `GO_MODULES` (no C compiler or
+`liblazer.a` required anywhere). Leaves
 [`x/token/services/identity/lazer`](../lazer/README.md) unmodified as the measured
 baseline.
 
@@ -19,9 +19,9 @@ Documentation:
 
 ## Design
 
-- **One-time blind Falcon-512 issuance:** Alice enrolls once with the offline
-  Issuer CA (`pqidemix/ca`) for 5 attributes (`usk`, `OU`, `EID`, `RH`, `role`)
-  and generates unlimited unlinkable pseudonyms offline in pure Go.
+- **One-time blind Falcon-512 issuance:** Alice enrolls once with the pure-Go
+  offline Issuer CA (`pqidemix/ca`) for 5 attributes (`usk`, `OU`, `EID`, `RH`,
+  `role`) and generates unlimited unlinkable pseudonyms offline in pure Go.
 - **Pseudonymous identity (`nymEID`, 337 B):** Hardened Ajtai commitment
   (`k=3, rho_cols=11, bnd_rho=41`) to `H(EID)`.
 - **Sub-millisecond ephemeral signing (`ML-DSA-65`, FIPS 204):** `Identity()`
@@ -52,24 +52,27 @@ Documentation:
 - `prover.go` — `ProverLimiter`
 - `strictjson.go` — strict/canonical JSON decoding
 - `ephem/` — ephemeral ML-DSA-65 / ML-DSA-44 wrapper (`cloudflare/circl`)
-- `internal/lnp/` — pure-Go + Go-Asm LNP/ABDLOP lattice core (`CGO_ENABLED=0`)
+- `internal/falcon512/` — pure-Go constant-time (`FALCON_FPEMU`) Falcon-512 keygen, keycheck, and preimage sampling
+- `internal/lnp/` — pure-Go + Go-Asm LNP/ABDLOP lattice core (`P1`/`P2` prove & verify, `CGO_ENABLED=0`)
 - `prover/` — pure-Go P1/P2 prover, commitments, and credential verification
 - `verifier/` — pure-Go P2 verifier, read-only `StmtCache`, and opening verification
-- `anoncreds/` — pure-Go facade delegating to `prover` and `verifier`
-- `testdata/kat_credentials.json` — pre-issued KAT credentials for `CGO_ENABLED=0` tests
-- `ca/` — offline Falcon-512 Issuer CA sub-module (key generation & blind issuance, cgo)
+- `anoncreds/` — pure-Go facade (`Issuer`, `User`, `Commitment`, `Verifier`, `StmtCache`)
+- `ca/` — pure-Go offline Falcon-512 Issuer CA package and `cmd/pqidemixgen` CLI
+- `testdata/kat_credentials.json` — pre-issued C-reference KAT credentials for wire-compatibility tests
 
 ## Building and testing
 
 From `x/token/services/identity/pqidemix`:
 
 ```
-CGO_ENABLED=0 go test -race ./...
+CGO_ENABLED=0 go test -count=1 ./...
+go test -race -count=1 ./...
 CGO_ENABLED=0 go test -bench=BenchmarkPQIdemix -benchmem .
 ```
 
 Or from the repository root (included in `GO_MODULES`):
 
 ```
+make pqidemix-test
 make unit-tests-race
 ```

@@ -40,6 +40,7 @@ func (r *RNG) Wipe() {
 	clear(r.rk[:])
 	clear(r.ctr[:])
 	clear(r.buf[:])
+	runtime.KeepAlive(r)
 	r.dom = 0
 	r.ctrLo = 0
 	r.inited = false

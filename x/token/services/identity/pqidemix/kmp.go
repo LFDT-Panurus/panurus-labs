@@ -74,7 +74,7 @@ func (p *KeyManagerProvider) Get(ctx context.Context, identityConfig *driver.Ide
 	// Always clear any wallet secret loaded into conf, even if NewKeyManager fails.
 	defer func() {
 		if conf.Signer != nil {
-			clear(conf.Signer.Sk)
+			wipeBytes(conf.Signer.Sk)
 			conf.Signer.Sk = nil
 		}
 	}()
@@ -86,7 +86,7 @@ func (p *KeyManagerProvider) Get(ctx context.Context, identityConfig *driver.Ide
 
 	// finalize identity configuration: keep only the SKI, never the secret
 	if conf.Signer != nil {
-		clear(conf.Signer.Sk)
+		wipeBytes(conf.Signer.Sk)
 		conf.Signer.Sk = nil
 	}
 	raw, err := conf.Marshal()

@@ -49,6 +49,11 @@ const (
 // signerInfoKeyLen is the length of the AES-256-GCM key of the signer infos.
 const signerInfoKeyLen = 32
 
+// HashAttr maps a string value of the attribute idx to its 32-byte encoding.
+func HashAttr(idx uint32, v string) []byte {
+	return hashAttr(idx, v)
+}
+
 // hashAttr maps a string value of the attribute idx to its 32 byte encoding.
 func hashAttr(idx uint32, v string) []byte {
 	h := sha256.New()

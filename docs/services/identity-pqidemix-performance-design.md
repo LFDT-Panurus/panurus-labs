@@ -1,6 +1,6 @@
 # Few-Millisecond, High-Security Post-Quantum Anonymous Credentials for Panurus
 
-**Status:** Implemented (Stage C3 — pure-Go + Go-Asm runtime in `GO_MODULES`, `CGO_ENABLED=0`, with AVX-512IFMA/VAES on `amd64` and NTT/INTT asm on `arm64`; offline Falcon-512 cgo CA in `x/token/services/identity/pqidemix/ca`; Stage B formal/straight-line `P1` work remains open)  
+**Status:** Implemented (Stage C4 — 100% pure-Go + Go-Asm module in `GO_MODULES`, `CGO_ENABLED=0`, including pure-Go constant-time `FALCON_FPEMU` Falcon-512 CA & `P1` verifier in `x/token/services/identity/pqidemix/ca`, AVX-512IFMA/VAES on `amd64`, and NTT/INTT asm on `arm64`; Stage B formal/straight-line `P1` work remains open)  
 **Target module:** `x/token/services/identity/pqidemix` *(independent pure-Go module; leaves [`x/token/services/identity/lazer`](../../x/token/services/identity/lazer/README.md) unmodified as the measured baseline)*  
 **Related documentation:** [PQIdemix Performance Evaluation](identity-pqidemix-performance-evaluation.md) · [PQIdemix Kestrel Feasibility](identity-pqidemix-kestrel-feasibility.md) · [Lazer: post-quantum anonymous identities](identity-lazer.md) · [The Lazer Anonymous Credential Scheme](identity-lazer-anoncreds.md) · [Local patches to lazer](identity-lazer-patches.md)
 
@@ -12,7 +12,7 @@
 2. **Few-millisecond `Sign` and `Verify` latency** (wire/proof size matters less in Panurus).
 3. **Alice key recovery:** If Alice loses her wallet key, she obtains a new credential (with a new revocation handle `rh'`) for the **same `EID`** and spends her existing tokens owned by `nymEID`.
 4. **Revocation compatibility:** Carry the current revocation-handle (`RH`) model—the auditor extracts `RH` from `AuditInfo` and checks it against a revocation list (with explicit spend-binding prerequisites documented in [§3.2](#32-alice-key-recovery-revocation-and-trust-tradeoffs)), while keeping the identity/presentation extensible for an optional verifier-side revocation proof in the future.
-5. **Honest PQ security & pure-Go runtime:** Build `pqidemix` as a standalone pure-Go + Go-Asm module (`CGO_ENABLED=0`) independent from `lazer`, isolating the offline Falcon-512 cgo CA in `x/token/services/identity/pqidemix/ca`.
+5. **Honest PQ security & pure-Go runtime:** Build `pqidemix` (including its offline Falcon-512 Issuer CA in `x/token/services/identity/pqidemix/ca`) as a single standalone pure-Go + Go-Asm module (`CGO_ENABLED=0`) independent from `lazer`.
 
 ---
 
@@ -239,18 +239,17 @@ Given public inputs `ipk` (Issuer CA public key), `nymEID` (337 B on-ledger toke
 
 ## 4. Implemented `Profile128` Parameter Set & Runtime Architecture
 
-| Component | Implemented Parameter (`internal/lnp/params.go`, `ca/cissuer/pqidemix_params.h`) | Core-SVP Security (C / Q) | Notes |
+| Component | Implemented Parameter (`internal/lnp/params.go`, `internal/lnp/params_p1.go`) | Core-SVP Security (C / Q) | Notes |
 |---|---|---|---|
 | **Issuer CA (Global Floor)** | Falcon-512 (`p=12289, d=512`) | **~120C / 109Q** *(single-forgery $\text{NTRU-ISIS}^{\mathcal{O}}$)*; **~96C / 87Q** *(non-interactive $2\beta$ diff)* | Honest global floor of `Profile128`; see [§5](#5-open-issue-1-formal-unforgeability-of-fixed-mathbfc_0) |
 | **Nym Commitment `A_com`** | `k = 3`, `rho_cols = 11`, $\boldsymbol\rho \leftarrow U([-2, 2])$, `bnd_rho = 41` (`NymLen = 337 B`, `OpeningLen = 1,233 B`) | Binding **~141C / 128Q**, ISIS **~212C / 192Q**, M-LWE Hiding **~142C / 129Q** *(computational only)* | Replaces `lazer`'s `k=2, rho_cols=8` (78C/71Q) |
-| **`P1` & `P2` Proof Systems** | `DELTA = 1.0036` (`popen` removed); `P2`: 2 nyms (`14` rows, `m1=67, m1ext=76, Z=9`), `kmsis = 25, m2 = 76`, `log2(q) = 51`, `ProofLen = 38,722 B` (`MaxProofLen = 46,467 B`) | **~135C / 123Q** *(CN11)* | Bit-exact with `pqidemix/ca` C reference (`ca/patches/0000-0013`) |
+| **`P1` & `P2` Proof Systems** | `DELTA = 1.0036` (`popen` removed); `P2`: 2 nyms (`14` rows, `m1=67, m1ext=76, Z=9`), `kmsis = 25, m2 = 76`, `log2(q) = 51`, `ProofLen = 38,722 B` (`MaxProofLen = 46,467 B`) | **~135C / 123Q** *(CN11)* | Bit-exact with `lazer` C reference (patches `0000-0013`) |
 | **Rejection Sampling** | `Log2Stdev1 = 23, Log2Stdev2 = 14, Log2Stdev3 = 18, Log2Stdev4 = 29` (with patch 0010 `rej_onetime`) | **`~1.04×` (`z3/z4`) + `~3.96×` (`quad`, incl. `RejOnetime`'s `1/2` sign check)** *(vs ~12.6× in `lazer`)* | Pure-Go prover uses branchless degree-13 `expNegUnit` (`< 2^-56` error), constant-time AVX-512/generic `cdfScan155`, and branchless `dotFloat64`/`gaussian155`/`RejOnetime` (no secret-dependent early exit); 128-bit fixed-point rejection (replacing 53-bit `float64` `math.Log`/`math.Exp`) + `dudect` gating remain open hardening |
 | **Ephemeral Signer** | **ML-DSA-65** (FIPS 204, `ephemAlgID = 0x01`) | **~180C / 165Q** (NIST L3) | **Measured:** 0.281 ms `Sign` / 0.038 ms raw `Verify` |
 
 **Module & Runtime Architecture (`CGO_ENABLED=0`):**
 
-- **Pure-Go runtime (`x/token/services/identity/pqidemix`, in `GO_MODULES`):** Implements `KeyManager`, `KeyManagerProvider`, `Deserializer`, `AuditInfoDeserializer`, `ephem` (ML-DSA-65/44 via `cloudflare/circl`), `prover` (P1/P2 + `ProverStmtCache`), `verifier` (P2 + read-only `StmtCache`), and `internal/lnp` (pure-Go + `amd64` AVX-512IFMA / AES-NI assembly with runtime CPU dispatch and `-tags=purego` portable fallback).
-- **Offline Issuer CA (`x/token/services/identity/pqidemix/ca`, in `TIDY_GO_MODULES`):** Isolates the Falcon-512 cgo issuer (`NewIssuerKey`, `IssueSignerConfig`, `cmd/pqidemixgen`) so wallets, verifiers, and auditors require no C compiler or `liblazer.a`.
+- **Pure-Go module (`x/token/services/identity/pqidemix`, in `GO_MODULES`):** Implements `KeyManager`, `KeyManagerProvider`, `Deserializer`, `AuditInfoDeserializer`, `ephem` (ML-DSA-65/44 via `cloudflare/circl`), `prover` (`P1`/`P2` + `ProverStmtCache`), `verifier` (`P2` + read-only `StmtCache`), `anoncreds` (including `Issuer` and `IssuerKeygen`), `internal/falcon512` (pure-Go constant-time `FALCON_FPEMU` Falcon-512 keygen/keycheck/preimage-sampling), `internal/lnp` (pure-Go + `amd64` AVX-512IFMA/VAES + `arm64` NTT/INTT assembly with runtime CPU dispatch and `-tags=purego` portable fallback), and the offline Issuer CA (`ca` + `ca/cmd/pqidemixgen`). Zero C compiler or `liblazer.a` required anywhere.
 - **Low-level optimizations:** Detailed in [PQIdemix Performance Evaluation §7](identity-pqidemix-performance-evaluation.md#7-summary-of-optimizations-security-invariants).
 
 ---
@@ -279,10 +278,11 @@ Given public inputs `ipk` (Issuer CA public key), `nymEID` (337 B on-ledger toke
 
 | Stage | Status | Scope & Outcomes |
 |---|---|---|
-| **Phase 0: Parameter & Codegen Gate** | **Done** | Generated `Profile128` parameters (`k=3, rho_cols=11, bnd_rho=41`, `DELTA=1.0036`, `kmsis=25, m2=76, log2(q)=51`, `ProofLen=38,722 B`, `~1.04×` `z3/z4` + `~3.96×` `quad` restarts) in `ca/cissuer/pqidemix_params.h` and `internal/lnp/params.go`. |
+| **Phase 0: Parameter & Codegen Gate** | **Done** | Generated `Profile128` parameters (`k=3, rho_cols=11, bnd_rho=41`, `DELTA=1.0036`, `kmsis=25, m2=76, log2(q)=51`, `ProofLen=38,722 B`, `~1.04×` `z3/z4` + `~3.96×` `quad` restarts) in `internal/lnp/params.go`, `internal/lnp/params_p1.go`, and `internal/lnp/params/pqidemix_p{1,2}_params.py` (superseding the initial C header in Stage C4). |
 | **Stage A: `pqidemix` Protocol & Module** | **Done** | Created independent module `x/token/services/identity/pqidemix` (leaving `lazer` untouched), wired ML-DSA-65 (`ephemAlgID` allowlist), Option 1 key recovery, synchronized `KeyManager.Close()` secret wiping, bounded `presCache` CLOCK cache, parser fuzzers (`FuzzDeserializers`, `FuzzDeserializeAuditInfo`, `FuzzSignerInfoDecode`) in nightly CI, and `TestAliceKeyRecovery` / `TestAuditorCannotSign`. |
 | **Stage C1–C2: Pure-Go + Asm Runtime & `pqidemix/ca` Split** | **Done** | Ported `Verifier` and `User` (`P1`/`P2`) to pure Go + `amd64` AVX-512IFMA / AES-NI (`StmtCache`, `ProverStmtCache`, GC-immune scratch pools), isolated Falcon-512 cgo CA in `x/token/services/identity/pqidemix/ca`, moved `pqidemix` into `GO_MODULES` (`CGO_ENABLED=0`). Stage C2 Sapphire Rapids: `VerifyCold` 2.22 ms (14,404/s), `Identity` 10.3–11.6 ms (2,783/s), `Sign` 285 µs (97,163/s). |
 | **Stage C3: VAES, `CRTAuto`, Prover 2-Prime CRT, ARM64 NTT & Constant-Time Hardening** | **Done** | Added 16-block VAES (`aes256CTRBlocksVAES`), 4-byte-unrolled `szAcc4RowsBlockAVX512`, `CRTAuto` (0-NTT automorphism), 0-`DIVQ` `CRTFromPoly2`/`diagToCRTDispatch`, word-level `Grandom3`, AVX-512 `cdfScan155AVX512`, prover 2-prime CRT + double-NTT/round-trip elision, early `z21` norm check, branchless `dotFloat64`/`gaussian155`/`RejOnetime`, pre-encoded DER prefix + `SignTo`, and `arm64` NTT/INTT asm + zero-alloc RNG fallback. **Measured Sapphire Rapids:** `VerifyCold` **1.69 ms** (**18,515/s**, CV 2.4% at 1w), `MatchIdentityCold` **1.61 ms** (**19,668/s**, CV 4.2% at 32w), `Identity` **8.89 ms** (**3,370/s**), `Sign` **281 µs** (**99,032/s**). **Measured M1 Max (`arm64`):** `VerifyCold` 11.5 → **4.67 ms** (**2.46×**), `Identity` 43.8 → **18.3 ms** (**2.39×**). |
+| **Stage C4: Pure-Go Constant-Time Falcon-512 CA & `VerifyP1`** | **Done** | Ported Falcon-512 (`logn=9`) keygen, hardened keypair check (`f*G - g*F = q` over $\mathbb{Z}$), and preimage sampling using constant-time `FALCON_FPEMU` (`internal/falcon512`), added pure-Go `VerifyP1` (`internal/lnp/verify_p1.go`) and `anoncreds.Issuer`, merged `ca/` into the `pqidemix` Go module, removed all cgo/`liblazer.a`/patches, and added `amd64`+`arm64` `CGO_ENABLED=0` + `-race` CI gating. |
 | **Stage B: Close Open Issue #1** | **Open** | 1. Design & implement straight-line extractable `P1` with **CRS `pk_enc`** and malicious-prover-safe verifiable encryption (0% `Verify` cost).<br>2. Write formal $\text{NTRU-ISIS}^{\mathcal{O}}$ proof doc, write the classical-ROM weak-SSE proof for `P2` (Hybrid-1 M-LWE + Hybrid-2 Round-4 rewinding & Rounds 1–3 union bound), and correct `identity-lazer-anoncreds.md §10.1`.<br>3. Decide whether `Profile256-F1024` (Falcon-1024, `228C/207Q` $2\beta$ diff) is required. |
 
 ---
@@ -296,7 +296,7 @@ Items intentionally deferred out of Stage A–C so the core design stays focused
 3. **Optional Threshold / Recovery-Custodian `EncOpeningEID` (Option 2):** For deployments that cannot accept Option 1's loss of per-pseudonym unstealability against a malicious Issuer or lack Auditor-side `sig.NymRH` enforcement, encrypt `opening_eid` to an independent recovery key/custodian alongside a lightweight linear Schnorr `EIDProof` (< 0.5 ms).
 4. **Transaction-Level `pres` Amortization:** Send `pres` once per transaction when multiple inputs/signatures share a pseudonym, reducing marginal signatures to ML-DSA-65 only (~3.3 KiB, 0.038 ms verify).
 5. **Formal Proof, Constant-Time Hardening & QROM Tracking:** Commission/publish an external review of the fixed-`c0` $\text{NTRU-ISIS}^{\mathcal{O}}$ and classical-ROM weak-SSE (`P2`) reductions, add 128-bit fixed-point constant-time rejection sampling + `dudect` side-channel gating, and track QROM multi-round straight-line extraction results (e.g., *Straight-Line Knowledge Extraction for Multi-Round Protocols*, ePrint `2024/1724`; *Provably-Secure NIZKs From Multi-Round Oracle Proofs*, ePrint `2026/1167`).
-6. **Optional Pure-Go Constant-Time Falcon-512 `Issuer`:** If eliminating the separate `x/token/services/identity/pqidemix/ca` cgo module becomes necessary, port Pornin's `fpr.c` emulated FP faithfully and gate it behind statistical timing-leak tests (`dudect`).
+6. **Statistical Timing-Leak Gating (`dudect`) for Pure-Go Falcon-512 `Issuer`:** `internal/falcon512` already uses Pornin's emulated constant-time `FALCON_FPEMU` integer arithmetic; adding automated `dudect` side-channel CI gating remains open hardening.
 7. **Panurus Core & Operations:** Reserve a distinct `IdentityType` for `pqidemix` in core Panurus (`token/driver/wallet.go`), wire `nwo` integration topology and SKI cleanup provider, and add HSM/KMS backing + `mlock` for the offline Falcon CA key.
 
 ---

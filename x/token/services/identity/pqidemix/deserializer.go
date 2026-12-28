@@ -123,8 +123,8 @@ func (d *Deserializer) MatchIdentity(ctx context.Context, id driver.Identity, ai
 	scratch := getAuditDecodeScratch()
 	var a AuditInfo
 	defer func() {
-		clear(a.OpeningEID)
-		clear(a.OpeningRH)
+		wipeBytes(a.OpeningEID)
+		wipeBytes(a.OpeningRH)
 		putAuditDecodeScratch(scratch)
 	}()
 	if err := deserializeAuditInfoInto(ai, &a, scratch); err != nil {
@@ -146,8 +146,8 @@ func (d *Deserializer) Info(ctx context.Context, id []byte, auditInfoRaw []byte)
 			return "", err
 		}
 		defer func() {
-			clear(m.ai.OpeningEID)
-			clear(m.ai.OpeningRH)
+			wipeBytes(m.ai.OpeningEID)
+			wipeBytes(m.ai.OpeningRH)
 		}()
 		if err := m.Match(ctx, id); err != nil {
 			return "", errors.WithMessagef(err, "failed to match audit info")

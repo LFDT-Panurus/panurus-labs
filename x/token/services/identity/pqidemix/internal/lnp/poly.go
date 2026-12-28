@@ -409,3 +409,26 @@ func FalconDecodePK(pubkey []byte) ([8][8]Poly, error) {
 
 	return b2, nil
 }
+
+// PolyToIsoRing splits a degree-512 polynomial over Z_12289[X]/(X^512+1) into
+// 8 degree-64 polynomials over R_p = Z_12289[X]/(X^64+1) via dst[i][j] = src[8*j+i]
+// (matching LaZer's poly_toisoring).
+func PolyToIsoRing(dst *[8]Poly, src *[512]int16) {
+	for i := range 8 {
+		for j := range D {
+			dst[i][j] = int64(src[8*j+i])
+		}
+	}
+}
+
+// PolyFromIsoRing combines 8 degree-64 polynomials over R_p into a degree-512
+// polynomial over Z_12289[X]/(X^512+1) via dst[8*j+i] = int16(src[i][j])
+// (matching LaZer's poly_fromisoring). Callers must ensure src coefficients
+// are already reduced mod 12289 (e.g. centered in [-6144, 6144]).
+func PolyFromIsoRing(dst *[512]int16, src *[8]Poly) {
+	for i := range 8 {
+		for j := range D {
+			dst[8*j+i] = int16(src[i][j]) //nolint:gosec // coefficients are centered mod 12289 in [-6144, 6144]
+		}
+	}
+}
