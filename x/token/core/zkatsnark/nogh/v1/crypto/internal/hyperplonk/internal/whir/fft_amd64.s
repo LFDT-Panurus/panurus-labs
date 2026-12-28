@@ -117,64 +117,6 @@ SPDX-License-Identifier: Apache-2.0
 	ADDQ R8, AX; ADCQ R9, BX; ADCQ R10, CX; ADCQ R11, DX; \
 	MOVQ AX, 0(VP); MOVQ BX, 8(VP); MOVQ CX, 16(VP); MOVQ DX, 24(VP)
 
-// func mulVecLazyAsm(dst, src, tw *fr.Element, n int)
-TEXT ·mulVecLazyAsm(SB), NOSPLIT, $0-32
-	MOVQ dst+0(FP), DI
-	MOVQ src+8(FP), SI
-	MOVQ tw+16(FP), R14
-	MOVQ n+24(FP), R15
-	TESTQ R15, R15
-	JZ   mulVecDone
-
-mulVecLoop:
-	MONT_MUL_LAZY_MEM(SI, R14)
-	MOVQ CX, 0(DI)
-	MOVQ R8, 8(DI)
-	MOVQ R9, 16(DI)
-	MOVQ R10, 24(DI)
-	ADDQ $32, DI
-	ADDQ $32, SI
-	ADDQ $32, R14
-	DECQ R15
-	JNZ  mulVecLoop
-
-mulVecDone:
-	RET
-
-// func fromMontLazyAsm(a *fr.Element, n int)
-TEXT ·fromMontLazyAsm(SB), NOSPLIT, $0-16
-	MOVQ a+0(FP), DI
-	MOVQ n+8(FP), R15
-	TESTQ R15, R15
-	JZ   fromMontDone
-
-fromMontLoop:
-	MOVQ 0(DI), R8
-	MOVQ 8(DI), R9
-	MOVQ 16(DI), R10
-	MOVQ 24(DI), R11
-
-	XORQ CX, CX
-	MONT_REDUCE_STEP(R8, R9, R10, R11, CX)
-	XORQ R8, R8
-	MONT_REDUCE_STEP(R9, R10, R11, CX, R8)
-	XORQ R9, R9
-	MONT_REDUCE_STEP(R10, R11, CX, R8, R9)
-	XORQ R10, R10
-	MONT_REDUCE_STEP(R11, CX, R8, R9, R10)
-
-	MOVQ CX, 0(DI)
-	MOVQ R8, 8(DI)
-	MOVQ R9, 16(DI)
-	MOVQ R10, 24(DI)
-
-	ADDQ $32, DI
-	DECQ R15
-	JNZ  fromMontLoop
-
-fromMontDone:
-	RET
-
 // RADIX4_BUTTERFLY_GEN performs one general radix-4 DIF butterfly at pointers:
 //   DI = &a[i], R13 = strideBytes (q*32), SI = &tw0[i], R14 = &tw1[i]
 // Uses 128 bytes of stack scratch at 0(SP)..127(SP):
@@ -217,6 +159,132 @@ fromMontDone:
 	MONT_MUL_LAZY_MEM(R15, R14); \
 	LEAQ (DI)(R13*1), R12; \
 	MOVQ CX, 0(R12); MOVQ R8, 8(R12); MOVQ R9, 16(R12); MOVQ R10, 24(R12)
+
+// MUL_512_STORE_SP computes 512-bit (*XP)*(*YP) -> 0(SP)..56(SP).
+#define MUL_512_STORE_SP(XP, YP) \
+	MOVQ  0(YP), DX; \
+	MULXQ 0(XP), R8, R9; \
+	MULXQ 8(XP), AX, R10;  ADDQ AX, R9; \
+	MULXQ 16(XP), AX, R11; ADCQ AX, R10; \
+	MULXQ 24(XP), AX, CX;  ADCQ AX, R11; ADCQ $0, CX; \
+	MOVQ  R8, 0(SP); \
+	MOVQ  8(YP), DX; \
+	XORQ  BP, BP; \
+	MULXQ 0(XP), AX, BX;  ADCXQ AX, R9;  ADOXQ BX, R10; \
+	MULXQ 8(XP), AX, BX;  ADCXQ AX, R10; ADOXQ BX, R11; \
+	MULXQ 16(XP), AX, BX; ADCXQ AX, R11; ADOXQ BX, CX; \
+	MULXQ 24(XP), AX, R8; ADCXQ AX, CX;  ADOXQ BP, R8; ADCXQ BP, R8; \
+	MOVQ  R9, 8(SP); \
+	MOVQ  16(YP), DX; \
+	XORQ  BP, BP; \
+	MULXQ 0(XP), AX, BX;  ADCXQ AX, R10; ADOXQ BX, R11; \
+	MULXQ 8(XP), AX, BX;  ADCXQ AX, R11; ADOXQ BX, CX; \
+	MULXQ 16(XP), AX, BX; ADCXQ AX, CX;  ADOXQ BX, R8; \
+	MULXQ 24(XP), AX, R9; ADCXQ AX, R8;  ADOXQ BP, R9; ADCXQ BP, R9; \
+	MOVQ  R10, 16(SP); \
+	MOVQ  24(YP), DX; \
+	XORQ  BP, BP; \
+	MULXQ 0(XP), AX, BX;   ADCXQ AX, R11; ADOXQ BX, CX; \
+	MULXQ 8(XP), AX, BX;   ADCXQ AX, CX;  ADOXQ BX, R8; \
+	MULXQ 16(XP), AX, BX;  ADCXQ AX, R8;  ADOXQ BX, R9; \
+	MULXQ 24(XP), AX, R10; ADCXQ AX, R9;  ADOXQ BP, R10; ADCXQ BP, R10; \
+	MOVQ  R11, 24(SP); MOVQ CX, 32(SP); MOVQ R8, 40(SP); MOVQ R9, 48(SP); MOVQ R10, 56(SP)
+
+// MUL_512_ADD_SP adds 512-bit (*XP)*(*YP) into 0(SP)..56(SP).
+#define MUL_512_ADD_SP(XP, YP) \
+	MOVQ  0(YP), DX; \
+	MULXQ 0(XP), R8, R9; \
+	MULXQ 8(XP), AX, R10;  ADDQ AX, R9; \
+	MULXQ 16(XP), AX, R11; ADCQ AX, R10; \
+	MULXQ 24(XP), AX, CX;  ADCQ AX, R11; ADCQ $0, CX; \
+	ADDQ  R8, 0(SP); \
+	ADCQ  $0, R9; ADCQ $0, R10; ADCQ $0, R11; ADCQ $0, CX; \
+	MOVQ  8(YP), DX; \
+	XORQ  BP, BP; \
+	MULXQ 0(XP), AX, BX;  ADCXQ AX, R9;  ADOXQ BX, R10; \
+	MULXQ 8(XP), AX, BX;  ADCXQ AX, R10; ADOXQ BX, R11; \
+	MULXQ 16(XP), AX, BX; ADCXQ AX, R11; ADOXQ BX, CX; \
+	MULXQ 24(XP), AX, R8; ADCXQ AX, CX;  ADOXQ BP, R8; ADCXQ BP, R8; \
+	ADDQ  R9, 8(SP); \
+	ADCQ  $0, R10; ADCQ $0, R11; ADCQ $0, CX; ADCQ $0, R8; \
+	MOVQ  16(YP), DX; \
+	XORQ  BP, BP; \
+	MULXQ 0(XP), AX, BX;  ADCXQ AX, R10; ADOXQ BX, R11; \
+	MULXQ 8(XP), AX, BX;  ADCXQ AX, R11; ADOXQ BX, CX; \
+	MULXQ 16(XP), AX, BX; ADCXQ AX, CX;  ADOXQ BX, R8; \
+	MULXQ 24(XP), AX, R9; ADCXQ AX, R8;  ADOXQ BP, R9; ADCXQ BP, R9; \
+	ADDQ  R10, 16(SP); \
+	ADCQ  $0, R11; ADCQ $0, CX; ADCQ $0, R8; ADCQ $0, R9; \
+	MOVQ  24(YP), DX; \
+	XORQ  BP, BP; \
+	MULXQ 0(XP), AX, BX;   ADCXQ AX, R11; ADOXQ BX, CX; \
+	MULXQ 8(XP), AX, BX;   ADCXQ AX, CX;  ADOXQ BX, R8; \
+	MULXQ 16(XP), AX, BX;  ADCXQ AX, R8;  ADOXQ BX, R9; \
+	MULXQ 24(XP), AX, R10; ADCXQ AX, R9;  ADOXQ BP, R10; ADCXQ BP, R10; \
+	ADDQ  R11, 24(SP); \
+	ADCQ  32(SP), CX; \
+	ADCQ  40(SP), R8; \
+	ADCQ  48(SP), R9; \
+	ADCQ  56(SP), R10; \
+	MOVQ  CX, 32(SP); MOVQ R8, 40(SP); MOVQ R9, 48(SP); MOVQ R10, 56(SP)
+
+// func mulVecLazyAsm(dst, src, tw *fr.Element, n int)
+TEXT ·mulVecLazyAsm(SB), NOSPLIT, $8-32
+	MOVQ dst+0(FP), DI
+	MOVQ src+8(FP), SI
+	MOVQ tw+16(FP), R14
+	MOVQ n+24(FP), R15
+	TESTQ R15, R15
+	JZ   mulVecDone
+
+mulVecLoop:
+	MONT_MUL_LAZY_MEM(SI, R14)
+	MOVQ CX, 0(DI)
+	MOVQ R8, 8(DI)
+	MOVQ R9, 16(DI)
+	MOVQ R10, 24(DI)
+	ADDQ $32, DI
+	ADDQ $32, SI
+	ADDQ $32, R14
+	DECQ R15
+	JNZ  mulVecLoop
+
+mulVecDone:
+	RET
+
+// func fromMontLazyAsm(a *fr.Element, n int)
+TEXT ·fromMontLazyAsm(SB), NOSPLIT, $8-16
+	MOVQ a+0(FP), DI
+	MOVQ n+8(FP), R15
+	TESTQ R15, R15
+	JZ   fromMontDone
+
+fromMontLoop:
+	MOVQ 0(DI), R8
+	MOVQ 8(DI), R9
+	MOVQ 16(DI), R10
+	MOVQ 24(DI), R11
+
+	XORQ CX, CX
+	MONT_REDUCE_STEP(R8, R9, R10, R11, CX)
+	XORQ R8, R8
+	MONT_REDUCE_STEP(R9, R10, R11, CX, R8)
+	XORQ R9, R9
+	MONT_REDUCE_STEP(R10, R11, CX, R8, R9)
+	XORQ R10, R10
+	MONT_REDUCE_STEP(R11, CX, R8, R9, R10)
+
+	MOVQ CX, 0(DI)
+	MOVQ R8, 8(DI)
+	MOVQ R9, 16(DI)
+	MOVQ R10, 24(DI)
+
+	ADDQ $32, DI
+	DECQ R15
+	JNZ  fromMontLoop
+
+fromMontDone:
+	RET
 
 // func difStageRadix4LazyRangeAsm(a, tw0, tw1 *fr.Element, strideBytes, start, count int)
 TEXT ·difStageRadix4LazyRangeAsm(SB), NOSPLIT, $136-48
@@ -471,7 +539,7 @@ difLastDone:
 	MOVQ AX, 0(DST); MOVQ BX, 8(DST); MOVQ CX, 16(DST); MOVQ DX, 24(DST)
 
 // func subVecInPlaceAsm(dst, src *fr.Element, n int)
-TEXT ·subVecInPlaceAsm(SB), NOSPLIT, $0-24
+TEXT ·subVecInPlaceAsm(SB), NOSPLIT, $8-24
 	MOVQ dst+0(FP), DI
 	MOVQ src+8(FP), SI
 	MOVQ n+16(FP), R15
@@ -526,7 +594,7 @@ subVecDone:
 
 // func subBottom3StagesAsm(a *fr.Element, n int)
 // Applies h=4, h=2, h=1 subtraction stages to each 8-element block in a[0..n-1].
-TEXT ·subBottom3StagesAsm(SB), NOSPLIT, $0-16
+TEXT ·subBottom3StagesAsm(SB), NOSPLIT, $8-16
 	MOVQ a+0(FP), DI
 	MOVQ n+8(FP), R15
 	SHRQ $3, R15
@@ -559,7 +627,7 @@ subBot3Done:
 
 // func addScaledVecAsm(dst, src, scalar *fr.Element, n int)
 // Computes dst[i] = (dst[i] + montMul(src[i], *scalar)) mod q.
-TEXT ·addScaledVecAsm(SB), NOSPLIT, $0-32
+TEXT ·addScaledVecAsm(SB), NOSPLIT, $8-32
 	MOVQ dst+0(FP), DI
 	MOVQ src+8(FP), SI
 	MOVQ scalar+16(FP), R14
@@ -586,74 +654,6 @@ addScaledLoop:
 
 addScaledDone:
 	RET
-
-// MUL_512_STORE_SP computes 512-bit (*XP)*(*YP) -> 0(SP)..56(SP).
-#define MUL_512_STORE_SP(XP, YP) \
-	MOVQ  0(YP), DX; \
-	MULXQ 0(XP), R8, R9; \
-	MULXQ 8(XP), AX, R10;  ADDQ AX, R9; \
-	MULXQ 16(XP), AX, R11; ADCQ AX, R10; \
-	MULXQ 24(XP), AX, CX;  ADCQ AX, R11; ADCQ $0, CX; \
-	MOVQ  R8, 0(SP); \
-	MOVQ  8(YP), DX; \
-	XORQ  BP, BP; \
-	MULXQ 0(XP), AX, BX;  ADCXQ AX, R9;  ADOXQ BX, R10; \
-	MULXQ 8(XP), AX, BX;  ADCXQ AX, R10; ADOXQ BX, R11; \
-	MULXQ 16(XP), AX, BX; ADCXQ AX, R11; ADOXQ BX, CX; \
-	MULXQ 24(XP), AX, R8; ADCXQ AX, CX;  ADOXQ BP, R8; ADCXQ BP, R8; \
-	MOVQ  R9, 8(SP); \
-	MOVQ  16(YP), DX; \
-	XORQ  BP, BP; \
-	MULXQ 0(XP), AX, BX;  ADCXQ AX, R10; ADOXQ BX, R11; \
-	MULXQ 8(XP), AX, BX;  ADCXQ AX, R11; ADOXQ BX, CX; \
-	MULXQ 16(XP), AX, BX; ADCXQ AX, CX;  ADOXQ BX, R8; \
-	MULXQ 24(XP), AX, R9; ADCXQ AX, R8;  ADOXQ BP, R9; ADCXQ BP, R9; \
-	MOVQ  R10, 16(SP); \
-	MOVQ  24(YP), DX; \
-	XORQ  BP, BP; \
-	MULXQ 0(XP), AX, BX;   ADCXQ AX, R11; ADOXQ BX, CX; \
-	MULXQ 8(XP), AX, BX;   ADCXQ AX, CX;  ADOXQ BX, R8; \
-	MULXQ 16(XP), AX, BX;  ADCXQ AX, R8;  ADOXQ BX, R9; \
-	MULXQ 24(XP), AX, R10; ADCXQ AX, R9;  ADOXQ BP, R10; ADCXQ BP, R10; \
-	MOVQ  R11, 24(SP); MOVQ CX, 32(SP); MOVQ R8, 40(SP); MOVQ R9, 48(SP); MOVQ R10, 56(SP)
-
-// MUL_512_ADD_SP adds 512-bit (*XP)*(*YP) into 0(SP)..56(SP).
-#define MUL_512_ADD_SP(XP, YP) \
-	MOVQ  0(YP), DX; \
-	MULXQ 0(XP), R8, R9; \
-	MULXQ 8(XP), AX, R10;  ADDQ AX, R9; \
-	MULXQ 16(XP), AX, R11; ADCQ AX, R10; \
-	MULXQ 24(XP), AX, CX;  ADCQ AX, R11; ADCQ $0, CX; \
-	ADDQ  R8, 0(SP); \
-	ADCQ  $0, R9; ADCQ $0, R10; ADCQ $0, R11; ADCQ $0, CX; \
-	MOVQ  8(YP), DX; \
-	XORQ  BP, BP; \
-	MULXQ 0(XP), AX, BX;  ADCXQ AX, R9;  ADOXQ BX, R10; \
-	MULXQ 8(XP), AX, BX;  ADCXQ AX, R10; ADOXQ BX, R11; \
-	MULXQ 16(XP), AX, BX; ADCXQ AX, R11; ADOXQ BX, CX; \
-	MULXQ 24(XP), AX, R8; ADCXQ AX, CX;  ADOXQ BP, R8; ADCXQ BP, R8; \
-	ADDQ  R9, 8(SP); \
-	ADCQ  $0, R10; ADCQ $0, R11; ADCQ $0, CX; ADCQ $0, R8; \
-	MOVQ  16(YP), DX; \
-	XORQ  BP, BP; \
-	MULXQ 0(XP), AX, BX;  ADCXQ AX, R10; ADOXQ BX, R11; \
-	MULXQ 8(XP), AX, BX;  ADCXQ AX, R11; ADOXQ BX, CX; \
-	MULXQ 16(XP), AX, BX; ADCXQ AX, CX;  ADOXQ BX, R8; \
-	MULXQ 24(XP), AX, R9; ADCXQ AX, R8;  ADOXQ BP, R9; ADCXQ BP, R9; \
-	ADDQ  R10, 16(SP); \
-	ADCQ  $0, R11; ADCQ $0, CX; ADCQ $0, R8; ADCQ $0, R9; \
-	MOVQ  24(YP), DX; \
-	XORQ  BP, BP; \
-	MULXQ 0(XP), AX, BX;   ADCXQ AX, R11; ADOXQ BX, CX; \
-	MULXQ 8(XP), AX, BX;   ADCXQ AX, CX;  ADOXQ BX, R8; \
-	MULXQ 16(XP), AX, BX;  ADCXQ AX, R8;  ADOXQ BX, R9; \
-	MULXQ 24(XP), AX, R10; ADCXQ AX, R9;  ADOXQ BP, R10; ADCXQ BP, R10; \
-	ADDQ  R11, 24(SP); \
-	ADCQ  32(SP), CX; \
-	ADCQ  40(SP), R8; \
-	ADCQ  48(SP), R9; \
-	ADCQ  56(SP), R10; \
-	MOVQ  CX, 32(SP); MOVQ R8, 40(SP); MOVQ R9, 48(SP); MOVQ R10, 56(SP)
 
 // func addScaledVec2Asm(dst, s0, c0, s1, c1 *fr.Element, n int)
 // Computes dst[i] = (dst[i] + montMul(s0[i], *c0) + montMul(s1[i], *c1)) mod q

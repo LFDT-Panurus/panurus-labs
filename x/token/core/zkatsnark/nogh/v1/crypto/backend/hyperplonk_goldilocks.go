@@ -155,6 +155,14 @@ func (b *hyperPlonkGoldilocksBackend) NewProvingKey([]byte) (*ProvingKey, error)
 	return nil, errors.Errorf("backend: %s uses transparent on-demand SetupHandles", b.system)
 }
 
+func (b *hyperPlonkGoldilocksBackend) effectiveLogInvRate() int {
+	if b.logInvRate == 0 {
+		return hpgl.DefaultLogInvRate
+	}
+
+	return b.logInvRate
+}
+
 // NewVerifyingKey deserializes canonical Goldilocks VK bytes.
 func (b *hyperPlonkGoldilocksBackend) NewVerifyingKey(raw []byte) (*VerifyingKey, error) {
 	vk, err := hpgl.UnmarshalVK(raw)
@@ -163,6 +171,9 @@ func (b *hyperPlonkGoldilocksBackend) NewVerifyingKey(raw []byte) (*VerifyingKey
 	}
 	if vk.Regime != b.regime {
 		return nil, errors.Errorf("backend: %s VK regime mismatch: got %s, want %s", b.system, vk.Regime, b.regime)
+	}
+	if vk.EffectiveLogInvRate() != b.effectiveLogInvRate() {
+		return nil, errors.Errorf("backend: %s VK WHIR logInvRate mismatch: got %d, want %d", b.system, vk.EffectiveLogInvRate(), b.effectiveLogInvRate())
 	}
 
 	return &VerifyingKey{system: b.system, curve: b.curve, key: vk}, nil
@@ -176,13 +187,24 @@ func (b *hyperPlonkGoldilocksBackend) Prove(cs constraint.ConstraintSystem, pk *
 	if w == nil {
 		return nil, errors.Errorf("backend: %s nil witness", b.system)
 	}
-	spr, _, err := b.unwrapCS(cs)
+	spr, spec, err := b.unwrapCS(cs)
 	if err != nil {
 		return nil, err
 	}
 	key, ok := pk.key.(*hpgl.ProvingKey)
-	if !ok {
+	if !ok || key == nil || key.Vk == nil {
 		return nil, errors.Errorf("backend: %s invalid proving key type %T", b.system, pk.key)
+	}
+	if key.Vk.Regime != b.regime {
+		return nil, errors.Errorf("backend: %s PK regime mismatch: got %s, want %s", b.system, key.Vk.Regime, b.regime)
+	}
+	if key.Vk.EffectiveLogInvRate() != b.effectiveLogInvRate() {
+		return nil, errors.Errorf("backend: %s PK WHIR logInvRate mismatch: got %d, want %d", b.system, key.Vk.EffectiveLogInvRate(), b.effectiveLogInvRate())
+	}
+	csHasLookups := spec != nil && len(spec.Queries) > 0
+	pkHasLookups := key.Vk.LookupTableVars > 0
+	if csHasLookups != pkHasLookups {
+		return nil, errors.Errorf("backend: %s native lookup mismatch: circuit=%v, pk=%v", b.system, csHasLookups, pkHasLookups)
 	}
 	vec, ok := w.Vector().(hpgl.Vector)
 	if !ok {
@@ -205,8 +227,14 @@ func (b *hyperPlonkGoldilocksBackend) Verify(vk *VerifyingKey, proofBytes []byte
 		return errors.Errorf("backend: %s nil public witness", b.system)
 	}
 	key, ok := vk.key.(*hpgl.VerifyingKey)
-	if !ok {
+	if !ok || key == nil {
 		return errors.Errorf("backend: %s invalid verifying key type %T", b.system, vk.key)
+	}
+	if key.Regime != b.regime {
+		return errors.Errorf("backend: %s VK regime mismatch: got %s, want %s", b.system, key.Regime, b.regime)
+	}
+	if key.EffectiveLogInvRate() != b.effectiveLogInvRate() {
+		return errors.Errorf("backend: %s VK WHIR logInvRate mismatch: got %d, want %d", b.system, key.EffectiveLogInvRate(), b.effectiveLogInvRate())
 	}
 	pub, ok := publicWitness.Vector().(hpgl.Vector)
 	if !ok {

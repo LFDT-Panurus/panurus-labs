@@ -40,7 +40,7 @@ func Sum256Pair(a, b []byte) ([sha256.Size]byte, [sha256.Size]byte) {
 	return Sum256(a), Sum256(b)
 }
 
-// HasAVX512 reports whether 16-way AVX-512F + AVX-512BW SHA-256 is supported.
+// HasAVX512 reports whether 16-way AVX-512F + AVX-512VL + AVX-512BW SHA-256 is supported.
 func HasAVX512() bool { return false }
 
 // Sum256Sixteen computes SHA-256 of 16 pre-padded messages laid out at

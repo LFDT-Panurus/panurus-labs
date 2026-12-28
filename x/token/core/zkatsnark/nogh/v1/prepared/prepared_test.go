@@ -81,26 +81,22 @@ func TestVerifier_HasActionVerifyingKey_ConcurrentRace(t *testing.T) {
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
 			for range 64 {
 				_ = v.HasActionVerifyingKey(1, 0, 1)
 			}
-		}()
+		})
 	}
 
 	var (
 		gotVK  any
 		gotErr error
 	)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		<-start
 		gotVK, gotErr = v.ActionVerifyingKey(1, 0, 1)
-	}()
+	})
 
 	close(start)
 	wg.Wait()

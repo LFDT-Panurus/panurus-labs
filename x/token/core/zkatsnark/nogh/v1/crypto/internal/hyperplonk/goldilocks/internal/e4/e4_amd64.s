@@ -109,7 +109,8 @@ TEXT ·e4MulByBaseAsm(SB), NOSPLIT, $0-24
 
 // func e4MulAsm(z, x, y *E4)
 // Uses XMM0..XMM5 for zero-stack-spill storage (wiped before RET).
-TEXT ·e4MulAsm(SB), NOSPLIT, $0-24
+// Frame size $8 ensures Go's amd64 prologue saves/restores BP (clobbered by MUL_BY_7).
+TEXT ·e4MulAsm(SB), NOSPLIT, $8-24
 	MOVQ x+8(FP), AX
 	MOVQ y+16(FP), BX
 

@@ -269,19 +269,6 @@ func subDomainPoint(sub []e4.E4, mu int, highBitOne bool) []e4.E4 {
 	return pt
 }
 
-func colLastPoint(col int, rowPt []e4.E4) []e4.E4 {
-	out := make([]e4.E4, len(rowPt)+2)
-	if col&1 != 0 {
-		out[0].SetOne()
-	}
-	if (col>>1)&1 != 0 {
-		out[1].SetOne()
-	}
-	copy(out[2:], rowPt)
-
-	return out
-}
-
 func proveLookup(
 	idx *Index,
 	wCol []fr.Element,
@@ -419,12 +406,12 @@ func proveLookup(
 	*claims = append(*claims,
 		Claim{Oracle: OracleQTbl, Point: qQPrePt, Value: lp.QueryEvals[0]},
 		Claim{Oracle: OracleQActive, Point: qQPrePt, Value: lp.QueryEvals[1]},
-		Claim{Oracle: OracleW, Point: colLastPoint(0, qQRowPt), Value: lp.QueryEvals[2]},
-		Claim{Oracle: OracleW, Point: colLastPoint(1, qQRowPt), Value: lp.QueryEvals[3]},
+		Claim{Oracle: OracleW, Point: appendColBits(qQRowPt, 0), Value: lp.QueryEvals[2]},
+		Claim{Oracle: OracleW, Point: appendColBits(qQRowPt, 1), Value: lp.QueryEvals[3]},
 		Claim{Oracle: OracleLTbl, Point: qTPrePt, Value: lp.TableEvals[0]},
 		Claim{Oracle: OracleLKey, Point: qTPrePt, Value: lp.TableEvals[1]},
 		Claim{Oracle: OracleLVal, Point: qTPrePt, Value: lp.TableEvals[2]},
-		Claim{Oracle: OracleW, Point: colLastPoint(3, qTRowPt), Value: lp.TableEvals[3]},
+		Claim{Oracle: OracleW, Point: appendColBits(qTRowPt, 3), Value: lp.TableEvals[3]},
 	)
 
 	proof.Lookup = lp
@@ -497,11 +484,11 @@ func verifyLookup(
 	*claims = append(*claims,
 		Claim{Oracle: OracleQTbl, Point: qQPrePt, Value: lp.QueryEvals[0]},
 		Claim{Oracle: OracleQActive, Point: qQPrePt, Value: lp.QueryEvals[1]},
-		Claim{Oracle: OracleW, Point: colLastPoint(0, qQRowPt), Value: lp.QueryEvals[2]},
-		Claim{Oracle: OracleW, Point: colLastPoint(1, qQRowPt), Value: lp.QueryEvals[3]},
+		Claim{Oracle: OracleW, Point: appendColBits(qQRowPt, 0), Value: lp.QueryEvals[2]},
+		Claim{Oracle: OracleW, Point: appendColBits(qQRowPt, 1), Value: lp.QueryEvals[3]},
 		Claim{Oracle: OracleLTbl, Point: qTPrePt, Value: lp.TableEvals[0]},
 		Claim{Oracle: OracleLKey, Point: qTPrePt, Value: lp.TableEvals[1]},
 		Claim{Oracle: OracleLVal, Point: qTPrePt, Value: lp.TableEvals[2]},
-		Claim{Oracle: OracleW, Point: colLastPoint(3, qTRowPt), Value: lp.TableEvals[3]},
+		Claim{Oracle: OracleW, Point: appendColBits(qTRowPt, 3), Value: lp.TableEvals[3]},
 	)
 }

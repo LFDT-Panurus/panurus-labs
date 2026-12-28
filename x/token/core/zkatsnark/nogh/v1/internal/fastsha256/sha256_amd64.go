@@ -16,9 +16,9 @@ import (
 
 var hasSHANI = hasSHANIAsm() && cpu.X86.HasAVX && cpu.X86.HasSSE41 && cpu.X86.HasSSSE3
 
-var hasAVX512 = cpu.X86.HasAVX512F && cpu.X86.HasAVX512BW
+var hasAVX512 = cpu.X86.HasAVX512F && cpu.X86.HasAVX512VL && cpu.X86.HasAVX512BW
 
-// HasAVX512 reports whether 16-way AVX-512F + AVX-512BW SHA-256 is supported.
+// HasAVX512 reports whether 16-way AVX-512F + AVX-512VL + AVX-512BW SHA-256 is supported.
 func HasAVX512() bool { return hasAVX512 }
 
 var sha256IV = [8]uint32{

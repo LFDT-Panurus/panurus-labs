@@ -96,6 +96,9 @@ func UnmarshalVK(data []byte) (*VerifyingKey, error) {
 	copy(vk.Circuit[:], data[37:37+sha256.Size])
 	copy(vk.Root[:], data[37+sha256.Size:37+2*sha256.Size])
 	vk.Digest = vk.computeDigest()
+	if err := vk.validate(); err != nil {
+		return nil, ErrInvalidKey
+	}
 	if _, err := vk.params(); err != nil {
 		return nil, ErrInvalidKey
 	}

@@ -256,6 +256,32 @@ func TestGoldilocksActionCircuitEndToEndViaBackend(t *testing.T) {
 	vk2, err := b.NewVerifyingKey(vkBytes)
 	require.NoError(t, err)
 	require.NoError(t, b.Verify(vk2, proof, pubW))
+
+	// Regression test for B5: backend configured for WHIRLogInvRate=3 must reject
+	// rate-2 VK bytes, rate-2 VK handle in Verify, and rate-2 PK handle in Prove.
+	bRate3, err := backend.NewProofSystemBackendWithOptions(
+		backend.SystemHyperPlonkGoldilocksJohnson,
+		ecc.UNKNOWN,
+		backend.BackendOptions{WHIRLogInvRate: 3},
+	)
+	require.NoError(t, err)
+	_, err = bRate3.NewVerifyingKey(vkBytes)
+	require.Error(t, err)
+	require.Error(t, bRate3.Verify(vk, proof, pubW))
+	_, err = bRate3.Prove(gcs, pk, fullW)
+	require.Error(t, err)
+}
+
+func TestGoldilocksActionMultiOutputIssueExceedsMaxBits(t *testing.T) {
+	// Regression test for B6: with MaxBits=16, two valid outputs of 50000 (< 2^16)
+	// have TotalValue = PublicValueDelta = 100000 (> 2^16), which must be satisfiable.
+	gcs, err := backend.CompileGoldilocks(circuit.NewGoldilocksActionCircuit(0, 2, 16))
+	require.NoError(t, err)
+	actionHash := sha256.Sum256([]byte("multi-output-issue-maxbits-16"))
+	fullVec, _ := buildGoldilocksActionWitness(t, nil, []uint64{50000, 50000}, 100000, "USD", actionHash)
+	fullW, err := backend.NewGoldilocksWitness(gcs.GetNbPublicVariables(), gcs.GetNbSecretVariables(), fullVec)
+	require.NoError(t, err)
+	require.NoError(t, gcs.SPR.IsSolved(fullW))
 }
 
 func BenchmarkGoldilocksAction2x2Poseidon2(b *testing.B) {

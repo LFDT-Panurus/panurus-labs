@@ -129,6 +129,10 @@ func newHyperPlonkBackendWithOpts(system string, regime hyperplonk.Regime, logIn
 		return nil, errors.Errorf("backend: invalid WHIR logInvRate %d for %q (supported: 0 or %d..%d)",
 			logInvRate, system, hyperplonk.MinLogInvRate, hyperplonk.MaxLogInvRate)
 	}
+	if maxFinalVars < 0 || maxFinalVars > hyperplonk.MaxFinalVars {
+		return nil, errors.Errorf("backend: invalid WHIR maxFinalVars %d for %q (supported: 0..%d)",
+			maxFinalVars, system, hyperplonk.MaxFinalVars)
+	}
 
 	return &hyperPlonkBackend{
 		system:       system,

@@ -13,7 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit/gadgets/nativelookup"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/e4"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/scs"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/goldilocks/internal/whir"
 )
 
 type sampleGoldilocksCircuit struct {
@@ -174,5 +176,76 @@ func TestGoldilocksNativeLogUpGKREndToEndAndCheaters(t *testing.T) {
 	badFull := append([]fr.Element(nil), full...)
 	badFull[1].SetUint64(300)
 	_, err = Prove(spr, pk, badFull, nil)
+	require.Error(t, err)
+}
+
+func TestGoldilocksHVZKRound0BlindingAndVKValidation(t *testing.T) {
+	spr, err := scs.Compile(&sampleGoldilocksCircuit{})
+	require.NoError(t, err)
+	pk, vk, err := SetupWithOptions(spr, SetupOptions{Regime: Johnson, LogInvRate: 2, MaxFinalVars: 6})
+	require.NoError(t, err)
+
+	// sampleGoldilocksCircuit: A=3 (pub), Out=3*4+4*4+7=35 (pub), B=4 (secret).
+	full := make([]fr.Element, 3)
+	full[0].SetUint64(3)
+	full[1].SetUint64(35)
+	full[2].SetUint64(4)
+	values := make([]fr.Element, spr.NbWires())
+	require.NoError(t, spr.SolveValues(values, full, nil))
+
+	n := 1 << vk.NumVars
+	w1 := make([]fr.Element, 4*n)
+	w2 := make([]fr.Element, 4*n)
+	_, err = pk.index.WiresFromValues(w1, values)
+	require.NoError(t, err)
+	_, err = pk.index.WiresFromValues(w2, values)
+	require.NoError(t, err)
+	// Force identical columns a, b, c so ONLY column-3 blinding differs.
+	copy(w2[:3*n], w1[:3*n])
+
+	params, err := vk.params()
+	require.NoError(t, err)
+
+	// Evaluate both column-major W tables on a 4-point sub-coset {y, i*y, -y, -i*y}
+	// and verify the 4-point DFT sum (which cancels e ≡ 3 mod 4) differs when
+	// only column 3 changes (regression test for column-last wRot DFT leakage).
+	var imagUnit, imagSq, negOne fr.Element
+	imagUnit.SetUint64(1 << 48)
+	imagSq.Square(&imagUnit)
+	negOne.SetOne()
+	negOne.Neg(&negOne)
+	require.True(t, imagSq.Equal(&negOne), "2^48 must be a primitive 4th root of unity mod Goldilocks p")
+
+	var sum1, sum2 e4.E4
+	var y fr.Element
+	y.SetUint64(7)
+	cur := y
+	for range 4 {
+		pt := whir.Pow(e4.FromBase(cur), params.NumVars)
+		v1 := whir.EvalMultiLinBase(w1, pt)
+		v2 := whir.EvalMultiLinBase(w2, pt)
+		sum1.Add(&sum1, &v1)
+		sum2.Add(&sum2, &v2)
+		cur.Mul(&cur, &imagUnit)
+	}
+	require.False(t, sum1.Equal(&sum2), "4-point sub-coset DFT must NOT cancel column-3 blinding")
+
+	// Regression test for B4: UnmarshalVK must reject under-sized NumVars and
+	// PairedGate without lookups.
+	vkRaw, err := MarshalVK(vk)
+	require.NoError(t, err)
+
+	// Under-sized NumVars = 2 with kQ = 1, kT = 1 (CBIP pad overflows 2^2 = 4).
+	badUnderSized := append([]byte(nil), vkRaw...)
+	badUnderSized[8], badUnderSized[9], badUnderSized[10], badUnderSized[11] = 0, 0, 0, 2
+	badUnderSized[16], badUnderSized[17], badUnderSized[18], badUnderSized[19] = 0, 0, 0, 1
+	badUnderSized[20], badUnderSized[21], badUnderSized[22], badUnderSized[23] = 0, 0, 0, 1
+	_, err = UnmarshalVK(badUnderSized)
+	require.Error(t, err)
+
+	// PairedGate = true with kQ = 0, kT = 0 must be rejected.
+	badPaired := append([]byte(nil), vkRaw...)
+	badPaired[36] = 1
+	_, err = UnmarshalVK(badPaired)
 	require.Error(t, err)
 }

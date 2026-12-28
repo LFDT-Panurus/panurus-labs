@@ -159,28 +159,17 @@ func evalIdentity(pt []e4.E4) e4.E4 {
 }
 
 // appendColBits converts a row point r (len mu) + column col ∈ {0..3} into a
-// column-last point [col_bit0, col_bit1, r[0], ..., r[mu-1]] (LSB-first, where
-// pos = 4*row + col has col in bits 0..1 and row in bits 2..mu+1).
+// column-major point [r[0], ..., r[mu-1], col_bit0, col_bit1] (LSB-first, where
+// pos = col*n + row has row in bits 0..mu-1 and col in bits mu..mu+1).
 func appendColBits(r []e4.E4, col int) []e4.E4 {
 	out := make([]e4.E4, len(r)+2)
+	copy(out, r)
 	if col&1 != 0 {
-		out[0].SetOne()
+		out[len(r)].SetOne()
 	}
 	if (col>>1)&1 != 0 {
-		out[1].SetOne()
+		out[len(r)+1].SetOne()
 	}
-	copy(out[2:], r)
-
-	return out
-}
-
-// colMajorToColLast rotates a column-major point [rowBits(0..mu-1), colBits(mu..mu+1)]
-// into column-last order [colBits(0..1), rowBits(2..mu+1)].
-func colMajorToColLast(pt []e4.E4, mu int) []e4.E4 {
-	out := make([]e4.E4, mu+2)
-	out[0] = pt[mu]
-	out[1] = pt[mu+1]
-	copy(out[2:], pt[:mu])
 
 	return out
 }

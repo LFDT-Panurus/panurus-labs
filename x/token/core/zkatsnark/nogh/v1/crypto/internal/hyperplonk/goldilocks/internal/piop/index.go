@@ -83,6 +83,13 @@ func NewIndex(spr *scs.SparseR1CS, minRows int) (*Index, error) {
 // into a 2^μ-row HyperPlonk Index with at least minRows rows and full
 // 4x-scaled HVZK random-row margin.
 func NewIndexWithLookup(spr *scs.SparseR1CS, spec *nativelookup.Spec, minRows int) (*Index, error) {
+	return NewIndexWithLookupAndBlinding(spr, spec, minRows, 0)
+}
+
+// NewIndexWithLookupAndBlinding preprocesses spr (and optional Native LogUp-GKR
+// spec) into a 2^μ-row HyperPlonk Index reserving at least minCol3Blinding
+// contiguous uniform random column-3 rows for Round-0 WHIR leaf blinding.
+func NewIndexWithLookupAndBlinding(spr *scs.SparseR1CS, spec *nativelookup.Spec, minRows, minCol3Blinding int) (*Index, error) {
 	if spr == nil {
 		return nil, errors.New("goldilocks/piop: nil SparseR1CS")
 	}
@@ -91,14 +98,16 @@ func NewIndexWithLookup(spr *scs.SparseR1CS, spec *nativelookup.Spec, minRows in
 
 	var kQ, kT, nQ, nT int
 	hasLookups := spec != nil && len(spec.Queries) > 0
+	colRandRows := whir.MinRandomRows
 	if hasLookups {
 		if err := spec.Validate(); err != nil {
 			return nil, errors.Wrap(err, "goldilocks/piop: invalid native lookup spec")
 		}
-		// Reserve at least MinRandomRows padding slots at the top of the query
-		// sub-domain so HVZK randomization of [n-MinRandomRows, n) never touches
+		colRandRows = whir.MinLookupRandomRows
+		// Reserve at least MinLookupRandomRows padding slots at the top of the query
+		// sub-domain so HVZK randomization of [n-MinLookupRandomRows, n) never touches
 		// any active lookup query.
-		needQ := len(spec.Queries) + whir.MinRandomRows
+		needQ := len(spec.Queries) + colRandRows
 		kQ = max(1, bits.Len(uint(needQ-1)))
 		nQ = 1 << kQ
 		numT := spec.TotalTableEntries()
@@ -106,37 +115,23 @@ func NewIndexWithLookup(spr *scs.SparseR1CS, spec *nativelookup.Spec, minRows in
 		nT = 1 << kT
 	}
 
-	need := max(used+whir.MinRandomRows+nQ, max(minRows, 8))
+	col3Blinding := max(colRandRows, minCol3Blinding)
+	need := max(used+colRandRows+nQ, max(minRows, 8))
 	mu := bits.Len(uint(need - 1))
 	for {
 		if mu > MaxLogSize {
 			return nil, ErrTooLarge
 		}
-		// When Native Lookups are active, attempt M2+M3 PairedGate packing into a
-		// strictly smaller power-of-two domain tryMu < mu (halving or quartering
-		// the entire RS/Merkle/PIOP domain with zero security reduction).
-		if hasLookups {
-			minPackedMu := max(kT+1, max(bits.Len(uint(max(minRows, 8)-1)), 4))
-			for tryMu := minPackedMu; tryMu < mu; tryMu++ {
-				packed, ok, err := tryPackPairedIndex(spr, spec, tryMu, kT)
-				if err != nil {
-					return nil, err
-				}
-				if ok {
-					return packed, nil
-				}
-			}
-		}
 		n := 1 << mu
 		if !hasLookups {
-			if n >= whir.PadSize(mu)+whir.MinRandomRows {
+			if n >= whir.PadSize(mu)+col3Blinding {
 				break
 			}
 		} else {
 			padCoords := whir.PadSizeWithLookups(mu, kT, kQ)
 			if kQ <= mu && kT < mu &&
-				used+whir.MinRandomRows+nQ <= n &&
-				padCoords+whir.MinLookupRandomRows+nT <= n {
+				used+colRandRows+nQ <= n &&
+				padCoords+col3Blinding+nT <= n {
 				break
 			}
 		}
@@ -148,7 +143,7 @@ func NewIndexWithLookup(spr *scs.SparseR1CS, spec *nativelookup.Spec, minRows in
 	if hasLookups {
 		minPackedMu := max(kT+1, max(bits.Len(uint(max(minRows, 8)-1)), 4))
 		for tryMu := minPackedMu; tryMu < mu; tryMu++ {
-			packed, ok, err := tryPackPairedIndex(spr, spec, tryMu, kT)
+			packed, ok, err := tryPackPairedIndex(spr, spec, tryMu, kT, minCol3Blinding)
 			if err != nil {
 				return nil, err
 			}
@@ -323,30 +318,40 @@ func (idx *Index) computeDigest() [sha256.Size]byte {
 	return out
 }
 
-// PadRow returns the row in column 3 holding base-field pad coordinate j.
-// When Native LogUp-GKR lookups are enabled, contiguous rows [0, padSize) are
-// used so the CBIP pad is strictly disjoint from Mult at [n-nT, n).
-func PadRow(mu, j int) int {
-	return int(bits.Reverse64(uint64(j)) >> uint(64-mu)) //nolint:gosec // mu <= MaxLogSize
+// PadRowFor returns the column-3 row for base-field pad coordinate j.
+// Under column-major LSB-first RS encoding (pos = col*n + row), contiguous
+// pad rows [0, padSize) leave [padSize, n-nT) as a contiguous block of
+// independent uniform high-degree coefficients X^{3n+e} that statistically
+// blind all Round-0 WHIR coset leaf openings.
+func PadRowFor(mu int, hasLookups bool, j int) int {
+	_, _ = mu, hasLookups
+
+	return j
 }
 
-// PadRowFor returns the column-3 row for base-field pad coordinate j.
-func PadRowFor(mu int, hasLookups bool, j int) int {
-	if hasLookups {
-		return j
+// minColRandomRows returns the number of unwired HVZK random rows required at
+// the end of columns a, b, c for the active PIOP mode:
+//   - Plain: 4 (1 E4 opening = 4 F_p linear equations per column)
+//   - Lookup: 12 (2 E4 openings of a, b = 8 F_p linear equations)
+//   - PairedGate: 24 (3 E4 openings of a, b = 12 F_p linear equations)
+func (idx *Index) minColRandomRows() int {
+	if idx.PairedGate {
+		return whir.MinPairedRandomRows
+	}
+	if idx.HasLookups() {
+		return whir.MinLookupRandomRows
 	}
 
-	return PadRow(mu, j)
+	return whir.MinRandomRows
 }
 
-// WiresFromValues fills column-major wCol (len 4n: a||b||c||col3) and
-// column-last wRot (len 4n: 4*row + col) from solved SparseR1CS wire values,
-// randomizing the final MinRandomRows of columns a, b, c and all non-Mult
-// slots of column 3 for full HVZK. Returns the E4 CBIP pad slice extracted
-// from column 3.
-func (idx *Index) WiresFromValues(wCol, wRot, values []fr.Element) ([]e4.E4, error) {
+// WiresFromValues fills column-major wCol (len 4n: a||b||c||col3) from solved
+// SparseR1CS wire values, randomizing the final minColRandomRows of columns
+// a, b, c and all non-Mult, non-d-slot rows of column 3 for full HVZK.
+// Returns the E4 CBIP pad slice extracted from column 3.
+func (idx *Index) WiresFromValues(wCol, values []fr.Element) ([]e4.E4, error) {
 	n := 1 << idx.NumVars
-	if len(wCol) != 4*n || len(wRot) != 4*n {
+	if len(wCol) != 4*n {
 		return nil, errors.New("goldilocks/piop: invalid wire buffer length")
 	}
 	allValues := values
@@ -374,8 +379,9 @@ func (idx *Index) WiresFromValues(wCol, wRot, values []fr.Element) ([]e4.E4, err
 		}
 	}
 
+	colRandRows := idx.minColRandomRows()
 	// Draw all HVZK base-field randomness in a single CSPRNG read.
-	nRand := 3*whir.MinRandomRows + n
+	nRand := 3*colRandRows + n
 	raw := make([]byte, nRand*8)
 	defer clear(raw)
 	if _, err := io.ReadFull(rand.Reader, raw); err != nil {
@@ -399,10 +405,10 @@ func (idx *Index) WiresFromValues(wCol, wRot, values []fr.Element) ([]e4.E4, err
 		return e, nil
 	}
 
-	// Randomize final MinRandomRows of columns 0, 1, 2 for HVZK.
+	// Randomize final colRandRows of columns 0, 1, 2 for HVZK.
 	for col := range 3 {
 		base := col * n
-		for row := n - whir.MinRandomRows; row < n; row++ {
+		for row := n - colRandRows; row < n; row++ {
 			r, err := nextBase()
 			if err != nil {
 				return nil, err
@@ -450,14 +456,6 @@ func (idx *Index) WiresFromValues(wCol, wRot, values []fr.Element) ([]e4.E4, err
 			col3[mStart+j].SetUint64(counts[j])
 		}
 		clear(counts)
-	}
-
-	// Populate column-last rotated copy wRot[4*row + col] = wCol[col*n + row].
-	for row := range n {
-		wRot[4*row] = wCol[row]
-		wRot[4*row+1] = wCol[n+row]
-		wRot[4*row+2] = wCol[2*n+row]
-		wRot[4*row+3] = wCol[3*n+row]
 	}
 
 	// Extract E4 CBIP pad messages from column 3.

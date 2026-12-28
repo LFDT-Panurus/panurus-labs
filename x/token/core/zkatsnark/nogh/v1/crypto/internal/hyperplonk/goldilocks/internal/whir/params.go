@@ -62,6 +62,7 @@ const (
 	Capacity
 )
 
+// String returns the human-readable name of the proximity regime.
 func (r Regime) String() string {
 	switch r {
 	case Johnson:
@@ -280,6 +281,22 @@ func PadSizeWithLookups(mu, kT, kQ int) int {
 	return ExtDegree * (base + 8 +
 		3*kQ*(kQ-1)/2 + 10*kQ +
 		3*kT*(kT-1)/2 + 10*kT)
+}
+
+// Round0Blinding returns the minimum number of contiguous uniform random
+// column-3 rows required to statistically blind all Round-0 WHIR leaf openings
+// (t_0 * 2^k_0) plus PIOP/OOD/shift linear evaluations (BlindingSlack).
+func Round0Blinding(regime Regime, logRate int) (int, error) {
+	const (
+		folding      = 4
+		securityBits = 128
+	)
+	p, err := NewParams(12, logRate, folding, securityBits, regime)
+	if err != nil {
+		return 0, err
+	}
+
+	return p.Rounds[0].Queries<<p.Rounds[0].Fold + BlindingSlack, nil
 }
 
 // MinRows returns the smallest power-of-2 row count 2^mu such that

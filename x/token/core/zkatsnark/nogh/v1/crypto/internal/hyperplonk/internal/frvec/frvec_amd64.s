@@ -371,7 +371,7 @@ foldPubDone:
 // func eqLevelAsm(eq, pt *fr.Element, prevLen int)
 // Expands eq[0..prevLen-1] in-place into eq[0..2*prevLen-1] backwards:
 //   t = eq[i] * (*pt); eq[2*i] = eq[i] - t; eq[2*i+1] = t.
-TEXT ·eqLevelAsm(SB), NOSPLIT, $0-24
+TEXT ·eqLevelAsm(SB), NOSPLIT, $8-24
 	MOVQ eq+0(FP), DI
 	MOVQ pt+8(FP), R14
 	MOVQ prevLen+16(FP), R15
@@ -454,7 +454,7 @@ addEqLastDone:
 	RET
 
 // func addScaledStrided4Asm(w, eq, scalar *fr.Element, n int)
-TEXT ·addScaledStrided4Asm(SB), NOSPLIT, $0-32
+TEXT ·addScaledStrided4Asm(SB), NOSPLIT, $8-32
 	MOVQ w+0(FP), DI
 	MOVQ eq+8(FP), SI
 	MOVQ scalar+16(FP), R14
@@ -476,7 +476,7 @@ as4Done:
 	RET
 
 // func mulPairsAsm(dst, src *fr.Element, n int)
-TEXT ·mulPairsAsm(SB), NOSPLIT, $0-24
+TEXT ·mulPairsAsm(SB), NOSPLIT, $8-24
 	MOVQ dst+0(FP), DI
 	MOVQ src+8(FP), SI
 	MOVQ n+16(FP), R15
@@ -496,7 +496,7 @@ mpDone:
 	RET
 
 // func mulByConstAsm(a, c *fr.Element, n int)
-TEXT ·mulByConstAsm(SB), NOSPLIT, $0-24
+TEXT ·mulByConstAsm(SB), NOSPLIT, $8-24
 	MOVQ a+0(FP), DI
 	MOVQ c+8(FP), R14
 	MOVQ n+16(FP), R15
@@ -514,7 +514,7 @@ mbcDone:
 	RET
 
 // func halvesScaledAsm(l, r, v, scale *fr.Element, n int)
-TEXT ·halvesScaledAsm(SB), NOSPLIT, $0-40
+TEXT ·halvesScaledAsm(SB), NOSPLIT, $8-40
 	MOVQ l+0(FP), DI
 	MOVQ r+8(FP), R13
 	MOVQ v+16(FP), SI
@@ -538,7 +538,7 @@ hsDone:
 	RET
 
 // func eqLevelSplitAsm(dst, prev, pt *fr.Element, m int)
-TEXT ·eqLevelSplitAsm(SB), NOSPLIT, $0-32
+TEXT ·eqLevelSplitAsm(SB), NOSPLIT, $8-32
 	MOVQ dst+0(FP), DI
 	MOVQ prev+8(FP), SI
 	MOVQ pt+16(FP), R14

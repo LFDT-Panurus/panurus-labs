@@ -407,16 +407,21 @@ func BuildGoldilocksActionWitness(
 }
 
 // bytes32ToGoldilocksU32Words unpacks a 32-byte big-endian digest into 8 Goldilocks uint32 elements.
-func bytes32ToGoldilocksU32Words(b []byte) ([8]glfr.Element, error) {
+func array32ToGoldilocksU32Words(b [32]byte) [8]glfr.Element {
 	var out [8]glfr.Element
-	if len(b) != 32 {
-		return out, errors.Errorf("prover: expected 32 bytes for SHA-256 words, got %d", len(b))
-	}
 	for i := range 8 {
 		out[i].SetUint64(uint64(binary.BigEndian.Uint32(b[i*4 : (i+1)*4])))
 	}
 
-	return out, nil
+	return out
+}
+
+func bytes32ToGoldilocksU32Words(b []byte) ([8]glfr.Element, error) {
+	if len(b) != 32 {
+		return [8]glfr.Element{}, errors.Errorf("prover: expected 32 bytes for SHA-256 words, got %d", len(b))
+	}
+
+	return array32ToGoldilocksU32Words([32]byte(b)), nil
 }
 
 // BuildGoldilocksSHA256ActionWitness constructs a variable-arity
@@ -448,7 +453,7 @@ func BuildGoldilocksSHA256ActionWitness(
 	if err != nil {
 		return nil, errors.Wrap(err, "prover: invalid Goldilocks SHA-256 type randomness")
 	}
-	trWords, _ := bytes32ToGoldilocksU32Words(tr32[:])
+	trWords := array32ToGoldilocksU32Words(tr32)
 	tcWords, err := bytes32ToGoldilocksU32Words(typeCommitmentBytes)
 	if err != nil {
 		return nil, errors.Wrap(err, "prover: invalid Goldilocks SHA-256 type commitment")
@@ -465,7 +470,7 @@ func BuildGoldilocksSHA256ActionWitness(
 		if err != nil {
 			return nil, errors.Wrapf(err, "prover: invalid Goldilocks SHA-256 input %d randomness", i)
 		}
-		rWords, _ := bytes32ToGoldilocksU32Words(r32[:])
+		rWords := array32ToGoldilocksU32Words(r32)
 		for k := range 8 {
 			assign.CommitmentsIn[i][k] = cmWords[k]
 			assign.RandomnessIn[i][k] = rWords[k]
@@ -488,7 +493,7 @@ func BuildGoldilocksSHA256ActionWitness(
 		if err != nil {
 			return nil, errors.Wrapf(err, "prover: invalid Goldilocks SHA-256 output %d randomness", j)
 		}
-		rWords, _ := bytes32ToGoldilocksU32Words(r32[:])
+		rWords := array32ToGoldilocksU32Words(r32)
 		for k := range 8 {
 			assign.CommitmentsOut[j][k] = cmWords[k]
 			assign.RandomnessOut[j][k] = rWords[k]
@@ -520,7 +525,7 @@ func BuildGoldilocksSHA256ActionWitness(
 	}
 
 	tt32 := gadgets.GoldilocksSHA256TokenTypeBytes(tokenType)
-	ttWords, _ := bytes32ToGoldilocksU32Words(tt32[:])
+	ttWords := array32ToGoldilocksU32Words(tt32)
 	for k := range 8 {
 		assign.TypeCommitment[k] = tcWords[k]
 		assign.TokenType[k] = ttWords[k]

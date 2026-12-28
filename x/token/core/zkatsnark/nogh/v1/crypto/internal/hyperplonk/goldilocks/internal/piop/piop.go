@@ -550,14 +550,10 @@ func Prove(
 	wantDen.Add(&wantDen, &proof.SigmaEval)
 	linear = append(linear, curNumAff.sub(constAffine(wantNum)), curDenAff.sub(constAffine(wantDen)))
 
-	// Convert column-major curPoint = [rowBits (mu), colBits (2)] to column-last
-	// (same! Wait: in column-major, pos = col*n + row, so bits 0..mu-1 are row,
-	// bits mu..mu+1 are col! In column-last wRot, pos = 4*row + col, so bits
-	// 0..1 are col and bits 2..mu+1 are row! Rotate accordingly!)
-	rotQ := colMajorToColLast(curPoint, mu)
+	// curPoint is already in column-major order [rowBits (mu), colBits (2)].
 	claims = append(claims,
-		Claim{Oracle: OracleW, Point: rotQ, Value: proof.WEval},
-		Claim{Oracle: OracleSigma, Point: rotQ, Value: proof.SigmaEval},
+		Claim{Oracle: OracleW, Point: curPoint, Value: proof.WEval},
+		Claim{Oracle: OracleSigma, Point: curPoint, Value: proof.SigmaEval},
 	)
 
 	// ── 2b. Optional Native LogUp-GKR Lookup Check ──
@@ -759,10 +755,9 @@ func Verify(
 	wantDen.Add(&wantDen, &proof.SigmaEval)
 	linear = append(linear, curNumAff.sub(constAffine(wantNum)), curDenAff.sub(constAffine(wantDen)))
 
-	rotQ := colMajorToColLast(curPoint, mu)
 	claims = append(claims,
-		Claim{Oracle: OracleW, Point: rotQ, Value: proof.WEval},
-		Claim{Oracle: OracleSigma, Point: rotQ, Value: proof.SigmaEval},
+		Claim{Oracle: OracleW, Point: curPoint, Value: proof.WEval},
+		Claim{Oracle: OracleSigma, Point: curPoint, Value: proof.SigmaEval},
 	)
 
 	// ── 2b. Optional Native LogUp-GKR Lookup Check ──

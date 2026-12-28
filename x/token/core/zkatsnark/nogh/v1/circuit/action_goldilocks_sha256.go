@@ -79,7 +79,11 @@ func (c *GoldilocksSHA256ActionCircuit) Define(api frontend.API) error {
 		}
 	}
 
-	rangeCheckValue(c.PublicValueDelta[0], c.PublicValueDelta[1])
+	// Range-check public value delta as two canonical 32-bit limbs (uint64),
+	// matching ActionCircuit where TotalValue may exceed 2^MaxBits across
+	// multiple outputs while individual note values stay bounded by 2^MaxBits.
+	_ = api.ToBinary(c.PublicValueDelta[0], 32)
+	_ = api.ToBinary(c.PublicValueDelta[1], 32)
 
 	// When NativeLookup is active and MaxBits == 64, u32ToBytesBE inside each
 	// SHA-256 note commitment already enforces lo, hi < 2^32 via spread8.
