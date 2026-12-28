@@ -8,7 +8,7 @@ package driver
 
 import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix"
 	"github.com/LFDT-Panurus/panurus/token/core"
 	"github.com/LFDT-Panurus/panurus/token/core/common/metrics"
 	"github.com/LFDT-Panurus/panurus/token/driver"
@@ -82,7 +82,7 @@ func (d *BaseWalletServiceFactory) NewWalletService(
 	)
 	roleFactory.SetSignerRouter(signerRouter)
 
-	kmps := make([]membership.KeyManagerProvider, 0, len(ppp.IdemixIssuerPublicKeys)+len(ppp.LazerIssuerPublicKeys)+1)
+	kmps := make([]membership.KeyManagerProvider, 0, len(ppp.IdemixIssuerPublicKeys)+len(ppp.PQIdemixIssuerPublicKeys)+1)
 	for i, key := range ppp.IdemixIssuerPublicKeys {
 		if key == nil {
 			return nil, errors.Errorf("nil idemix issuer public key at index [%d]", i)
@@ -100,11 +100,11 @@ func (d *BaseWalletServiceFactory) NewWalletService(
 		)
 		kmps = append(kmps, kmp)
 	}
-	for i, key := range ppp.LazerIssuerPublicKeys {
+	for i, key := range ppp.PQIdemixIssuerPublicKeys {
 		if key == nil {
-			return nil, errors.Errorf("nil lazer issuer public key at index [%d]", i)
+			return nil, errors.Errorf("nil pqidemix issuer public key at index [%d]", i)
 		}
-		kmps = append(kmps, lazer.NewKeyManagerProvider(key.PublicKey, baseKeyStore, identityDB, identityConfig, ignoreRemote))
+		kmps = append(kmps, pqidemix.NewKeyManagerProvider(key.PublicKey, baseKeyStore, identityDB, identityConfig, ignoreRemote))
 	}
 	keyStore := x509.NewKeyStore(baseKeyStore)
 	kmps = append(kmps, x509.NewKeyManagerProvider(identityConfig, keyStore, ignoreRemote))

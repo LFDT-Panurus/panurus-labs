@@ -15,18 +15,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestWithLazerOwners(t *testing.T) {
+func TestWithPQIdemixOwners(t *testing.T) {
 	tokenTopology := token.NewTopology()
 	tms := &ttopology.TMS{BackendParams: map[string]any{}}
-	require.False(t, zkatsnarkv1.IsLazerOwners(tms))
+	require.False(t, zkatsnarkv1.IsPQIdemixOwners(tms))
 	require.Nil(t, tokenTopology.ValidationLimits)
 
-	WithLazerOwners()(tokenTopology, tms)
+	WithPQIdemixOwners()(tokenTopology, tms)
 
-	require.True(t, zkatsnarkv1.IsLazerOwners(tms))
+	require.True(t, zkatsnarkv1.IsPQIdemixOwners(tms))
 	require.NotNil(t, tokenTopology.ValidationLimits)
-	require.Equal(t, LazerMaxSignatureBytes, tokenTopology.ValidationLimits.MaxSignatureBytes)
-	require.Equal(t, LazerMaxRequestBytes, tokenTopology.ValidationLimits.MaxRequestBytes)
-	// a lazer signature is about 53 KiB
-	require.Greater(t, LazerMaxSignatureBytes, 53<<10)
+	require.Equal(t, PQIdemixMaxSignatureBytes, tokenTopology.ValidationLimits.MaxSignatureBytes)
+	require.Equal(t, PQIdemixMaxRequestBytes, tokenTopology.ValidationLimits.MaxRequestBytes)
+	// a pqidemix signature is about 43 KiB
+	require.Greater(t, PQIdemixMaxSignatureBytes, 43<<10)
 }

@@ -20,7 +20,7 @@ import (
 	htlc2 "github.com/LFDT-Panurus/panurus/token/services/interop/htlc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix"
 )
 
 // Deserializer deserializes verifiers associated with issuers, owners, and auditors.
@@ -50,19 +50,19 @@ func NewDeserializer(ppp *pp.PublicParams) (*Deserializer, error) {
 		des.AddTypedVerifierDeserializer(idemixnym.IdentityType, deserializer.NewTypedIdentityVerifierDeserializer(idemixNymDes, idemixNymDes))
 	}
 
-	if len(ppp.LazerIssuerPublicKeys) != 0 {
-		issuers := &lazerIssuers{}
-		for i, key := range ppp.LazerIssuerPublicKeys {
+	if len(ppp.PQIdemixIssuerPublicKeys) != 0 {
+		issuers := &pqidemixIssuers{}
+		for i, key := range ppp.PQIdemixIssuerPublicKeys {
 			if key == nil {
-				return nil, errors.Errorf("nil lazer issuer public key at index [%d]", i)
+				return nil, errors.Errorf("nil pqidemix issuer public key at index [%d]", i)
 			}
-			lazerDes, err := lazer.NewDeserializer(key.PublicKey)
+			pqidemixDes, err := pqidemix.NewDeserializer(key.PublicKey)
 			if err != nil {
-				return nil, errors.Wrapf(err, "failed getting lazer deserializer for issuer public key at index [%d]", i)
+				return nil, errors.Wrapf(err, "failed getting pqidemix deserializer for issuer public key at index [%d]", i)
 			}
-			issuers.deserializers = append(issuers.deserializers, lazerDes)
+			issuers.deserializers = append(issuers.deserializers, pqidemixDes)
 		}
-		des.AddTypedVerifierDeserializer(lazer.IdentityType, deserializer.NewTypedIdentityVerifierDeserializer(issuers, issuers))
+		des.AddTypedVerifierDeserializer(pqidemix.IdentityType, deserializer.NewTypedIdentityVerifierDeserializer(issuers, issuers))
 	}
 
 	des.AddTypedVerifierDeserializer(x509.IdentityType, deserializer.NewTypedIdentityVerifierDeserializer(&x509.IdentityDeserializer{}, &x509.AuditMatcherDeserializer{}))
@@ -89,7 +89,7 @@ func NewEIDRHDeserializer() *EIDRHDeserializer {
 	d := deserializer.NewEIDRHDeserializer()
 	d.AddDeserializer(idemix.IdentityType, &idemix.AuditInfoDeserializer{})
 	d.AddDeserializer(idemixnym.IdentityType, &idemixnym.AuditInfoDeserializer{})
-	d.AddDeserializer(lazer.IdentityType, &lazer.AuditInfoDeserializer{})
+	d.AddDeserializer(pqidemix.IdentityType, &pqidemix.AuditInfoDeserializer{})
 	d.AddDeserializer(x509.IdentityType, &x509.AuditInfoDeserializer{})
 	d.AddDeserializer(htlc2.ScriptType, htlc.NewAuditDeserializer(d))
 	d.AddDeserializer(multisig.Multisig, &multisig.AuditInfoDeserializer{})

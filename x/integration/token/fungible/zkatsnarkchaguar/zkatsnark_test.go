@@ -42,8 +42,8 @@ const (
 	HSM
 	WebEnabled
 	WithEndorsers
-	// LazerOwners issues lazer (post-quantum) owner wallets.
-	LazerOwners
+	// PQIdemixOwners issues pqidemix (post-quantum) owner wallets.
+	PQIdemixOwners
 )
 
 var _ = Describe("EndToEnd", func() {
@@ -141,10 +141,10 @@ var _ = Describe("EndToEnd", func() {
 			})
 		})
 
-		// Owner wallets are lazer (post-quantum) wallets. Not in ZKATSNARK_ITEST_LABELS: it has never run (it needs Docker and the Fabric binaries).
-		// WithLazerOwners raises token.validation.limits on the nodes, a lazer signature being about 53 KiB.
-		Describe("Redeem with lazer owners", t.Label, func() {
-			ts, selector := newTestSuite(t.CommType, Aries|WithEndorsers|LazerOwners, t.ReplicationFactor, "", "alice", "bob", "charlie")
+		// Owner wallets are pqidemix (post-quantum) wallets. Not in ZKATSNARK_ITEST_LABELS: it has never run (it needs Docker and the Fabric binaries).
+		// WithPQIdemixOwners raises token.validation.limits on the nodes, a pqidemix signature being about 43 KiB.
+		Describe("Redeem with pqidemix owners", t.Label, func() {
+			ts, selector := newTestSuite(t.CommType, Aries|WithEndorsers|PQIdemixOwners, t.ReplicationFactor, "", "alice", "bob", "charlie")
 			BeforeEach(ts.Setup)
 			AfterEach(ts.TearDown)
 			It("Test redeem", Label("T15"), func() { fungible.TestRedeem(ts.II, selector, "default") })
@@ -257,8 +257,8 @@ func newTestSuite(commType fsc.P2PCommunicationType, mask int, factor int, token
 	}
 
 	var topologyOpts []topology.Option
-	if mask&LazerOwners > 0 {
-		topologyOpts = append(topologyOpts, topology.WithLazerOwners())
+	if mask&PQIdemixOwners > 0 {
+		topologyOpts = append(topologyOpts, topology.WithPQIdemixOwners())
 	}
 
 	return newSuite(tmsOpts, topologyOpts...), selector

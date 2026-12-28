@@ -15,16 +15,17 @@ import (
 
 	zdriver "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/driver"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ca"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
 )
 
-type lazerKeystore struct {
+type pqidemixKeystore struct {
 	mu sync.Mutex
 	m  map[string][]byte
 }
 
-func (k *lazerKeystore) Put(id string, key any) error {
+func (k *pqidemixKeystore) Put(id string, key any) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.m == nil {
@@ -39,7 +40,7 @@ func (k *lazerKeystore) Put(id string, key any) error {
 	return nil
 }
 
-func (k *lazerKeystore) Get(id string, key any) error {
+func (k *pqidemixKeystore) Get(id string, key any) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	b, ok := k.m[id]
@@ -55,7 +56,7 @@ func (k *lazerKeystore) Get(id string, key any) error {
 	return nil
 }
 
-func (k *lazerKeystore) Delete(id string) error {
+func (k *pqidemixKeystore) Delete(id string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	delete(k.m, id)
@@ -63,19 +64,27 @@ func (k *lazerKeystore) Delete(id string) error {
 	return nil
 }
 
-func (k *lazerKeystore) Close() error { return nil }
+func (k *pqidemixKeystore) Close() error { return nil }
 
-type lazerIDStore struct{}
+type pqidemixIDStore struct{}
 
-func (lazerIDStore) GetSignerInfo(context.Context, []byte) ([]byte, error) { return nil, nil }
+func (pqidemixIDStore) GetSignerInfo(context.Context, []byte) ([]byte, error) { return nil, nil }
 
-// newLazerOwner returns an issuer public key and a lazer key manager of a wallet issued by it.
-func newLazerOwner(t *testing.T, eid string) ([]byte, *lazer.KeyManager) {
+// newPQIdemixOwner returns an issuer public key and a pqidemix key manager of a wallet issued by it.
+func newPQIdemixOwner(t *testing.T, eid string) ([]byte, *pqidemix.KeyManager) {
 	t.Helper()
-	isk, ipk := lazer.NewIssuerKey()
-	signer, err := lazer.IssueSignerConfig(isk, ipk, "org1", "member", eid, "rh-"+eid)
+	isk, ipk, err := ca.NewIssuerKey()
 	require.NoError(t, err)
-	km, err := lazer.NewKeyManager(&lazer.Config{Version: lazer.ProtocolVersionV1, Name: eid, IPK: ipk, Signer: signer}, &lazerKeystore{}, lazerIDStore{})
+	signer, err := ca.IssueSignerConfig(isk, ipk, "org1", "member", eid, "rh-"+eid)
+	require.NoError(t, err)
+	km, err := pqidemix.NewKeyManager(&pqidemix.Config{
+		Version:    pqidemix.ProtocolVersionV1,
+		ProfileID:  pqidemix.Profile128,
+		EphemAlgID: ca.AlgMLDSA65,
+		Name:       eid,
+		IPK:        ipk,
+		Signer:     signer,
+	}, &pqidemixKeystore{}, pqidemixIDStore{})
 	require.NoError(t, err)
 	t.Cleanup(km.Close)
 
@@ -90,28 +99,28 @@ func noIdemixPP() *pp.PublicParams {
 	return p
 }
 
-func lazerPP(ipks ...[]byte) *pp.PublicParams {
+func pqidemixPP(ipks ...[]byte) *pp.PublicParams {
 	p := noIdemixPP()
 	for _, ipk := range ipks {
-		p.LazerIssuerPublicKeys = append(p.LazerIssuerPublicKeys, &pp.LazerIssuerPublicKey{PublicKey: ipk})
+		p.PQIdemixIssuerPublicKeys = append(p.PQIdemixIssuerPublicKeys, &pp.PQIdemixIssuerPublicKey{PublicKey: ipk})
 	}
 
 	return p
 }
 
-func TestNewDeserializer_Lazer(t *testing.T) {
+func TestNewDeserializer_PQIdemix(t *testing.T) {
 	ctx := context.Background()
-	ipk, km := newLazerOwner(t, "alice")
+	ipk, km := newPQIdemixOwner(t, "alice")
 	desc, err := km.Identity(ctx, nil)
 	require.NoError(t, err)
-	owner, err := identity.WrapWithType(lazer.IdentityType, desc.Identity)
+	owner, err := identity.WrapWithType(pqidemix.IdentityType, desc.Identity)
 	require.NoError(t, err)
 	msg := []byte("message")
 	sig, err := desc.Signer.Sign(msg)
 	require.NoError(t, err)
 
 	t.Run("owner verifier accepts the signature and rejects another message", func(t *testing.T) {
-		des, err := zdriver.NewDeserializer(lazerPP(ipk))
+		des, err := zdriver.NewDeserializer(pqidemixPP(ipk))
 		require.NoError(t, err)
 		v, err := des.GetOwnerVerifier(ctx, owner)
 		require.NoError(t, err)
@@ -119,28 +128,30 @@ func TestNewDeserializer_Lazer(t *testing.T) {
 		require.Error(t, v.Verify([]byte("other"), sig))
 	})
 	t.Run("audit info matches the owner", func(t *testing.T) {
-		des, err := zdriver.NewDeserializer(lazerPP(ipk))
+		des, err := zdriver.NewDeserializer(pqidemixPP(ipk))
 		require.NoError(t, err)
 		require.NoError(t, des.MatchIdentity(ctx, owner, desc.AuditInfo))
 	})
 	t.Run("second issuer key is accepted", func(t *testing.T) {
-		_, ipk2 := lazer.NewIssuerKey()
-		des, err := zdriver.NewDeserializer(lazerPP(ipk2, ipk))
+		_, ipk2, err := ca.NewIssuerKey()
+		require.NoError(t, err)
+		des, err := zdriver.NewDeserializer(pqidemixPP(ipk2, ipk))
 		require.NoError(t, err)
 		v, err := des.GetOwnerVerifier(ctx, owner)
 		require.NoError(t, err)
 		require.NoError(t, v.Verify(msg, sig))
 		require.NoError(t, des.MatchIdentity(ctx, owner, desc.AuditInfo))
 	})
-	t.Run("without the lazer issuer key the owner is rejected", func(t *testing.T) {
+	t.Run("without the pqidemix issuer key the owner is rejected", func(t *testing.T) {
 		des, err := zdriver.NewDeserializer(noIdemixPP())
 		require.NoError(t, err)
 		_, err = des.GetOwnerVerifier(ctx, owner)
 		require.Error(t, err)
 	})
 	t.Run("a different issuer key rejects the signature", func(t *testing.T) {
-		_, other := lazer.NewIssuerKey()
-		des, err := zdriver.NewDeserializer(lazerPP(other))
+		_, other, err := ca.NewIssuerKey()
+		require.NoError(t, err)
+		des, err := zdriver.NewDeserializer(pqidemixPP(other))
 		require.NoError(t, err)
 		v, err := des.GetOwnerVerifier(ctx, owner)
 		if err == nil {
@@ -148,23 +159,23 @@ func TestNewDeserializer_Lazer(t *testing.T) {
 		}
 	})
 	t.Run("invalid issuer public key", func(t *testing.T) {
-		_, err := zdriver.NewDeserializer(lazerPP([]byte("garbage")))
+		_, err := zdriver.NewDeserializer(pqidemixPP([]byte("garbage")))
 		require.Error(t, err)
 	})
 	t.Run("nil issuer public key", func(t *testing.T) {
 		p := noIdemixPP()
-		p.LazerIssuerPublicKeys = []*pp.LazerIssuerPublicKey{nil}
+		p.PQIdemixIssuerPublicKeys = []*pp.PQIdemixIssuerPublicKey{nil}
 		_, err := zdriver.NewDeserializer(p)
 		require.Error(t, err)
 	})
 }
 
-func TestNewEIDRHDeserializer_Lazer(t *testing.T) {
+func TestNewEIDRHDeserializer_PQIdemix(t *testing.T) {
 	ctx := context.Background()
-	_, km := newLazerOwner(t, "bob")
+	_, km := newPQIdemixOwner(t, "bob")
 	desc, err := km.Identity(ctx, nil)
 	require.NoError(t, err)
-	owner, err := identity.WrapWithType(lazer.IdentityType, desc.Identity)
+	owner, err := identity.WrapWithType(pqidemix.IdentityType, desc.Identity)
 	require.NoError(t, err)
 
 	eid, rh, err := zdriver.NewEIDRHDeserializer().GetEIDAndRH(ctx, owner, desc.AuditInfo)

@@ -58,7 +58,7 @@ const (
 //     so the previous auditor stops being recognized.
 //   - T12, T14 (multisig, policy identities): new cfabtoken outputs accept committed-EID owners and
 //     HTLC scripts wrapping them only.
-//   - T15 (lazer owners): no lazer owners.
+//   - T15 (pqidemix owners): no pqidemix owners.
 //   - Aries and HSM variants: they apply to idemix and to HSM-backed x509 keys, which are not covered here.
 var _ = Describe("EndToEnd", func() {
 	for _, t := range integration2.LibP2PNoReplicationOnly {

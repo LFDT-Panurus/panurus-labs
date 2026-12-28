@@ -17,7 +17,7 @@ import (
 	zkatsnarkcrypto "github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/generators/crypto/zkatsnarkv1"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/crypto/zkatdlognoghv1"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/topology"
@@ -127,13 +127,13 @@ func (d *ZkatsnarkPublicParamsGenerator) Generate(tms *topology.TMS, wallets *to
 		}
 	}
 
-	var lazerKeys []*pp.LazerIssuerPublicKey
-	if zkatsnarkcrypto.IsLazerOwners(tms) {
-		_, lazerIPK, err := lazer.ReadIssuerKeys(zkatsnarkcrypto.LazerCADir(idemixRootPath))
+	var pqidemixKeys []*pp.PQIdemixIssuerPublicKey
+	if zkatsnarkcrypto.IsPQIdemixOwners(tms) {
+		_, pqidemixIPK, err := pqidemix.ReadIssuerKeys(zkatsnarkcrypto.PQIdemixCADir(idemixRootPath))
 		if err != nil {
-			return nil, errors.Wrapf(err, "failed to read the lazer issuer keys")
+			return nil, errors.Wrapf(err, "failed to read the pqidemix issuer keys")
 		}
-		lazerKeys = append(lazerKeys, &pp.LazerIssuerPublicKey{PublicKey: lazerIPK})
+		pqidemixKeys = append(pqidemixKeys, &pp.PQIdemixIssuerPublicKey{PublicKey: pqidemixIPK})
 	}
 
 	idemixKeys := []*pp.IdemixIssuerPublicKey{
@@ -182,12 +182,12 @@ func (d *ZkatsnarkPublicParamsGenerator) Generate(tms *topology.TMS, wallets *to
 
 	// Build, validate and set up the public parameters (circuit keys included).
 	params, err := setup.GeneratePublicParams(setup.GenerateOptions{
-		Version:                d.DriverVersion,
-		MaxBits:                int(bits),
-		IdemixIssuerPublicKeys: idemixKeys,
-		LazerIssuerPublicKeys:  lazerKeys,
-		Issuers:                issuers,
-		Auditors:               auditors,
+		Version:                  d.DriverVersion,
+		MaxBits:                  int(bits),
+		IdemixIssuerPublicKeys:   idemixKeys,
+		PQIdemixIssuerPublicKeys: pqidemixKeys,
+		Issuers:                  issuers,
+		Auditors:                 auditors,
 	})
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to generate public parameters")

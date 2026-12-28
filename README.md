@@ -28,7 +28,6 @@ Use them at your own risk.
 
 | Extension | Module path | Status | Documentation |
 |-----------|-------------|--------|---------------|
-| lazer: post-quantum anonymous identities | `github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer` | Experimental | [README](x/token/services/identity/lazer/README.md) |
 | pqidemix: fast post-quantum anonymous credentials (ML-DSA + LNP-tbox) | `github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix` | Experimental | [README](x/token/services/identity/pqidemix/README.md), [design](docs/services/identity-pqidemix-performance-design.md), [evaluation](docs/services/identity-pqidemix-performance-evaluation.md) |
 | zkatsnark: zero-knowledge SNARK token driver (gnark) | `github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark` | Experimental | [README](x/token/core/zkatsnark/README.md), [docs](docs/drivers/zkatsnark.md) |
 | hashcomm: hash-commitment token type for the tokens service | `github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm` | Experimental | [README](x/token/services/tokens/core/hashcomm/README.md), [docs](docs/services/tokens-hashcomm.md) |

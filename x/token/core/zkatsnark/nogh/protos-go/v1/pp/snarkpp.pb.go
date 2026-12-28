@@ -83,30 +83,30 @@ func (x *IdemixIssuerPublicKey) GetCurveId() uint64 {
 	return 0
 }
 
-// LazerIssuerPublicKey contains the public key of a post-quantum lazer issuer.
+// PQIdemixIssuerPublicKey contains the public key of a post-quantum pqidemix issuer.
 // This is used for pseudonymous owner identities in the wallet service.
-type LazerIssuerPublicKey struct {
+type PQIdemixIssuerPublicKey struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// public_key is the serialized lazer issuer public key
+	// public_key is the serialized pqidemix issuer public key
 	PublicKey     []byte `protobuf:"bytes,1,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *LazerIssuerPublicKey) Reset() {
-	*x = LazerIssuerPublicKey{}
+func (x *PQIdemixIssuerPublicKey) Reset() {
+	*x = PQIdemixIssuerPublicKey{}
 	mi := &file_snarkpp_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *LazerIssuerPublicKey) String() string {
+func (x *PQIdemixIssuerPublicKey) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*LazerIssuerPublicKey) ProtoMessage() {}
+func (*PQIdemixIssuerPublicKey) ProtoMessage() {}
 
-func (x *LazerIssuerPublicKey) ProtoReflect() protoreflect.Message {
+func (x *PQIdemixIssuerPublicKey) ProtoReflect() protoreflect.Message {
 	mi := &file_snarkpp_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -118,12 +118,12 @@ func (x *LazerIssuerPublicKey) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use LazerIssuerPublicKey.ProtoReflect.Descriptor instead.
-func (*LazerIssuerPublicKey) Descriptor() ([]byte, []int) {
+// Deprecated: Use PQIdemixIssuerPublicKey.ProtoReflect.Descriptor instead.
+func (*PQIdemixIssuerPublicKey) Descriptor() ([]byte, []int) {
 	return file_snarkpp_proto_rawDescGZIP(), []int{1}
 }
 
-func (x *LazerIssuerPublicKey) GetPublicKey() []byte {
+func (x *PQIdemixIssuerPublicKey) GetPublicKey() []byte {
 	if x != nil {
 		return x.PublicKey
 	}
@@ -171,9 +171,9 @@ type PublicParameters struct {
 	// public parameters whose outputs can be upgraded to zkatsnark; empty when
 	// ZKAT-DLOG upgrades are not supported
 	LegacyDlogPublicParams []byte `protobuf:"bytes,15,opt,name=legacy_dlog_public_params,json=legacyDlogPublicParams,proto3" json:"legacy_dlog_public_params,omitempty"`
-	// lazer_issuer_public_keys lists lazer issuer public keys for post-quantum owner identities.
+	// pqidemix_issuer_public_keys lists pqidemix issuer public keys for post-quantum owner identities.
 	// Wallets should prefer keys with lower array indices.
-	LazerIssuerPublicKeys []*LazerIssuerPublicKey `protobuf:"bytes,16,rep,name=lazer_issuer_public_keys,json=lazerIssuerPublicKeys,proto3" json:"lazer_issuer_public_keys,omitempty"`
+	PqidemixIssuerPublicKeys []*PQIdemixIssuerPublicKey `protobuf:"bytes,16,rep,name=pqidemix_issuer_public_keys,json=pqidemixIssuerPublicKeys,proto3" json:"pqidemix_issuer_public_keys,omitempty"`
 	// plonk_srs is the serialized canonical universal KZG SRS used by PLONK to
 	// compile and index variable-arity action circuits on demand
 	PlonkSrs []byte `protobuf:"bytes,17,opt,name=plonk_srs,json=plonkSrs,proto3" json:"plonk_srs,omitempty"`
@@ -320,9 +320,9 @@ func (x *PublicParameters) GetLegacyDlogPublicParams() []byte {
 	return nil
 }
 
-func (x *PublicParameters) GetLazerIssuerPublicKeys() []*LazerIssuerPublicKey {
+func (x *PublicParameters) GetPqidemixIssuerPublicKeys() []*PQIdemixIssuerPublicKey {
 	if x != nil {
-		return x.LazerIssuerPublicKeys
+		return x.PqidemixIssuerPublicKeys
 	}
 	return nil
 }
@@ -349,10 +349,10 @@ const file_snarkpp_proto_rawDesc = "" +
 	"\x15IdemixIssuerPublicKey\x12\x1d\n" +
 	"\n" +
 	"public_key\x18\x01 \x01(\fR\tpublicKey\x12\x19\n" +
-	"\bcurve_id\x18\x02 \x01(\x04R\acurveId\"5\n" +
-	"\x14LazerIssuerPublicKey\x12\x1d\n" +
+	"\bcurve_id\x18\x02 \x01(\x04R\acurveId\"8\n" +
+	"\x17PQIdemixIssuerPublicKey\x12\x1d\n" +
 	"\n" +
-	"public_key\x18\x01 \x01(\fR\tpublicKey\"\xa4\b\n" +
+	"public_key\x18\x01 \x01(\fR\tpublicKey\"\xad\b\n" +
 	"\x10PublicParameters\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12%\n" +
 	"\x0escheme_version\x18\x02 \x01(\rR\rschemeVersion\x120\n" +
@@ -369,8 +369,8 @@ const file_snarkpp_proto_rawDesc = "" +
 	"\bmax_bits\x18\f \x01(\rR\amaxBits\x12u\n" +
 	"\x19idemix_issuer_public_keys\x18\r \x03(\v2:.fabric_token_sdk.token.zkatsnark.v1.IdemixIssuerPublicKeyR\x16idemixIssuerPublicKeys\x12i\n" +
 	"\fextra_params\x18\x0e \x03(\v2F.fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntryR\vextraParams\x129\n" +
-	"\x19legacy_dlog_public_params\x18\x0f \x01(\fR\x16legacyDlogPublicParams\x12r\n" +
-	"\x18lazer_issuer_public_keys\x18\x10 \x03(\v29.fabric_token_sdk.token.zkatsnark.v1.LazerIssuerPublicKeyR\x15lazerIssuerPublicKeys\x12\x1b\n" +
+	"\x19legacy_dlog_public_params\x18\x0f \x01(\fR\x16legacyDlogPublicParams\x12{\n" +
+	"\x1bpqidemix_issuer_public_keys\x18\x10 \x03(\v2<.fabric_token_sdk.token.zkatsnark.v1.PQIdemixIssuerPublicKeyR\x18pqidemixIssuerPublicKeys\x12\x1b\n" +
 	"\tplonk_srs\x18\x11 \x01(\fR\bplonkSrs\x12+\n" +
 	"\x11commitment_scheme\x18\x12 \x01(\tR\x10commitmentScheme\x1a>\n" +
 	"\x10ExtraParamsEntry\x12\x10\n" +
@@ -391,18 +391,18 @@ func file_snarkpp_proto_rawDescGZIP() []byte {
 
 var file_snarkpp_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_snarkpp_proto_goTypes = []any{
-	(*IdemixIssuerPublicKey)(nil), // 0: fabric_token_sdk.token.zkatsnark.v1.IdemixIssuerPublicKey
-	(*LazerIssuerPublicKey)(nil),  // 1: fabric_token_sdk.token.zkatsnark.v1.LazerIssuerPublicKey
-	(*PublicParameters)(nil),      // 2: fabric_token_sdk.token.zkatsnark.v1.PublicParameters
-	nil,                           // 3: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntry
-	(*v1.Identity)(nil),           // 4: panurus.token.driver.v1.Identity
+	(*IdemixIssuerPublicKey)(nil),   // 0: fabric_token_sdk.token.zkatsnark.v1.IdemixIssuerPublicKey
+	(*PQIdemixIssuerPublicKey)(nil), // 1: fabric_token_sdk.token.zkatsnark.v1.PQIdemixIssuerPublicKey
+	(*PublicParameters)(nil),        // 2: fabric_token_sdk.token.zkatsnark.v1.PublicParameters
+	nil,                             // 3: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntry
+	(*v1.Identity)(nil),             // 4: panurus.token.driver.v1.Identity
 }
 var file_snarkpp_proto_depIdxs = []int32{
 	4, // 0: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.auditor_identities:type_name -> panurus.token.driver.v1.Identity
 	4, // 1: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.issuer_identities:type_name -> panurus.token.driver.v1.Identity
 	0, // 2: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.idemix_issuer_public_keys:type_name -> fabric_token_sdk.token.zkatsnark.v1.IdemixIssuerPublicKey
 	3, // 3: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.extra_params:type_name -> fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntry
-	1, // 4: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.lazer_issuer_public_keys:type_name -> fabric_token_sdk.token.zkatsnark.v1.LazerIssuerPublicKey
+	1, // 4: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.pqidemix_issuer_public_keys:type_name -> fabric_token_sdk.token.zkatsnark.v1.PQIdemixIssuerPublicKey
 	5, // [5:5] is the sub-list for method output_type
 	5, // [5:5] is the sub-list for method input_type
 	5, // [5:5] is the sub-list for extension type_name

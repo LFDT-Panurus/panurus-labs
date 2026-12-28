@@ -15,28 +15,39 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/storage/db/kvs"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ca"
 )
 
-// LoadLazerOwnerIdentity creates a lazer issuer and an owner identity issued by it.
+// LoadPQIdemixOwnerIdentity creates a pqidemix issuer and an owner identity issued by it.
 // It returns the owner identity and the issuer public key.
-func LoadLazerOwnerIdentity(ctx context.Context) (*nbenchmark.OwnerIdentity, []byte, error) {
+func LoadPQIdemixOwnerIdentity(ctx context.Context) (*nbenchmark.OwnerIdentity, []byte, error) {
 	backend, err := kvs.NewInMemory()
 	if err != nil {
 		return nil, nil, err
 	}
 	ids := kvs.NewIdentityStore(backend, driver.TMSID{Network: "net", Channel: "ch", Namespace: "ns"})
-	isk, ipk := lazer.NewIssuerKey()
-	signer, err := lazer.IssueSignerConfig(isk, ipk, "org1", "member", "alice", "rh-alice")
+	isk, ipk, err := ca.NewIssuerKey()
 	if err != nil {
-		return nil, nil, errors.Wrap(err, "failed issuing lazer signer config")
+		return nil, nil, errors.Wrap(err, "failed generating pqidemix issuer key")
 	}
-	km, err := lazer.NewKeyManager(
-		&lazer.Config{Version: lazer.ProtocolVersionV1, Name: "alice", IPK: ipk, Signer: signer},
+	signer, err := ca.IssueSignerConfig(isk, ipk, "org1", "member", "alice", "rh-alice")
+	if err != nil {
+		return nil, nil, errors.Wrap(err, "failed issuing pqidemix signer config")
+	}
+	km, err := pqidemix.NewKeyManager(
+		&pqidemix.Config{
+			Version:    pqidemix.ProtocolVersionV1,
+			ProfileID:  pqidemix.Profile128,
+			EphemAlgID: ca.AlgMLDSA65,
+			Name:       "alice",
+			IPK:        ipk,
+			Signer:     signer,
+		},
 		kvs.Keystore(backend), ids,
 	)
 	if err != nil {
-		return nil, nil, errors.Wrap(err, "failed creating lazer key manager")
+		return nil, nil, errors.Wrap(err, "failed creating pqidemix key manager")
 	}
 	// km is not closed: the signing identity keeps using its prover. The test process releases it.
 
@@ -51,7 +62,7 @@ func LoadLazerOwnerIdentity(ctx context.Context) (*nbenchmark.OwnerIdentity, []b
 	if err != nil {
 		return nil, nil, err
 	}
-	id, err := identity.WrapWithType(lazer.IdentityType, desc.Identity)
+	id, err := identity.WrapWithType(pqidemix.IdentityType, desc.Identity)
 	if err != nil {
 		return nil, nil, err
 	}

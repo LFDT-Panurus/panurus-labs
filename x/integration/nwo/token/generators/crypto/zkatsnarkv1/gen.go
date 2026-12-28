@@ -16,7 +16,7 @@ import (
 
 	idemix "github.com/IBM/idemix/msp"
 	mathlib "github.com/IBM/mathlib"
-	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ca"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/commands"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/crypto/fabtokenv1"
@@ -54,16 +54,16 @@ func IsAries(tms *topology.TMS) bool {
 	return false
 }
 
-// WithLazerOwners notifies the backend to issue the owner wallets as lazer (post-quantum) wallets.
+// WithPQIdemixOwners notifies the backend to issue the owner wallets as pqidemix (post-quantum) wallets.
 // The idemix CA is still created: the public parameters require an idemix issuer public key.
-// Remote owner wallets are not supported with lazer.
-func WithLazerOwners(tms *topology.TMS) {
-	tms.BackendParams["lazer.owners"] = true
+// Remote owner wallets are not supported with pqidemix.
+func WithPQIdemixOwners(tms *topology.TMS) {
+	tms.BackendParams["pqidemix.owners"] = true
 }
 
-// IsLazerOwners returns true if this TMS requires lazer owner wallets.
-func IsLazerOwners(tms *topology.TMS) bool {
-	boxed, ok := tms.BackendParams["lazer.owners"]
+// IsPQIdemixOwners returns true if this TMS requires pqidemix owner wallets.
+func IsPQIdemixOwners(tms *topology.TMS) bool {
+	boxed, ok := tms.BackendParams["pqidemix.owners"]
 	if ok {
 		return boxed.(bool)
 	}
@@ -87,10 +87,10 @@ func IsLegacyDLog(tms *topology.TMS) bool {
 	return false
 }
 
-// LazerCADir returns the directory of the lazer issuer keys of the TMS, given its idemix CA directory
+// PQIdemixCADir returns the directory of the pqidemix issuer keys of the TMS, given its idemix CA directory
 // (the one Setup returns).
-func LazerCADir(idemixRoot string) string {
-	return filepath.Join(filepath.Dir(idemixRoot), "lazer")
+func PQIdemixCADir(idemixRoot string) string {
+	return filepath.Join(filepath.Dir(idemixRoot), "pqidemix")
 }
 
 // WithCSP notifies the backend to generate public parameters that use the
@@ -164,9 +164,12 @@ func (d *CryptoMaterialGenerator) Setup(tms *topology.TMS) (string, error) {
 	}
 	gomega.Eventually(sess, d.EventuallyTimeout).Should(gexec.Exit(0))
 
-	if IsLazerOwners(tms) {
-		sk, pk := lazer.NewIssuerKey()
-		if err := lazer.WriteIssuerKeys(LazerCADir(output), sk, pk); err != nil {
+	if IsPQIdemixOwners(tms) {
+		sk, pk, err := ca.NewIssuerKey()
+		if err != nil {
+			return "", err
+		}
+		if err := ca.WriteIssuerKeys(PQIdemixCADir(output), sk, pk); err != nil {
 			return "", err
 		}
 	}
@@ -186,8 +189,8 @@ func (d *CryptoMaterialGenerator) GenerateOwnerIdentities(tms *topology.TMS, n *
 		curveID = mathlib.CurveIDToString(mathlib.BLS12_381_BBS_GURVY)
 	}
 
-	if IsLazerOwners(tms) {
-		return d.generateLazerOwnerIdentities(tms, n, owners...)
+	if IsPQIdemixOwners(tms) {
+		return d.generatePQIdemixOwnerIdentities(tms, n, owners...)
 	}
 
 	var res []topology.Identity
@@ -264,21 +267,21 @@ func (d *CryptoMaterialGenerator) GenerateOwnerIdentities(tms *topology.TMS, n *
 	return res
 }
 
-// generateLazerOwnerIdentities issues a lazer wallet to each owner, under the lazer CA of the TMS.
-func (d *CryptoMaterialGenerator) generateLazerOwnerIdentities(tms *topology.TMS, n *node.Node, owners ...string) []topology.Identity {
+// generatePQIdemixOwnerIdentities issues a pqidemix wallet to each owner, under the pqidemix CA of the TMS.
+func (d *CryptoMaterialGenerator) generatePQIdemixOwnerIdentities(tms *topology.TMS, n *node.Node, owners ...string) []topology.Identity {
 	tmsID := tms.ID()
-	caDir := LazerCADir(filepath.Join(d.TokenPlatform.TokenDir(), "crypto", tmsID, "idemix"))
-	isk, ipk, err := lazer.ReadIssuerKeys(caDir)
+	caDir := PQIdemixCADir(filepath.Join(d.TokenPlatform.TokenDir(), "crypto", tmsID, "idemix"))
+	isk, ipk, err := ca.ReadIssuerKeys(caDir)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 	var res []topology.Identity
 	for i, owner := range owners {
-		gomega.Expect(topology.ToOptions(n.Options).IsRemoteOwner(owner)).To(gomega.BeFalse(), "remote owner wallets are not supported with lazer")
+		gomega.Expect(topology.ToOptions(n.Options).IsRemoteOwner(owner)).To(gomega.BeFalse(), "remote owner wallets are not supported with pqidemix")
 
-		userOutput := filepath.Join(d.TokenPlatform.TokenDir(), "crypto", tmsID, "lazer-owners", owner)
-		signer, err := lazer.IssueSignerConfig(isk, ipk, tmsID+".example.com", "member", owner, fmt.Sprintf("1%d%d", d.RevocationHandlerIndex, i))
+		userOutput := filepath.Join(d.TokenPlatform.TokenDir(), "crypto", tmsID, "pqidemix-owners", owner)
+		signer, err := ca.IssueSignerConfig(isk, ipk, tmsID+".example.com", "member", owner, fmt.Sprintf("1%d%d", d.RevocationHandlerIndex, i))
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-		gomega.Expect(lazer.WriteSignerConfig(userOutput, signer, false)).To(gomega.Succeed())
+		gomega.Expect(ca.WriteSignerConfig(userOutput, signer, false)).To(gomega.Succeed())
 		res = append(res, topology.Identity{ID: owner, Path: userOutput})
 	}
 	d.RevocationHandlerIndex++

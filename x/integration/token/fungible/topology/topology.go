@@ -39,21 +39,21 @@ import (
 // Option customizes the token topology and its default TMS.
 type Option func(tokenTopology *token.Topology, tms *ttopology.TMS)
 
-// LazerMaxSignatureBytes and LazerMaxRequestBytes are the validation limits of a topology with lazer
-// owners: a lazer signature is about 53 KiB, over the default 4 KiB, and a request carries one per input.
+// PQIdemixMaxSignatureBytes and PQIdemixMaxRequestBytes are the validation limits of a topology with pqidemix
+// owners: a pqidemix signature is about 43 KiB, over the default 4 KiB, and a request carries one per input.
 const (
-	LazerMaxSignatureBytes = 128 << 10
-	LazerMaxRequestBytes   = 4 << 20
+	PQIdemixMaxSignatureBytes = 128 << 10
+	PQIdemixMaxRequestBytes   = 4 << 20
 )
 
-// WithLazerOwners makes the owner wallets of the default TMS lazer (post-quantum) wallets, and raises
+// WithPQIdemixOwners makes the owner wallets of the default TMS pqidemix (post-quantum) wallets, and raises
 // the validation limits of every node so that their signatures fit. It only applies to the ZKAT-SNARK driver.
-func WithLazerOwners() Option {
+func WithPQIdemixOwners() Option {
 	return func(tokenTopology *token.Topology, tms *ttopology.TMS) {
-		zkatsnarkv1.WithLazerOwners(tms)
+		zkatsnarkv1.WithPQIdemixOwners(tms)
 		tokenTopology.SetValidationLimits(utils.ResourceLimits{
-			MaxSignatureBytes: LazerMaxSignatureBytes,
-			MaxRequestBytes:   LazerMaxRequestBytes,
+			MaxSignatureBytes: PQIdemixMaxSignatureBytes,
+			MaxRequestBytes:   PQIdemixMaxRequestBytes,
 		})
 	}
 }

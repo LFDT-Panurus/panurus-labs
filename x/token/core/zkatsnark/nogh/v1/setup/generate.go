@@ -54,8 +54,8 @@ type GenerateOptions struct {
 	Precision uint64
 	// IdemixIssuerPublicKeys lists the idemix issuer public keys. At least one is required.
 	IdemixIssuerPublicKeys []*pp.IdemixIssuerPublicKey
-	// LazerIssuerPublicKeys lists the lazer (post-quantum) issuer public keys. Optional.
-	LazerIssuerPublicKeys []*pp.LazerIssuerPublicKey
+	// PQIdemixIssuerPublicKeys lists the pqidemix (post-quantum) issuer public keys. Optional.
+	PQIdemixIssuerPublicKeys []*pp.PQIdemixIssuerPublicKey
 	// Issuers lists the identities allowed to issue tokens. Empty means open-policy mode.
 	Issuers []driver.Identity
 	// Auditors lists the auditor identities.
@@ -115,7 +115,7 @@ func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 		return nil, errors.New("setup: at least one idemix issuer public key is required")
 	}
 	p.IdemixIssuerPublicKeys = opts.IdemixIssuerPublicKeys
-	p.LazerIssuerPublicKeys = opts.LazerIssuerPublicKeys
+	p.PQIdemixIssuerPublicKeys = opts.PQIdemixIssuerPublicKeys
 	p.IssuerIdentities = opts.Issuers
 	p.AuditorIdentities = opts.Auditors
 	p.ExtraParams = driver.Extras{}

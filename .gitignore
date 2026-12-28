@@ -4,7 +4,6 @@
 /.bob/
 
 go.work
-/.lazer/
 go.work.sum
 /.antigravitycli/
 /site/

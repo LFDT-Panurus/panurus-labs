@@ -2,14 +2,12 @@
 
 A `membership.KeyManager` / `KeyManagerProvider` / `Deserializer` implementing
 post-quantum Idemix-equivalent anonymous credentials for Panurus owner wallets.
-Identity type `pqidemix` (8), defined in `km.go` (not reserved in core Panurus).
+Identity type `pqidemix` (7), defined in `km.go` (not reserved in core Panurus).
 
 Status: **experimental**. The entire module — including wallets, verifiers,
 auditors, and the offline Falcon-512 issuer CA in [`ca/`](ca/) — is **100% pure
 Go + Go-Asm (`CGO_ENABLED=0`)** and registered in `GO_MODULES` (no C compiler or
-`liblazer.a` required anywhere). Leaves
-[`x/token/services/identity/lazer`](../lazer/README.md) unmodified as the measured
-baseline.
+`liblazer.a` required anywhere).
 
 Documentation:
 

@@ -32,7 +32,7 @@ var logger = logging.MustGetLogger()
 
 const (
 	// IdentityType is not reserved in core Panurus (token/driver) and may collide with a future core type.
-	IdentityType tdriver.IdentityType = 8
+	IdentityType tdriver.IdentityType = 7
 	// IdentityTypeString is the string identifier of the pqidemix identity type.
 	IdentityTypeString tdriver.IdentityTypeString = "pqidemix"
 

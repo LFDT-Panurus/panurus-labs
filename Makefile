@@ -16,8 +16,6 @@ include $(TOP)/checks.mk
 include $(TOP)/unit-tests.mk
 
 # Extension makefiles: one include for each extension that needs its own targets.
-# the lazer (post-quantum identity) targets
-include $(TOP)/lazer.mk
 # the pqidemix (post-quantum identity) targets
 include $(TOP)/pqidemix.mk
 # the zkatsnark driver targets
