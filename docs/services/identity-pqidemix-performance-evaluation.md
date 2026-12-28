@@ -204,7 +204,7 @@ export SSH_OPTS="-n -i $PERF_SSH_KEY -o ServerAliveInterval=30 -o ServerAliveCou
 
 ---
 
-## 7. Summary of Optimizations & Security Invariants
+## 7. Summary of Optimizations and Security Invariants
 
 1. **Algorithmic & Go-Level (`internal/lnp`, `prover`, `pqidemix`)**:
    - Word-level 64-bit bitstream `Encoder`/`Decoder`, zero-division `div2ModQCentered`, fused `nttInverseScaled`, and
