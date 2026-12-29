@@ -7,6 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 package ephem
 
 import (
+	"bytes"
 	"runtime"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa44"
@@ -78,6 +79,46 @@ func mldsa44ExpandKeyPair(seed []byte) ([]byte, *mldsa44.PrivateKey, error) {
 	wipeBytes(seedBuf[:])
 
 	return pk.Bytes(), sk, nil
+}
+
+func mldsa65ExpandKeyPairCheck(seed, expectedEPK []byte) (*mldsa65.PrivateKey, error) {
+	if len(seed) != mldsa65.SeedSize {
+		return nil, errors.Wrapf(ErrInvalidKey, "ML-DSA-65 seed length %d != %d", len(seed), mldsa65.SeedSize)
+	}
+	var seedBuf [mldsa65.SeedSize]byte
+	copy(seedBuf[:], seed)
+	pk, sk := mldsa65.NewKeyFromSeed(&seedBuf)
+	clearAVXState()
+	wipeBytes(seedBuf[:])
+	var pkBuf [mldsa65.PublicKeySize]byte
+	pk.Pack(&pkBuf)
+	if !bytes.Equal(pkBuf[:], expectedEPK) {
+		wipeMLDSA65Key(sk)
+
+		return nil, errors.Wrap(ErrInvalidKey, "ephem: derived ML-DSA-65 public key mismatch")
+	}
+
+	return sk, nil
+}
+
+func mldsa44ExpandKeyPairCheck(seed, expectedEPK []byte) (*mldsa44.PrivateKey, error) {
+	if len(seed) != mldsa44.SeedSize {
+		return nil, errors.Wrapf(ErrInvalidKey, "ML-DSA-44 seed length %d != %d", len(seed), mldsa44.SeedSize)
+	}
+	var seedBuf [mldsa44.SeedSize]byte
+	copy(seedBuf[:], seed)
+	pk, sk := mldsa44.NewKeyFromSeed(&seedBuf)
+	clearAVXState()
+	wipeBytes(seedBuf[:])
+	var pkBuf [mldsa44.PublicKeySize]byte
+	pk.Pack(&pkBuf)
+	if !bytes.Equal(pkBuf[:], expectedEPK) {
+		wipeMLDSA44Key(sk)
+
+		return nil, errors.Wrap(ErrInvalidKey, "ephem: derived ML-DSA-44 public key mismatch")
+	}
+
+	return sk, nil
 }
 
 func mldsa65ExpandPrivateKey(seed []byte) (*mldsa65.PrivateKey, error) {

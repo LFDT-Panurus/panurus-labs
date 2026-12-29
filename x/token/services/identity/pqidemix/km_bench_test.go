@@ -7,16 +7,65 @@ SPDX-License-Identifier: Apache-2.0
 package pqidemix
 
 import (
-	"context"
-	"math/rand"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/LFDT-Panurus/panurus/token/driver"
 	benchmark2 "github.com/LFDT-Panurus/panurus/token/services/benchmark"
 	"github.com/stretchr/testify/require"
 )
+
+type parallelBenchSample struct {
+	identity  []byte
+	auditInfo []byte
+	sigma     []byte
+	signer    *Signer
+}
+
+func generateParallelSamples(t *testing.T, w *testWallet, msg []byte) []parallelBenchSample {
+	t.Helper()
+	n := benchmark2.SetupSamples()
+	if n == 0 {
+		n = 256
+	}
+	samples := make([]parallelBenchSample, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, max(runtime.NumCPU(), 1))
+	for i := range n {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			id, err := w.km.Identity(t.Context(), nil)
+			if err != nil {
+				errs[i] = err
+
+				return
+			}
+			sigma, err := id.Signer.Sign(msg)
+			if err != nil {
+				errs[i] = err
+
+				return
+			}
+			w.store.put(id.Identity, id.SignerInfo)
+			samples[i] = parallelBenchSample{
+				identity:  id.Identity,
+				auditInfo: id.AuditInfo,
+				sigma:     sigma,
+				signer:    id.Signer.(*Signer),
+			}
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+
+	return samples
+}
 
 // BenchmarkKmIdentity benchmarks single-threaded identity creation.
 func BenchmarkKmIdentity(b *testing.B) {
@@ -28,8 +77,8 @@ func BenchmarkKmIdentity(b *testing.B) {
 	}
 }
 
-// TestParallelBenchmarkPQIdemixKMIdentity benchmarks identity creation in parallel
-// using the Panurus benchmark framework.
+// TestParallelBenchmarkPQIdemixKMIdentity benchmarks fresh single-use identity
+// creation in parallel using the Panurus benchmark framework.
 func TestParallelBenchmarkPQIdemixKMIdentity(t *testing.T) {
 	w := newTestWallet(t, "alice")
 
@@ -49,21 +98,30 @@ func TestParallelBenchmarkPQIdemixKMIdentity(t *testing.T) {
 	r.Print()
 }
 
-// TestParallelBenchmarkPQIdemixSign benchmarks signing in parallel
-// using the Panurus benchmark framework.
-func TestParallelBenchmarkPQIdemixSign(t *testing.T) {
+// TestParallelBenchmarkPQIdemixSpendSign benchmarks the real single-use spend
+// signing path in Panurus/zkatsnark: cold DeserializeSignerNoProbe + 1x Sign.
+func TestParallelBenchmarkPQIdemixSpendSign(t *testing.T) {
 	w := newTestWallet(t, "alice")
-	id, err := w.km.Identity(t.Context(), nil)
-	require.NoError(t, err)
+	msg := []byte("hello world")
+	samples := generateParallelSamples(t, w, msg)
 
 	workers, err := benchmark2.Workers(runtime.NumCPU())
 	require.NoError(t, err)
 
+	var cursor atomic.Uint64
 	r := benchmark2.RunBenchmark(
 		benchmark2.NewConfig(workers[0], benchmark2.Duration(), 3*time.Second),
-		func() driver.Signer { return id.Signer },
-		func(s driver.Signer) error {
-			_, err := s.Sign([]byte("hello world"))
+		func() *parallelBenchSample {
+			idx := cursor.Add(1) - 1
+
+			return &samples[idx%uint64(len(samples))]
+		},
+		func(s *parallelBenchSample) error {
+			signer, err := w.km.DeserializeSignerNoProbe(t.Context(), s.identity)
+			if err != nil {
+				return err
+			}
+			_, err = signer.Sign(msg)
 
 			return err
 		},
@@ -72,140 +130,119 @@ func TestParallelBenchmarkPQIdemixSign(t *testing.T) {
 	r.Print()
 }
 
-// TestParallelBenchmarkPQIdemixVerifyCold benchmarks cold verification (no pres LRU cache)
-// in parallel using the Panurus benchmark framework.
-func TestParallelBenchmarkPQIdemixVerifyCold(t *testing.T) {
-	benchmarkPQIdemixVerify(t, WithPresCacheCapacity(0))
-}
-
-// TestParallelBenchmarkPQIdemixVerifyCached benchmarks cached verification (default pres LRU cache)
-// in parallel using the Panurus benchmark framework.
-func TestParallelBenchmarkPQIdemixVerifyCached(t *testing.T) {
-	benchmarkPQIdemixVerify(t)
-}
-
-func benchmarkPQIdemixVerify(t *testing.T, opts ...DeserializerOption) {
-	t.Helper()
+// TestParallelBenchmarkPQIdemixSign benchmarks Sign in parallel (decrypt,
+// expand, check EPK, sign, and wipe per call; excludes DeserializeSigner).
+func TestParallelBenchmarkPQIdemixSign(t *testing.T) {
 	w := newTestWallet(t, "alice")
-	des, err := NewDeserializer(w.ipk, opts...)
-	require.NoError(t, err)
-	t.Cleanup(des.Close)
+	msg := []byte("hello world")
+	samples := generateParallelSamples(t, w, msg)
 
 	workers, err := benchmark2.Workers(runtime.NumCPU())
 	require.NoError(t, err)
 
-	n := benchmark2.SetupSamples()
-	if n == 0 {
-		n = 128
-	}
-	type sample struct {
-		verifier driver.Verifier
-		sigma    []byte
-	}
-	samples := make([]sample, 0, n)
-	for range n {
-		id, err := w.km.Identity(t.Context(), nil)
-		require.NoError(t, err)
-		sigma, err := id.Signer.Sign([]byte("hello world"))
-		require.NoError(t, err)
-		v, err := des.DeserializeVerifier(t.Context(), id.Identity)
-		require.NoError(t, err)
-		samples = append(samples, sample{verifier: v, sigma: sigma})
-	}
-
+	var cursor atomic.Uint64
 	r := benchmark2.RunBenchmark(
 		benchmark2.NewConfig(workers[0], benchmark2.Duration(), 3*time.Second),
-		func() sample { return samples[rand.Intn(len(samples))] },
-		func(s sample) error {
-			return s.verifier.Verify([]byte("hello world"), s.sigma)
+		func() *parallelBenchSample {
+			idx := cursor.Add(1) - 1
+
+			return &samples[idx%uint64(len(samples))]
+		},
+		func(s *parallelBenchSample) error {
+			_, err := s.signer.Sign(msg)
+
+			return err
 		},
 	)
 	require.Zero(t, r.ErrorCount, "benchmark operations failed")
 	r.Print()
 }
 
-// TestParallelBenchmarkPQIdemixDeserializeSigner benchmarks signer deserialization in parallel.
-func TestParallelBenchmarkPQIdemixDeserializeSigner(t *testing.T) {
-	benchmarkDeserializeSigner(t, func(ctx context.Context, km *KeyManager, raw []byte) error {
-		_, err := km.DeserializeSigner(ctx, raw)
-
-		return err
-	})
-}
-
-// TestParallelBenchmarkPQIdemixDeserializeSignerNoProbe benchmarks probe-free signer deserialization in parallel.
-func TestParallelBenchmarkPQIdemixDeserializeSignerNoProbe(t *testing.T) {
-	benchmarkDeserializeSigner(t, func(ctx context.Context, km *KeyManager, raw []byte) error {
-		_, err := km.DeserializeSignerNoProbe(ctx, raw)
-
-		return err
-	})
-}
-
-func benchmarkDeserializeSigner(t *testing.T, fn func(context.Context, *KeyManager, []byte) error) {
-	t.Helper()
+// TestParallelBenchmarkPQIdemixVerify benchmarks end-to-end single-verify
+// Endorser/Validator verification (DeserializeVerifier + Verify) in parallel.
+func TestParallelBenchmarkPQIdemixVerify(t *testing.T) {
 	w := newTestWallet(t, "alice")
+	des, err := NewDeserializer(w.ipk)
+	require.NoError(t, err)
+	t.Cleanup(des.Close)
+
+	msg := []byte("hello world")
+	samples := generateParallelSamples(t, w, msg)
 
 	workers, err := benchmark2.Workers(runtime.NumCPU())
 	require.NoError(t, err)
 
-	n := benchmark2.SetupSamples()
-	if n == 0 {
-		n = 128
-	}
-	ids := make([][]byte, 0, n)
-	for range n {
-		id, err := w.km.Identity(t.Context(), nil)
-		require.NoError(t, err)
-		w.store.put(id.Identity, id.SignerInfo)
-		ids = append(ids, id.Identity)
-	}
-
+	var cursor atomic.Uint64
 	r := benchmark2.RunBenchmark(
 		benchmark2.NewConfig(workers[0], benchmark2.Duration(), 3*time.Second),
-		func() []byte { return ids[rand.Intn(len(ids))] },
-		func(s []byte) error { return fn(t.Context(), w.km, s) },
+		func() *parallelBenchSample {
+			idx := cursor.Add(1) - 1
+
+			return &samples[idx%uint64(len(samples))]
+		},
+		func(s *parallelBenchSample) error {
+			v, err := des.DeserializeVerifier(t.Context(), s.identity)
+			if err != nil {
+				return err
+			}
+
+			return v.Verify(msg, s.sigma)
+		},
 	)
 	require.Zero(t, r.ErrorCount, "benchmark operations failed")
 	r.Print()
 }
 
-// TestParallelBenchmarkPQIdemixMatchIdentityCold benchmarks cold MatchIdentity in parallel.
-func TestParallelBenchmarkPQIdemixMatchIdentityCold(t *testing.T) {
-	benchmarkMatchIdentity(t, WithPresCacheCapacity(0))
-}
-
-// TestParallelBenchmarkPQIdemixMatchIdentityCached benchmarks cached MatchIdentity in parallel.
-func TestParallelBenchmarkPQIdemixMatchIdentityCached(t *testing.T) {
-	benchmarkMatchIdentity(t)
-}
-
-func benchmarkMatchIdentity(t *testing.T, opts ...DeserializerOption) {
-	t.Helper()
+// TestParallelBenchmarkPQIdemixDeserializeSigner benchmarks cold signer
+// deserialization (decode SignerInfo + AES-GCM ownership check) in parallel.
+func TestParallelBenchmarkPQIdemixDeserializeSigner(t *testing.T) {
 	w := newTestWallet(t, "alice")
-	des, err := NewDeserializer(w.ipk, opts...)
-	require.NoError(t, err)
-	t.Cleanup(des.Close)
+	msg := []byte("hello world")
+	samples := generateParallelSamples(t, w, msg)
 
 	workers, err := benchmark2.Workers(runtime.NumCPU())
 	require.NoError(t, err)
 
-	n := benchmark2.SetupSamples()
-	if n == 0 {
-		n = 128
-	}
-	type sample struct{ identity, auditInfo []byte }
-	samples := make([]sample, 0, n)
-	for range n {
-		id, err := w.km.Identity(t.Context(), nil)
-		require.NoError(t, err)
-		samples = append(samples, sample{identity: id.Identity, auditInfo: id.AuditInfo})
-	}
-
+	var cursor atomic.Uint64
 	r := benchmark2.RunBenchmark(
 		benchmark2.NewConfig(workers[0], benchmark2.Duration(), 3*time.Second),
-		func() sample { return samples[rand.Intn(len(samples))] },
-		func(s sample) error {
+		func() *parallelBenchSample {
+			idx := cursor.Add(1) - 1
+
+			return &samples[idx%uint64(len(samples))]
+		},
+		func(s *parallelBenchSample) error {
+			_, err := w.km.DeserializeSignerNoProbe(t.Context(), s.identity)
+
+			return err
+		},
+	)
+	require.Zero(t, r.ErrorCount, "benchmark operations failed")
+	r.Print()
+}
+
+// TestParallelBenchmarkPQIdemixMatchIdentity benchmarks cold MatchIdentity in parallel.
+func TestParallelBenchmarkPQIdemixMatchIdentity(t *testing.T) {
+	w := newTestWallet(t, "alice")
+	des, err := NewDeserializer(w.ipk)
+	require.NoError(t, err)
+	t.Cleanup(des.Close)
+
+	msg := []byte("hello world")
+	samples := generateParallelSamples(t, w, msg)
+
+	workers, err := benchmark2.Workers(runtime.NumCPU())
+	require.NoError(t, err)
+
+	var cursor atomic.Uint64
+	r := benchmark2.RunBenchmark(
+		benchmark2.NewConfig(workers[0], benchmark2.Duration(), 3*time.Second),
+		func() *parallelBenchSample {
+			idx := cursor.Add(1) - 1
+
+			return &samples[idx%uint64(len(samples))]
+		},
+		func(s *parallelBenchSample) error {
 			return des.MatchIdentity(t.Context(), s.identity, s.auditInfo)
 		},
 	)

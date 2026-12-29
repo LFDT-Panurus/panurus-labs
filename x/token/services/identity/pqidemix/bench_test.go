@@ -8,6 +8,8 @@ package pqidemix
 
 import (
 	"context"
+	"runtime"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -19,73 +21,117 @@ func BenchmarkPQIdemix(b *testing.B) {
 
 	var d any
 	b.Run("Identity", func(b *testing.B) {
+		b.ReportAllocs()
 		for range b.N {
 			desc, err := w.km.Identity(ctx, nil)
 			require.NoError(b, err)
 			d = desc
 		}
 	})
-	desc, err := w.km.Identity(ctx, nil)
-	require.NoError(b, err)
 	_ = d
 
+	// Pre-generate a pool of distinct single-use pseudonyms in parallel so
+	// every benchmark cycles across distinct identities and signatures.
+	const poolSize = 64
+	type sample struct {
+		identity  []byte
+		auditInfo []byte
+		sigma     []byte
+		signer    *Signer
+	}
 	msg := []byte("m")
-	sigma, err := desc.Signer.Sign(msg)
-	require.NoError(b, err)
-	b.Run("Sign", func(b *testing.B) {
-		for range b.N {
-			sigma, err = desc.Signer.Sign(msg)
+	samples := make([]sample, poolSize)
+	errs := make([]error, poolSize)
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, max(runtime.NumCPU(), 1))
+	for i := range poolSize {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			desc, err := w.km.Identity(ctx, nil)
+			if err != nil {
+				errs[i] = err
+
+				return
+			}
+			sigma, err := desc.Signer.Sign(msg)
+			if err != nil {
+				errs[i] = err
+
+				return
+			}
+			w.store.put(desc.Identity, desc.SignerInfo)
+			samples[i] = sample{
+				identity:  desc.Identity,
+				auditInfo: desc.AuditInfo,
+				sigma:     sigma,
+				signer:    desc.Signer.(*Signer),
+			}
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(b, err)
+	}
+	b.Logf("sizes: identity=%dB signature=%dB auditinfo=%dB",
+		len(samples[0].identity), len(samples[0].sigma), len(samples[0].auditInfo))
+
+	// SpendSign reflects the real single-use UTXO spend path in Panurus/zkatsnark:
+	// cold DeserializeSignerNoProbe followed by a single Sign.
+	b.Run("SpendSign", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := range b.N {
+			s := &samples[i%poolSize]
+			signer, err := w.km.DeserializeSignerNoProbe(ctx, s.identity)
+			require.NoError(b, err)
+			_, err = signer.Sign(msg)
 			require.NoError(b, err)
 		}
 	})
-	b.Logf("sizes: identity=%dB signature=%dB auditinfo=%dB signerinfo=%dB",
-		len(desc.Identity), len(sigma), len(desc.AuditInfo), len(desc.SignerInfo))
 
-	b.Run("VerifyCold", func(b *testing.B) {
-		des, err := NewDeserializer(w.ipk, WithPresCacheCapacity(0))
-		require.NoError(b, err)
-		b.Cleanup(des.Close)
-		v, err := des.DeserializeVerifier(ctx, desc.Identity)
-		require.NoError(b, err)
-		b.ResetTimer()
-		for range b.N {
-			require.NoError(b, v.Verify(msg, sigma))
+	b.Run("DeserializeSigner", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := range b.N {
+			s := &samples[i%poolSize]
+			_, err := w.km.DeserializeSignerNoProbe(ctx, s.identity)
+			require.NoError(b, err)
 		}
 	})
 
-	b.Run("VerifyCached", func(b *testing.B) {
+	b.Run("Sign", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := range b.N {
+			s := &samples[i%poolSize]
+			_, err := s.signer.Sign(msg)
+			require.NoError(b, err)
+		}
+	})
+
+	// Verify reflects the real Endorser/Validator path: DeserializeVerifier + Verify.
+	b.Run("Verify", func(b *testing.B) {
 		des, err := NewDeserializer(w.ipk)
 		require.NoError(b, err)
 		b.Cleanup(des.Close)
-		v, err := des.DeserializeVerifier(ctx, desc.Identity)
-		require.NoError(b, err)
-		// warm up presentation cache
-		require.NoError(b, v.Verify(msg, sigma))
+		b.ReportAllocs()
 		b.ResetTimer()
-		for range b.N {
-			require.NoError(b, v.Verify(msg, sigma))
+		for i := range b.N {
+			s := &samples[i%poolSize]
+			v, err := des.DeserializeVerifier(ctx, s.identity)
+			require.NoError(b, err)
+			require.NoError(b, v.Verify(msg, s.sigma))
 		}
 	})
 
-	b.Run("MatchIdentityCold", func(b *testing.B) {
-		des, err := NewDeserializer(w.ipk, WithPresCacheCapacity(0))
-		require.NoError(b, err)
-		b.Cleanup(des.Close)
-		b.ResetTimer()
-		for range b.N {
-			require.NoError(b, des.MatchIdentity(ctx, desc.Identity, desc.AuditInfo))
-		}
-	})
-
-	b.Run("MatchIdentityCached", func(b *testing.B) {
+	// MatchIdentity reflects cold Auditor identity-to-audit-info verification.
+	b.Run("MatchIdentity", func(b *testing.B) {
 		des, err := NewDeserializer(w.ipk)
 		require.NoError(b, err)
 		b.Cleanup(des.Close)
-		// warm up presentation cache
-		require.NoError(b, des.MatchIdentity(ctx, desc.Identity, desc.AuditInfo))
+		b.ReportAllocs()
 		b.ResetTimer()
-		for range b.N {
-			require.NoError(b, des.MatchIdentity(ctx, desc.Identity, desc.AuditInfo))
+		for i := range b.N {
+			s := &samples[i%poolSize]
+			require.NoError(b, des.MatchIdentity(ctx, s.identity, s.auditInfo))
 		}
 	})
 }

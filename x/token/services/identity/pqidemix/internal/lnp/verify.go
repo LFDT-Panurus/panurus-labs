@@ -9,6 +9,7 @@ package lnp
 import (
 	"encoding/binary"
 	"math/bits"
+	"runtime"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
@@ -146,7 +147,7 @@ type verifyScratch struct {
 	b0Z3        [Lambda / 2]Poly
 }
 
-var verifyScratchCh = make(chan *verifyScratch, 64)
+var verifyScratchCh = make(chan *verifyScratch, min(max(runtime.GOMAXPROCS(0), 1), 64))
 
 func getVerifyScratch() *verifyScratch {
 	select {

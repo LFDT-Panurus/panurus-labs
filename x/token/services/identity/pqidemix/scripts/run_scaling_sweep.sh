@@ -44,7 +44,7 @@ if [[ "${RUN_PQIDEMIX}" == "1" ]]; then
     echo "=== WORKERS=${w} ===" >> "${PQ_LOG}"
     (cd "${PQ_DIR}" && "${OUT_DIR}/pqidemix.test" \
       -test.v \
-      -test.run='^TestParallelBenchmarkPQIdemix(KMIdentity|Sign|VerifyCold|VerifyCached|DeserializeSigner$|MatchIdentityCold|MatchIdentityCached)$' \
+      -test.run='^TestParallelBenchmarkPQIdemix(KMIdentity|SpendSign|Sign|Verify|DeserializeSigner|MatchIdentity)$' \
       -workers="${w}" \
       "${EXTRA_ARGS[@]}") >> "${PQ_LOG}" 2>&1
   done

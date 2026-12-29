@@ -10,8 +10,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
@@ -131,26 +133,33 @@ func (k *memKeystore) Delete(id string) error {
 
 func (k *memKeystore) Close() error { return nil }
 
-// memIdentityStore is an in-memory IdentityStoreService.
+// memIdentityStore is an in-memory IdentityStoreService using copy-on-write
+// snapshots so concurrent GetSignerInfo reads are lock-free and race-free.
 type memIdentityStore struct {
-	mu sync.RWMutex
-	m  map[string][]byte
+	mu   sync.Mutex
+	snap atomic.Pointer[map[string][]byte]
 }
 
 func (s *memIdentityStore) put(id, info []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.m == nil {
-		s.m = map[string][]byte{}
+	old := s.snap.Load()
+	next := make(map[string][]byte, 1)
+	if old != nil {
+		next = make(map[string][]byte, len(*old)+1)
+		maps.Copy(next, *old)
 	}
-	s.m[string(id)] = info
+	next[string(id)] = info
+	s.snap.Store(&next)
 }
 
 func (s *memIdentityStore) GetSignerInfo(_ context.Context, id []byte) ([]byte, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	m := s.snap.Load()
+	if m == nil {
+		return nil, nil
+	}
 
-	return s.m[string(id)], nil
+	return (*m)[string(id)], nil
 }
 
 type mockConfig struct{}
@@ -202,18 +211,45 @@ func unmarshalSignature(raw []byte) (*Signature, error) {
 	return &sig, nil
 }
 
-// len returns the total number of cached entries across all shards (test helper).
-func (c *presCache) len() int {
-	if c == nil {
-		return 0
+// marshalSignature is a test helper that encodes sig as canonical ASN.1 DER.
+func marshalSignature(sig *Signature) ([]byte, error) {
+	if err := validateSignatureFields(sig); err != nil {
+		return nil, err
 	}
-	total := 0
-	for i := range c.shards {
-		s := &c.shards[i]
-		s.mu.Lock()
-		total += len(s.items)
-		s.mu.Unlock()
+	bodyLen := derSmallIntSize(sig.ProfileID) +
+		derSmallIntSize(sig.EphemAlgID) +
+		1 + derLenSize(len(sig.EPK)) + len(sig.EPK) +
+		1 + derLenSize(len(sig.NymRH)) + len(sig.NymRH) +
+		1 + derLenSize(len(sig.Pres)) + len(sig.Pres) +
+		1 + derLenSize(len(sig.EphemSig)) + len(sig.EphemSig)
+
+	raw := make([]byte, 0, 1+derLenSize(bodyLen)+bodyLen)
+	raw = append(raw, 0x30)
+	raw = appendDERLen(raw, bodyLen)
+	raw = appendDERSmallInt(raw, sig.ProfileID)
+	raw = appendDERSmallInt(raw, sig.EphemAlgID)
+	raw = appendDEROctetString(raw, sig.EPK)
+	raw = appendDEROctetString(raw, sig.NymRH)
+	raw = appendDEROctetString(raw, sig.Pres)
+	raw = appendDEROctetString(raw, sig.EphemSig)
+
+	return raw, nil
+}
+
+// ctxSigHashed is a test helper wrapping ctxSigHashedInto.
+func ctxSigHashed(profileID, ephemAlgID uint8, ipkHash [32]byte, nymEID, nymRH []byte) []byte {
+	var buf [ctxSigLen]byte
+	ctxSigHashedInto(&buf, profileID, ephemAlgID, ipkHash, nymEID, nymRH)
+
+	return append([]byte(nil), buf[:]...)
+}
+
+// decodeSignerInfo is a test helper wrapping decodeSignerInfoInto.
+func decodeSignerInfo(raw []byte) (*SignerInfo, error) {
+	info := &SignerInfo{}
+	if err := decodeSignerInfoInto(raw, info); err != nil {
+		return nil, err
 	}
 
-	return total
+	return info, nil
 }

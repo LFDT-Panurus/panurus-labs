@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"hash"
 	"strconv"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
@@ -253,6 +254,151 @@ func unmarshalSignerInfoCanonical(raw []byte, info *SignerInfo) error {
 	info.Pres = pres
 
 	return nil
+}
+
+// strictBase64ExactDecodedLen returns the exact decoded byte length of a
+// canonical base64 slice (len%4 == 0, at most two trailing '=' padding bytes).
+func strictBase64ExactDecodedLen(b64 []byte) (int, bool) {
+	if len(b64) == 0 || len(b64)%4 != 0 {
+		return 0, false
+	}
+	pad := 0
+	if b64[len(b64)-1] == '=' {
+		pad++
+		if b64[len(b64)-2] == '=' {
+			pad++
+		}
+	}
+
+	return (len(b64)/4)*3 - pad, true
+}
+
+// streamStrictBase64IntoHash decodes b64 in small stack chunks directly into h
+// without heap allocation. Every non-final chunk must decode to full 3-byte
+// groups (rejecting any interior '=' padding), and the total decoded length
+// must equal expectedLen.
+func streamStrictBase64IntoHash(h hash.Hash, b64 []byte, expectedLen int) bool {
+	const chunkB64 = 4096 // multiple of 4; decodes to 3072 bytes on stack
+	var dst [3072]byte
+	total := 0
+	for off := 0; off < len(b64); off += chunkB64 {
+		end := min(off+chunkB64, len(b64))
+		chunk := b64[off:end]
+		n, err := strictBase64.Decode(dst[:], chunk)
+		if err != nil {
+			return false
+		}
+		if end < len(b64) && n != (len(chunk)/4)*3 {
+			// Interior '=' padding in a non-final chunk is non-canonical.
+			return false
+		}
+		h.Write(dst[:n])
+		total += n
+	}
+
+	return total == expectedLen
+}
+
+// unmarshalSignerInfoStreamingPres parses a canonical SignerInfo JSON object,
+// decoding only the small fixed-size fields (enc_esk, epk, nym_rh ~2.4 KB,
+// fitting in per-P mcache) while returning the raw base64 slice presB64 and
+// its exact decoded length presLen. Returns ok=false on any non-canonical
+// syntax so the caller can fall back to unmarshalSignerInfoCanonical.
+func unmarshalSignerInfoStreamingPres(raw []byte, info *SignerInfo) (presB64 []byte, presLen int, ok bool) {
+	off, ok := consumeJSONPrefix(raw, 0, `{"version":`)
+	if !ok {
+		return nil, 0, false
+	}
+	ver, off, ok := parseJSONUint8(raw, off)
+	if !ok {
+		return nil, 0, false
+	}
+	off, ok = consumeJSONPrefix(raw, off, `,"profile_id":`)
+	if !ok {
+		return nil, 0, false
+	}
+	profID, off, ok := parseJSONUint8(raw, off)
+	if !ok {
+		return nil, 0, false
+	}
+	off, ok = consumeJSONPrefix(raw, off, `,"ephem_alg_id":`)
+	if !ok {
+		return nil, 0, false
+	}
+	algID, off, ok := parseJSONUint8(raw, off)
+	if !ok {
+		return nil, 0, false
+	}
+	off, ok = consumeJSONPrefix(raw, off, `,"enc_esk":`)
+	if !ok {
+		return nil, 0, false
+	}
+	encESKB64, off, ok := scanJSONBase64(raw, off)
+	if !ok {
+		return nil, 0, false
+	}
+	off, ok = consumeJSONPrefix(raw, off, `,"epk":`)
+	if !ok {
+		return nil, 0, false
+	}
+	epkB64, off, ok := scanJSONBase64(raw, off)
+	if !ok {
+		return nil, 0, false
+	}
+	off, ok = consumeJSONPrefix(raw, off, `,"nym_rh":`)
+	if !ok {
+		return nil, 0, false
+	}
+	nymRHB64, off, ok := scanJSONBase64(raw, off)
+	if !ok {
+		return nil, 0, false
+	}
+	off, ok = consumeJSONPrefix(raw, off, `,"pres":`)
+	if !ok {
+		return nil, 0, false
+	}
+	presB64, off, ok = scanJSONBase64(raw, off)
+	if !ok {
+		return nil, 0, false
+	}
+	if off != len(raw)-1 || raw[off] != '}' {
+		return nil, 0, false
+	}
+	presLen, ok = strictBase64ExactDecodedLen(presB64)
+	if !ok {
+		return nil, 0, false
+	}
+
+	nEncESK := strictBase64.DecodedLen(len(encESKB64))
+	nEPK := strictBase64.DecodedLen(len(epkB64))
+	nNymRH := strictBase64.DecodedLen(len(nymRHB64))
+	buf := make([]byte, nEncESK+nEPK+nNymRH)
+
+	pos := 0
+	encESK, ok := decodeStrictBase64Into(buf[pos:pos+nEncESK], encESKB64)
+	if !ok {
+		return nil, 0, false
+	}
+	pos += nEncESK
+	epk, ok := decodeStrictBase64Into(buf[pos:pos+nEPK], epkB64)
+	if !ok {
+		return nil, 0, false
+	}
+	pos += nEPK
+	nymRH, ok := decodeStrictBase64Into(buf[pos:pos+nNymRH], nymRHB64)
+	if !ok {
+		return nil, 0, false
+	}
+
+	info.Version = int(ver)
+	info.ProfileID = profID
+	info.EphemAlgID = algID
+	info.EncESK = encESK
+	info.EPK = epk
+	info.NymRH = nymRH
+	info.Pres = nil
+
+	return presB64, presLen, true
 }
 
 // unmarshalAuditInfoCanonicalInto parses a canonical AuditInfo JSON object

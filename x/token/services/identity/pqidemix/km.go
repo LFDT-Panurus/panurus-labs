@@ -12,7 +12,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"runtime"
@@ -43,6 +42,7 @@ const (
 // key manager generated.
 type IdentityStoreService interface {
 	// GetSignerInfo returns the signer info bound to the given identity.
+	// The returned slice must not be mutated after return.
 	GetSignerInfo(ctx context.Context, id []byte) ([]byte, error)
 }
 
@@ -72,196 +72,55 @@ const (
 	gcmTagLen = 16
 	// maxSignerInfoLen bounds the size of a signer info before parsing it.
 	maxSignerInfoLen = 1 << 17
-
-	// defaultSignerInfoCacheCap bounds the public-only parsed SignerInfo cache
-	// on KeyManager (stores only public fields + ciphertext EncESK, zero secrets).
-	defaultSignerInfoCacheCap = 256
-	signerInfoCacheShards     = 16
 )
 
-// parsedSignerInfo holds the immutable public fields of a validated SignerInfo
-// plus its ciphertext EncESK (no decrypted seed or private key is ever stored).
-type parsedSignerInfo struct {
-	raw         []byte
-	nymEID      []byte
-	profileID   uint8
-	ephemAlgID  uint8
-	encESK      []byte
-	epk         []byte
-	nymRH       []byte
-	pres        []byte
-	derPrefix   []byte
-	ephemSigLen int
-	ad          [32]byte
-	sigCtx      [ctxSigLen]byte
-}
-
-type signerInfoCacheEntry struct {
-	key  [32]byte
-	val  *parsedSignerInfo
-	used atomic.Uint32
-}
-
-type signerInfoCacheShard struct {
-	mu      sync.RWMutex
-	cap     int
-	hand    int
-	entries []signerInfoCacheEntry
-	items   map[[32]byte]int
-	_       [40]byte
-}
-
-// signerInfoCache is a bounded sharded clock-LRU cache of parsed public
-// SignerInfo metadata (zero secrets). Entries are verified via exact bytes.Equal
-// on both nymEID and raw JSON bytes.
-type signerInfoCache struct {
-	mask   byte
-	shards []signerInfoCacheShard
-}
-
-func newSignerInfoCache(capacity int) *signerInfoCache {
-	if capacity <= 0 {
-		return nil
-	}
-	nShards := signerInfoCacheShards
-	if capacity < nShards {
-		nShards = 1
-	}
-	c := &signerInfoCache{
-		mask:   byte(nShards - 1),
-		shards: make([]signerInfoCacheShard, nShards),
-	}
-	perShard := (capacity + nShards - 1) / nShards
-	for i := range c.shards {
-		c.shards[i] = signerInfoCacheShard{
-			cap:     perShard,
-			entries: make([]signerInfoCacheEntry, 0, min(perShard, 16)),
-			items:   make(map[[32]byte]int, min(perShard, 16)),
-		}
-	}
-
-	return c
-}
-
-func (c *signerInfoCache) get(key [32]byte, nymEID, infoRaw []byte) *parsedSignerInfo {
-	if c == nil {
-		return nil
-	}
-	s := &c.shards[key[0]&c.mask]
-	s.mu.RLock()
-	idx, ok := s.items[key]
-	var val *parsedSignerInfo
-	if ok {
-		val = s.entries[idx].val
-		if s.entries[idx].used.Load() == 0 {
-			s.entries[idx].used.Store(1)
-		}
-	}
-	s.mu.RUnlock()
-	if val == nil || !bytes.Equal(val.nymEID, nymEID) || !bytes.Equal(val.raw, infoRaw) {
-		return nil
-	}
-
-	return val
-}
-
-func (c *signerInfoCache) put(key [32]byte, val *parsedSignerInfo) {
-	if c == nil || val == nil {
-		return
-	}
-	s := &c.shards[key[0]&c.mask]
-	s.mu.Lock()
-	if idx, ok := s.items[key]; ok {
-		s.entries[idx].val = val
-		s.entries[idx].used.Store(1)
-		s.mu.Unlock()
-
-		return
-	}
-	if len(s.entries) < s.cap {
-		idx := len(s.entries)
-		s.entries = append(s.entries, signerInfoCacheEntry{key: key, val: val})
-		s.items[key] = idx
-		s.mu.Unlock()
-
-		return
-	}
-	for {
-		if s.hand >= len(s.entries) {
-			s.hand = 0
-		}
-		if s.entries[s.hand].used.Swap(0) == 0 {
-			evicted := s.entries[s.hand].key
-			delete(s.items, evicted)
-			s.entries[s.hand].key = key
-			s.entries[s.hand].val = val
-			s.items[key] = s.hand
-			s.hand++
-			s.mu.Unlock()
-
-			return
-		}
-		s.hand++
-	}
-}
-
-func (c *signerInfoCache) clear() {
-	if c == nil {
-		return
-	}
-	for i := range c.shards {
-		s := &c.shards[i]
-		s.mu.Lock()
-		clear(s.entries)
-		s.entries = s.entries[:0]
-		s.hand = 0
-		clear(s.items)
-		s.mu.Unlock()
-	}
-}
-
-// decodeSignerInfo parses a signer info strictly: the input must be the
-// canonical encoding json.Marshal produces, with valid version, profile/algorithm
-// IDs, and exact per-algorithm field lengths.
-func decodeSignerInfo(raw []byte) (*SignerInfo, error) {
-	if len(raw) == 0 || len(raw) > maxSignerInfoLen {
-		return nil, errors.Errorf("invalid signer info length [%d]", len(raw))
-	}
-	info := &SignerInfo{}
-	if err := unmarshalSignerInfoCanonical(raw, info); err != nil {
-		return nil, errors.Wrap(err, "failed to unmarshal the signer info")
-	}
+// validateSignerInfoFields checks version, profile/algorithm IDs, and exact
+// per-algorithm field lengths (with presLen passed explicitly so streaming
+// decoders do not need to allocate the decoded presentation).
+func validateSignerInfoFields(info *SignerInfo, presLen int) error {
 	if info.Version != SignerInfoVersionV1 {
-		return nil, errors.Errorf("unsupported signer info version [%d]", info.Version)
+		return errors.Errorf("unsupported signer info version [%d]", info.Version)
 	}
 	if err := ValidateProfileID(info.ProfileID); err != nil {
-		return nil, err
+		return err
 	}
 	if err := ephem.ValidateAlgID(info.EphemAlgID); err != nil {
-		return nil, err
+		return err
 	}
 	seedLen, err := ephem.SeedLen(info.EphemAlgID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if len(info.EncESK) != gcmNonceLen+seedLen+gcmTagLen {
-		return nil, errors.New("invalid encrypted ephemeral seed in the signer info")
+		return errors.New("invalid encrypted ephemeral seed in the signer info")
 	}
 	epkLen, err := ephem.PubKeyLen(info.EphemAlgID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if len(info.EPK) != epkLen {
-		return nil, errors.New("invalid ephemeral public key in the signer info")
+		return errors.New("invalid ephemeral public key in the signer info")
 	}
 	if len(info.NymRH) != maxNymLen {
-		return nil, errors.New("invalid nymRH in the signer info")
+		return errors.New("invalid nymRH in the signer info")
 	}
-	if len(info.Pres) == 0 || len(info.Pres) > anoncreds.MaxLenPres() {
-		return nil, errors.New("invalid presentation in the signer info")
+	if presLen <= 0 || presLen > anoncreds.MaxLenPres() {
+		return errors.New("invalid presentation in the signer info")
 	}
 
-	return info, nil
+	return nil
+}
+
+// decodeSignerInfoInto parses a signer info strictly into info.
+func decodeSignerInfoInto(raw []byte, info *SignerInfo) error {
+	if len(raw) == 0 || len(raw) > maxSignerInfoLen {
+		return errors.Errorf("invalid signer info length [%d]", len(raw))
+	}
+	if err := unmarshalSignerInfoCanonical(raw, info); err != nil {
+		return errors.Wrap(err, "failed to unmarshal the signer info")
+	}
+
+	return validateSignerInfoFields(info, len(info.Pres))
 }
 
 // signerInfoAEAD returns the AEAD that protects ephemeral seeds at rest.
@@ -292,21 +151,33 @@ func sealSecret(key, ad, plaintext []byte) ([]byte, error) {
 	return aead.Seal(nonce, nonce, plaintext, ad), nil
 }
 
-// openSecret decrypts ciphertext sealed by sealSecret.
-func openSecret(key, ad, enc []byte) ([]byte, error) {
+// openSecretInto decrypts ciphertext sealed by sealSecret directly into dst
+// (which must have exact length len(enc)-gcmNonceLen-gcmTagLen) so the
+// plaintext secret never escapes to the heap.
+func openSecretInto(dst, key, ad, enc []byte) error {
+	if len(enc) != gcmNonceLen+len(dst)+gcmTagLen {
+		return errors.New("invalid encrypted secret")
+	}
 	aead, err := signerInfoAEAD(key)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if len(enc) < gcmNonceLen {
-		return nil, errors.New("invalid encrypted secret")
-	}
-	plain, err := aead.Open(nil, enc[:gcmNonceLen], enc[gcmNonceLen:], ad)
-	if err != nil {
-		return nil, errors.New("failed to decrypt the ephemeral seed: it is not of this wallet, or not of this identity")
+	out, err := aead.Open(dst[:0], enc[:gcmNonceLen], enc[gcmNonceLen:], ad)
+	if err != nil || len(out) != len(dst) {
+		return errors.New("failed to decrypt the ephemeral seed: it is not of this wallet, or not of this identity")
 	}
 
-	return plain, nil
+	return nil
+}
+
+const secretLockShards = 64
+
+// secretShard is padded to 128 bytes (two 64-byte cache lines) to prevent
+// false sharing under Intel Xeon L2 spatial prefetching across 2 sockets.
+type secretShard struct {
+	mu     sync.RWMutex
+	closed bool
+	_      [128 - 25]byte
 }
 
 // KeyManager generates and recognizes post-quantum anonymous identities.
@@ -317,13 +188,14 @@ type KeyManager struct {
 
 	// remote is set at construction and never changes: the wallet secret is not available
 	remote bool
-	// attrs are public/hashed attributes (attrs[IdxUSK] aliases usk, wiped on Close under secretMu)
+	// attrs are public/hashed attributes (attrs[IdxUSK] aliases usk, wiped on Close under secretShards)
 	attrs [][]byte
 
-	// secretMu synchronizes readers of usk and siKey (Identity, DeserializeSigner)
-	// against Close(), which wipes usk and siKey only after all readers exit.
-	secretMu     sync.RWMutex
-	secretClosed bool
+	// secretShards synchronizes concurrent readers of siKey (Identity,
+	// DeserializeSigner, Signer.Sign) against Close() without bouncing a single
+	// RWMutex cache line across sockets. Held via pointer to isolate it from
+	// KeyManager's read-mostly fields.
+	secretShards *[secretLockShards]secretShard
 	usk          []byte
 	siKey        []byte
 
@@ -339,7 +211,6 @@ type KeyManager struct {
 	closed atomic.Bool
 
 	identityStore IdentityStoreService
-	siCache       *signerInfoCache
 }
 
 // KeyManagerOption configures a key manager.
@@ -396,8 +267,8 @@ func NewKeyManager(conf *Config, keystore idriver.Keystore, identityStore Identi
 	km := &KeyManager{
 		Deserializer:  des,
 		conf:          &sanitized,
+		secretShards:  new([secretLockShards]secretShard),
 		identityStore: identityStore,
-		siCache:       newSignerInfoCache(defaultSignerInfoCacheCap),
 		remote:        true,
 		done:          make(chan struct{}),
 	}
@@ -484,7 +355,7 @@ func NewKeyManager(conf *Config, keystore idriver.Keystore, identityStore Identi
 // Close releases the prover/verifier state and wipes secret key material (usk
 // and siKey) held by the key manager. It is idempotent and safe to call
 // concurrently with all other methods; afterwards Identity, DeserializeSigner,
-// and verifications fail. Signers already returned keep working.
+// verifications, and Sign calls on outstanding Signers fail.
 func (k *KeyManager) Close() {
 	k.mu.Lock()
 	first := !k.closed.Swap(true)
@@ -495,14 +366,16 @@ func (k *KeyManager) Close() {
 	// waits for presentations in progress
 	k.user.Clear()
 	k.pv.Close()
-	// waits for any in-flight secret readers before wiping usk and siKey
-	k.secretMu.Lock()
-	k.secretClosed = true
+	// waits for all in-flight secret readers across all shards before wiping
+	// usk and siKey (locked in strictly ascending shard order: deadlock-free).
+	for i := range k.secretShards {
+		k.secretShards[i].mu.Lock()
+		k.secretShards[i].closed = true
+	}
 	wipeBytes(k.usk)
 	wipeBytes(k.siKey)
-	k.secretMu.Unlock()
-	if k.siCache != nil {
-		k.siCache.clear()
+	for i := range k.secretShards {
+		k.secretShards[i].mu.Unlock()
 	}
 }
 
@@ -511,40 +384,51 @@ func (k *KeyManager) isClosed() bool {
 	return k.closed.Load()
 }
 
+func (k *KeyManager) secretShardFor(ad []byte) *secretShard {
+	var idx uint8
+	if len(ad) > 0 {
+		idx = ad[0] & (secretLockShards - 1)
+	}
+
+	return &k.secretShards[idx]
+}
+
 func (k *KeyManager) sealESK(ad, seed []byte) ([]byte, error) {
 	var keyBuf [signerInfoKeyLen]byte
 	defer func() {
 		wipeBytes(keyBuf[:])
 		runtime.KeepAlive(&keyBuf)
 	}()
-	k.secretMu.RLock()
-	if k.secretClosed {
-		k.secretMu.RUnlock()
+	shard := k.secretShardFor(ad)
+	shard.mu.RLock()
+	if shard.closed {
+		shard.mu.RUnlock()
 
 		return nil, errClosed
 	}
 	copy(keyBuf[:], k.siKey)
-	k.secretMu.RUnlock()
+	shard.mu.RUnlock()
 
 	return sealSecret(keyBuf[:], ad, seed)
 }
 
-func (k *KeyManager) openESK(ad, enc []byte) ([]byte, error) {
+func (k *KeyManager) openESKInto(dst *[32]byte, ad, enc []byte) error {
 	var keyBuf [signerInfoKeyLen]byte
 	defer func() {
 		wipeBytes(keyBuf[:])
 		runtime.KeepAlive(&keyBuf)
 	}()
-	k.secretMu.RLock()
-	if k.secretClosed {
-		k.secretMu.RUnlock()
+	shard := k.secretShardFor(ad)
+	shard.mu.RLock()
+	if shard.closed {
+		shard.mu.RUnlock()
 
-		return nil, errClosed
+		return errClosed
 	}
 	copy(keyBuf[:], k.siKey)
-	k.secretMu.RUnlock()
+	shard.mu.RUnlock()
 
-	return openSecret(keyBuf[:], ad, enc)
+	return openSecretInto(dst[:], keyBuf[:], ad, enc)
 }
 
 // Config returns a deep clone of the configuration, without secret material.
@@ -599,17 +483,11 @@ func (k *KeyManager) Identity(ctx context.Context, auditInfo []byte) (*idriver.I
 	defer comEID.Clear()
 	defer comRH.Clear()
 
-	seed, epk, es, err := ephem.KeyGenWithSigner(algID)
+	seed, epk, err := ephem.KeyGen(algID)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to generate ephemeral keypair")
 	}
 	defer wipeBytes(seed)
-	signerOwned := false
-	defer func() {
-		if !signerOwned {
-			es.Close()
-		}
-	}()
 
 	id := comEID.Nym
 	var p2CtxBuf [3072]byte
@@ -624,10 +502,12 @@ func (k *KeyManager) Identity(ctx context.Context, auditInfo []byte) (*idriver.I
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to export the opening of nymEID")
 	}
+	defer wipeBytes(openingEID)
 	openingRH, err := comRH.Opening()
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to export the opening of nymRH")
 	}
+	defer wipeBytes(openingRH)
 	ai := &AuditInfo{
 		Version:    AuditInfoVersionV1,
 		ProfileID:  profileID,
@@ -665,8 +545,19 @@ func (k *KeyManager) Identity(ctx context.Context, auditInfo []byte) (*idriver.I
 		return nil, errors.Wrap(err, "failed to serialize the signer info")
 	}
 
-	signer := newSignerWithEphem(profileID, algID, k.pv.ipkHash, id, bytes.Clone(comRH.Nym), epk, pres, es)
-	signerOwned = true
+	var sigCtxBuf [ctxSigLen]byte
+	ctxSigHashedInto(&sigCtxBuf, profileID, algID, k.pv.ipkHash, id, comRH.Nym)
+	signer := &Signer{
+		km:         k,
+		profileID:  profileID,
+		ephemAlgID: algID,
+		encESK:     encESK,
+		ad:         adBuf,
+		epk:        epk,
+		nymRH:      bytes.Clone(comRH.Nym),
+		pres:       pres,
+		sigCtx:     sigCtxBuf,
+	}
 	logger.DebugfContext(ctx, "new pqidemix identity generated with [%s:%s]", eid, utils.Hashable(rh))
 
 	return &idriver.IdentityDescriptor{
@@ -811,63 +702,64 @@ func (k *KeyManager) deserializeSigner(ctx context.Context, raw []byte) (*Signer
 	if len(infoRaw) == 0 {
 		return nil, errors.Errorf("no signer info found for identity [%s]", tdriver.Identity(raw).UniqueID())
 	}
-	var parsed *parsedSignerInfo
-	var cacheKey [32]byte
-	cacheHit := false
-	if k.siCache != nil {
-		cacheKey = sha256.Sum256(raw)
-		parsed = k.siCache.get(cacheKey, raw, infoRaw)
-		cacheHit = parsed != nil
+	if len(infoRaw) > maxSignerInfoLen {
+		return nil, errors.Errorf("invalid signer info length [%d]", len(infoRaw))
 	}
-	if !cacheHit {
-		info, err := decodeSignerInfo(infoRaw)
-		if err != nil {
+
+	var info SignerInfo
+	var ad [32]byte
+	var presB64 []byte
+	var presLen int
+
+	// Fast streaming path: avoids heap-allocating the ~40 KiB decoded
+	// presentation (>32 KB Go large-object class) during DeserializeSigner.
+	if b64, pLen, ok := unmarshalSignerInfoStreamingPres(infoRaw, &info); ok {
+		if err := validateSignerInfoFields(&info, pLen); err != nil {
 			return nil, err
 		}
-		derPrefix, ephemSigLen, err := marshalSignaturePrefix(info.ProfileID, info.EphemAlgID, info.EPK, info.NymRH, info.Pres)
-		if err != nil {
+		if _, streamOK := signerInfoADStreamingInto(&ad, raw, info.ProfileID, info.EphemAlgID, info.EPK, info.NymRH, b64, pLen); streamOK {
+			presB64 = b64
+			presLen = pLen
+		} else {
+			if err := decodeSignerInfoInto(infoRaw, &info); err != nil {
+				return nil, err
+			}
+			signerInfoADInto(&ad, raw, info.ProfileID, info.EphemAlgID, info.EPK, info.NymRH, info.Pres)
+		}
+	} else {
+		if err := decodeSignerInfoInto(infoRaw, &info); err != nil {
 			return nil, err
 		}
-		p := &parsedSignerInfo{
-			raw:         bytes.Clone(infoRaw),
-			nymEID:      bytes.Clone(raw),
-			profileID:   info.ProfileID,
-			ephemAlgID:  info.EphemAlgID,
-			encESK:      info.EncESK,
-			epk:         info.EPK,
-			nymRH:       info.NymRH,
-			pres:        info.Pres,
-			derPrefix:   derPrefix,
-			ephemSigLen: ephemSigLen,
-		}
-		signerInfoADInto(&p.ad, raw, info.ProfileID, info.EphemAlgID, info.EPK, info.NymRH, info.Pres)
-		ctxSigHashedInto(&p.sigCtx, info.ProfileID, info.EphemAlgID, k.pv.ipkHash, raw, info.NymRH)
-		parsed = p
+		signerInfoADInto(&ad, raw, info.ProfileID, info.EphemAlgID, info.EPK, info.NymRH, info.Pres)
 	}
-	seed, err := k.openESK(parsed.ad[:], parsed.encESK)
-	if err != nil {
+
+	// Verify wallet ownership via AES-GCM authentication before returning a
+	// Signer (required by Panurus's TypedSignerDeserializerMultiplex fallback)
+	// and wipe the stack-local decrypted seed immediately.
+	var seed [32]byte
+	defer func() {
+		wipeBytes(seed[:])
+		runtime.KeepAlive(&seed)
+	}()
+	if err := k.openESKInto(&seed, ad[:], info.EncESK); err != nil {
 		return nil, err
 	}
-	defer wipeBytes(seed)
 
-	es, err := ephem.NewSignerChecked(parsed.ephemAlgID, seed, parsed.epk)
-	if err != nil {
-		return nil, errors.Wrap(err, "decrypted ephemeral seed does not match signer info public key")
-	}
-	if k.siCache != nil && !cacheHit && !k.isClosed() {
-		k.siCache.put(cacheKey, parsed)
-	}
+	var sigCtx [ctxSigLen]byte
+	ctxSigHashedInto(&sigCtx, info.ProfileID, info.EphemAlgID, k.pv.ipkHash, raw, info.NymRH)
 
 	return &Signer{
-		profileID:   parsed.profileID,
-		ephemAlgID:  parsed.ephemAlgID,
-		epk:         parsed.epk,
-		nymRH:       parsed.nymRH,
-		pres:        parsed.pres,
-		derPrefix:   parsed.derPrefix,
-		ephemSigLen: parsed.ephemSigLen,
-		sigCtx:      parsed.sigCtx[:],
-		ephemSigner: es,
+		km:         k,
+		profileID:  info.ProfileID,
+		ephemAlgID: info.EphemAlgID,
+		encESK:     info.EncESK,
+		ad:         ad,
+		epk:        info.EPK,
+		nymRH:      info.NymRH,
+		pres:       info.Pres,
+		presB64:    presB64,
+		presLen:    presLen,
+		sigCtx:     sigCtx,
 	}, nil
 }
 
@@ -878,81 +770,60 @@ func (k *KeyManager) Info(ctx context.Context, raw []byte, auditInfo []byte) (st
 }
 
 // Signer signs under a pseudonym using the ephemeral ML-DSA keypair bound into
-// its P2 presentation.
-//
-// Tradeoff note: Signer caches the expanded ML-DSA private key (~4 KB) in
-// ephemSigner so Sign runs in ~0.26 ms instead of ~0.40 ms (re-expanding from
-// the 32-byte seed on every call). tdriver.Signer has no Close method.
+// its P2 presentation. It holds only public metadata and the AES-GCM ciphertext
+// EncESK (never a plaintext seed or expanded private key); each Sign decrypts
+// the seed, expands and verifies the keypair, signs, and wipes all secret
+// material before returning.
 type Signer struct {
-	profileID   uint8
-	ephemAlgID  uint8
-	epk         []byte
-	nymRH       []byte
-	pres        []byte
-	derPrefix   []byte // immutable canonical DER prefix ending at ephemSig payload
-	ephemSigLen int
-	sigCtx      []byte
-	ephemSigner *ephem.Signer
+	km         *KeyManager
+	profileID  uint8
+	ephemAlgID uint8
+	encESK     []byte
+	ad         [32]byte
+	epk        []byte
+	nymRH      []byte
+	pres       []byte
+	presB64    []byte
+	presLen    int
+	sigCtx     [ctxSigLen]byte
 }
 
 var _ tdriver.Signer = (*Signer)(nil)
 
-func newSignerWithEphem(profileID, algID uint8, ipkHash [32]byte, nymEID, nymRH, epk, pres []byte, es *ephem.Signer) *Signer {
-	prefix, sigLen, err := marshalSignaturePrefix(profileID, algID, epk, nymRH, pres)
-	if err != nil {
-		// Fall back to per-call marshalSignature if inputs are invalid (e.g. unit tests).
-		prefix = nil
-		sigLen = 0
-	}
-
-	return &Signer{
-		profileID:   profileID,
-		ephemAlgID:  algID,
-		epk:         epk,
-		nymRH:       nymRH,
-		pres:        pres,
-		derPrefix:   prefix,
-		ephemSigLen: sigLen,
-		sigCtx:      ctxSigHashed(profileID, algID, ipkHash, nymEID, nymRH),
-		ephemSigner: es,
-	}
-}
-
 // Sign signs message using the ephemeral ML-DSA keypair bound to this pseudonym.
 func (s *Signer) Sign(message []byte) ([]byte, error) {
-	if s == nil {
+	if s == nil || s.km == nil {
 		return nil, ephem.ErrClosed
 	}
-	if len(s.derPrefix) > 0 && s.ephemSigLen > 0 {
-		raw := make([]byte, len(s.derPrefix)+s.ephemSigLen)
-		copy(raw, s.derPrefix)
-		if err := s.ephemSigner.SignTo(s.sigCtx, message, raw[len(s.derPrefix):]); err != nil {
-			return nil, errors.Wrap(err, "failed to produce ephemeral signature")
-		}
-
-		return raw, nil
+	var seed [32]byte
+	defer func() {
+		wipeBytes(seed[:])
+		runtime.KeepAlive(&seed)
+	}()
+	if err := s.km.openESKInto(&seed, s.ad[:], s.encESK); err != nil {
+		return nil, err
 	}
-	ephemSig, err := s.ephemSigner.Sign(s.sigCtx, message)
+
+	var raw []byte
+	var sigOff int
+	var err error
+	if len(s.presB64) > 0 {
+		raw, sigOff, err = allocSignatureBufferFromB64(s.profileID, s.ephemAlgID, s.epk, s.nymRH, s.presB64, s.presLen)
+	} else {
+		raw, sigOff, err = allocSignatureBuffer(s.profileID, s.ephemAlgID, s.epk, s.nymRH, s.pres)
+	}
 	if err != nil {
+		return nil, err
+	}
+	if err := ephem.SignCheckedTo(s.ephemAlgID, seed[:], s.epk, s.sigCtx[:], message, raw[sigOff:]); err != nil {
 		return nil, errors.Wrap(err, "failed to produce ephemeral signature")
 	}
 
-	return marshalSignature(&Signature{
-		ProfileID:  int(s.profileID),
-		EphemAlgID: int(s.ephemAlgID),
-		EPK:        s.epk,
-		NymRH:      s.nymRH,
-		Pres:       s.pres,
-		EphemSig:   ephemSig,
-	})
+	return raw, nil
 }
 
-// Close wipes the cached expanded ephemeral private key held by Signer.
-func (s *Signer) Close() {
-	if s != nil {
-		s.ephemSigner.Close()
-	}
-}
+// Close is a no-op because Signer holds no plaintext private key material.
+func (s *Signer) Close() {}
 
 type signingIdentity struct {
 	*Signer

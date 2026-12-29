@@ -28,9 +28,15 @@ Documentation:
   `Sign(msg)` signs directly with `esk` under the 89-byte FIPS 204 context `ctx_sig`.
 - **Fast pure-Go verification:** `Verifier.Verify` checks strict canonical ASN.1
   DER and the verifier's `ephemAlgID` allowlist (default `{ML-DSA-65}`), verifies
-  `ML-DSA` first, then checks `P2` using a shared read-only per-IPK statement
-  cache (`*anoncreds.StmtCache`) and a bounded verifier-local LRU cache storing
-  only 32-byte `SHA-256(ctx_P2 || SHA-256(pres))` keys.
+  `ML-DSA` first (using pooled public-key buffers `mldsa65PKPool`/`mldsa44PKPool`),
+  then checks `P2` using a shared read-only per-IPK statement cache
+  (`*anoncreds.StmtCache`). No pseudonym, presentation, or ephemeral public-key
+  cache is kept in `pqidemix`: under Panurus's unlinkable model, each pseudonym
+  is used once and each signature is expected to be verified once.
+- **No cached private keys:** `Signer` holds only public metadata and AES-GCM
+  ciphertext `EncESK`; each `Sign` decrypts the ephemeral seed, expands and
+  verifies the keypair (`ephem.SignCheckedTo`), signs directly into a single
+  ASN.1 DER buffer, and wipes all secret material before returning.
 - **Alice key recovery (Option 1):** `AuditInfo` carries `opening_eid` and
   `opening_rh` in the clear so that after key loss, Alice can obtain a new
   credential for the same `EID` (with a fresh revocation handle `RH'`) and call
@@ -42,11 +48,11 @@ Documentation:
 
 - `config.go` — `ProtocolVersionV1`, `Profile128`, `Config`, `SignerConfig`, on-disk I/O
 - `schema.go` — attribute layout, `idxCom = {IdxEID, IdxRH}`, `ctxP2`, `ctxSig`, `signerInfoAD`
-- `identity.go` — canonical ASN.1 DER `Signature`, `presCache` LRU, refcounted `presVerifier`, `Verifier`
+- `identity.go` — canonical ASN.1 DER `Signature`, refcounted `presVerifier`, `Verifier`
 - `audit.go` — canonical JSON `AuditInfo` and `auditMatcher`
-- `km.go` — `KeyManager` (Option 1 recovery, synchronized `Close()` secret wiping), `SignerInfo`, `Signer`
+- `km.go` — `KeyManager` (Option 1 recovery, synchronized `Close()` secret wiping), `SignerInfo`, lazy decrypt-sign-wipe `Signer`
 - `kmp.go` — `KeyManagerProvider`, `WrappedKeyManager`
-- `deserializer.go` — `Deserializer` (with allowlist & cache options), `AuditInfoDeserializer`
+- `deserializer.go` — `Deserializer` (with `ephemAlgID` allowlist option), `AuditInfoDeserializer`
 - `prover.go` — `ProverLimiter`
 - `strictjson.go` — strict/canonical JSON decoding
 - `ephem/` — ephemeral ML-DSA-65 / ML-DSA-44 wrapper (`cloudflare/circl`)

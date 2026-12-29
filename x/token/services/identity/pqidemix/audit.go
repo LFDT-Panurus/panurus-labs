@@ -9,6 +9,7 @@ package pqidemix
 import (
 	"bytes"
 	"context"
+	"runtime"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/anoncreds"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ephem"
@@ -73,7 +74,7 @@ func (a *AuditInfo) RevocationHandle() string { return a.RH }
 // Bounded free-list of scratch buffers for ephemeral AuditInfo decoding inside
 // Deserializer.MatchIdentity, avoiding ~50 KB/op heap allocations under
 // parallel verification. Opening bytes are wiped before returning to the pool.
-var auditDecodeScratchCh = make(chan []byte, 64)
+var auditDecodeScratchCh = make(chan []byte, min(max(runtime.GOMAXPROCS(0), 1), 64))
 
 func getAuditDecodeScratch() []byte {
 	select {

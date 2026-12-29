@@ -8,7 +8,6 @@ package pqidemix
 
 import (
 	"crypto/sha256"
-	"encoding/binary"
 	"sync"
 	"sync/atomic"
 
@@ -19,22 +18,6 @@ import (
 )
 
 const (
-	// DefaultPresCacheCapacity is the default maximum number of 32-byte keys
-	// kept in a verifier-local presentation LRU cache (~512 KB RAM).
-	DefaultPresCacheCapacity = 8192
-
-	// presCacheShards is the number of independent shards in presCache.
-	// Must be a power of 2.
-	presCacheShards = 64
-
-	// epkCacheShards is the number of independent shards in epkCache.
-	// With maxEPKCacheCapacity = 256, 16 shards give 16 entries per shard.
-	epkCacheShards = 16
-
-	// maxEPKCacheCapacity bounds the optional unpacked ephemeral public-key
-	// cache (~33 KB per ML-DSA-65 entry => <= ~8.5 MB total).
-	maxEPKCacheCapacity = 256
-
 	// maxEphemWireLen bounds the combined EPK + EphemSig byte size across
 	// supported ephemeral algorithms (ML-DSA-65 is 1952 + 3309 = 5261 B).
 	maxEphemWireLen = 8192
@@ -226,10 +209,11 @@ func readDEROctetString(raw []byte, off int) (val []byte, nextOff int, ok bool) 
 	return raw[off : off+l], off + l, true
 }
 
-// marshalSignaturePrefix pre-encodes the immutable canonical ASN.1 DER prefix
-// of a Signature up to (and including) the EphemSig OCTET STRING tag and length
-// header, for a known fixed ephemeral signature length sigLen.
-func marshalSignaturePrefix(profileID, algID uint8, epk, nymRH, pres []byte) ([]byte, int, error) {
+// allocSignatureBuffer allocates a single canonical ASN.1 DER buffer for a
+// Signature, writes the immutable prefix up to (and including) the EphemSig
+// OCTET STRING tag and length header, and returns the full buffer along with
+// the byte offset where the caller writes the fixed-size ephemeral signature.
+func allocSignatureBuffer(profileID, algID uint8, epk, nymRH, pres []byte) ([]byte, int, error) {
 	if err := ValidateProfileID(profileID); err != nil {
 		return nil, 0, err
 	}
@@ -261,44 +245,85 @@ func marshalSignaturePrefix(profileID, algID uint8, epk, nymRH, pres []byte) ([]
 		1 + derLenSize(len(pres)) + len(pres) +
 		1 + derLenSize(sigLen) + sigLen
 
-	prefixLen := 1 + derLenSize(bodyLen) + bodyLen - sigLen
-	prefix := make([]byte, 0, prefixLen)
-	prefix = append(prefix, 0x30)
-	prefix = appendDERLen(prefix, bodyLen)
-	prefix = appendDERSmallInt(prefix, int(profileID))
-	prefix = appendDERSmallInt(prefix, int(algID))
-	prefix = appendDEROctetString(prefix, epk)
-	prefix = appendDEROctetString(prefix, nymRH)
-	prefix = appendDEROctetString(prefix, pres)
-	prefix = append(prefix, 0x04)
-	prefix = appendDERLen(prefix, sigLen)
+	totalLen := 1 + derLenSize(bodyLen) + bodyLen
+	prefixLen := totalLen - sigLen
+	buf := make([]byte, 0, totalLen)
+	buf = append(buf, 0x30)
+	buf = appendDERLen(buf, bodyLen)
+	buf = appendDERSmallInt(buf, int(profileID))
+	buf = appendDERSmallInt(buf, int(algID))
+	buf = appendDEROctetString(buf, epk)
+	buf = appendDEROctetString(buf, nymRH)
+	buf = appendDEROctetString(buf, pres)
+	buf = append(buf, 0x04)
+	buf = appendDERLen(buf, sigLen)
+	buf = buf[:totalLen]
 
-	return prefix, sigLen, nil
+	return buf, prefixLen, nil
 }
 
-// marshalSignature encodes sig as canonical ASN.1 DER after validating fields.
-func marshalSignature(sig *Signature) ([]byte, error) {
-	if err := validateSignatureFields(sig); err != nil {
-		return nil, err
+// allocSignatureBufferFromB64 allocates a single canonical ASN.1 DER buffer for
+// a Signature, decodes presB64 directly into the Pres OCTET STRING payload, and
+// returns the full buffer along with the offset where the caller writes EphemSig.
+func allocSignatureBufferFromB64(profileID, algID uint8, epk, nymRH, presB64 []byte, presLen int) ([]byte, int, error) {
+	if err := ValidateProfileID(profileID); err != nil {
+		return nil, 0, err
 	}
-	bodyLen := derSmallIntSize(sig.ProfileID) +
-		derSmallIntSize(sig.EphemAlgID) +
-		1 + derLenSize(len(sig.EPK)) + len(sig.EPK) +
-		1 + derLenSize(len(sig.NymRH)) + len(sig.NymRH) +
-		1 + derLenSize(len(sig.Pres)) + len(sig.Pres) +
-		1 + derLenSize(len(sig.EphemSig)) + len(sig.EphemSig)
+	if err := ephem.ValidateAlgID(algID); err != nil {
+		return nil, 0, err
+	}
+	epkLen, err := ephem.PubKeyLen(algID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(epk) != epkLen {
+		return nil, 0, errors.Errorf("invalid ephemeral public key length [%d], expected [%d]", len(epk), epkLen)
+	}
+	sigLen, err := ephem.SigLen(algID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(nymRH) != maxNymLen {
+		return nil, 0, errors.New("invalid nym length in signature")
+	}
+	if presLen <= 0 || presLen > anoncreds.MaxLenPres() {
+		return nil, 0, errors.New("invalid presentation length in signature")
+	}
 
-	raw := make([]byte, 0, 1+derLenSize(bodyLen)+bodyLen)
-	raw = append(raw, 0x30)
-	raw = appendDERLen(raw, bodyLen)
-	raw = appendDERSmallInt(raw, sig.ProfileID)
-	raw = appendDERSmallInt(raw, sig.EphemAlgID)
-	raw = appendDEROctetString(raw, sig.EPK)
-	raw = appendDEROctetString(raw, sig.NymRH)
-	raw = appendDEROctetString(raw, sig.Pres)
-	raw = appendDEROctetString(raw, sig.EphemSig)
+	bodyLen := derSmallIntSize(int(profileID)) +
+		derSmallIntSize(int(algID)) +
+		1 + derLenSize(len(epk)) + len(epk) +
+		1 + derLenSize(len(nymRH)) + len(nymRH) +
+		1 + derLenSize(presLen) + presLen +
+		1 + derLenSize(sigLen) + sigLen
 
-	return raw, nil
+	totalLen := 1 + derLenSize(bodyLen) + bodyLen
+	buf := make([]byte, 0, totalLen)
+	buf = append(buf, 0x30)
+	buf = appendDERLen(buf, bodyLen)
+	buf = appendDERSmallInt(buf, int(profileID))
+	buf = appendDERSmallInt(buf, int(algID))
+	buf = appendDEROctetString(buf, epk)
+	buf = appendDEROctetString(buf, nymRH)
+	buf = append(buf, 0x04)
+	buf = appendDERLen(buf, presLen)
+
+	presOff := len(buf)
+	maxDec := strictBase64.DecodedLen(len(presB64))
+	if presOff+maxDec > totalLen {
+		return nil, 0, errors.New("invalid base64 presentation length in signature")
+	}
+	n, err := strictBase64.Decode(buf[presOff:presOff+maxDec], presB64)
+	if err != nil || n != presLen {
+		return nil, 0, errors.New("failed to decode presentation in signature")
+	}
+	buf = buf[:presOff+presLen]
+	buf = append(buf, 0x04)
+	buf = appendDERLen(buf, sigLen)
+	sigOff := len(buf)
+	buf = buf[:totalLen]
+
+	return buf, sigOff, nil
 }
 
 // unmarshalSignatureInto parses a signature strictly into sig (zero-copy).
@@ -345,287 +370,19 @@ func unmarshalSignatureInto(raw []byte, sig *Signature) error {
 	return nil
 }
 
-type presCacheEntry struct {
-	key  [32]byte
-	used atomic.Uint32
-}
-
-type presCacheShard struct {
-	mu      sync.RWMutex
-	cap     int
-	hand    int
-	entries []presCacheEntry
-	items   map[[32]byte]int
-	_       [40]byte // pad to avoid cross-shard false sharing
-}
-
-// presCache is a concurrency-safe sharded bounded clock-LRU cache storing only
-// 32-byte SHA-256(ctx_P2 || SHA-256(pres)) keys of previously verified
-// presentations. Hits acquire only RLock (zero write-lock promotions) and avoid
-// pointer-heavy linked lists. It never stores presentation bytes and never
-// caches negative results.
-type presCache struct {
-	mask   byte
-	shards []presCacheShard
-}
-
-func newPresCache(capacity int) *presCache {
-	if capacity <= 0 {
-		return nil
-	}
-	nShards := presCacheShards
-	if capacity < nShards {
-		nShards = 1
-	}
-	c := &presCache{
-		mask:   byte(nShards - 1),
-		shards: make([]presCacheShard, nShards),
-	}
-	perShard := (capacity + nShards - 1) / nShards
-	for i := range c.shards {
-		c.shards[i] = presCacheShard{
-			cap:     perShard,
-			entries: make([]presCacheEntry, 0, min(perShard, 16)),
-			items:   make(map[[32]byte]int, min(perShard, 16)),
-		}
-	}
-
-	return c
-}
-
-func presCacheKeyDirect(profileID, ephemAlgID uint8, ipkHash [32]byte, nymEID, nymRH, epk, pres []byte) [32]byte {
-	presHash := sha256.Sum256(pres)
-	const stackCap = 3072
-	var stackBuf [stackCap]byte
-	total := len(idCtxDomain) + 2 + len(ipkHash) + 4 + len(nymEID) + 4 + len(nymRH) + 4 + len(epk) + len(presHash)
-	var buf []byte
-	if total <= stackCap {
-		buf = stackBuf[:0]
-	} else {
-		buf = make([]byte, 0, total)
-	}
-	buf = append(buf, idCtxDomain...)
-	buf = append(buf, profileID, ephemAlgID)
-	buf = append(buf, ipkHash[:]...)
-	var lb [4]byte
-	binary.BigEndian.PutUint32(lb[:], uint32(len(nymEID))) //nolint:gosec // len(nymEID) == maxNymLen
-	buf = append(buf, lb[:]...)
-	buf = append(buf, nymEID...)
-	binary.BigEndian.PutUint32(lb[:], uint32(len(nymRH))) //nolint:gosec // len(nymRH) == maxNymLen
-	buf = append(buf, lb[:]...)
-	buf = append(buf, nymRH...)
-	binary.BigEndian.PutUint32(lb[:], uint32(len(epk))) //nolint:gosec // len(epk) <= maxEphemWireLen
-	buf = append(buf, lb[:]...)
-	buf = append(buf, epk...)
-	buf = append(buf, presHash[:]...)
-
-	return sha256.Sum256(buf)
-}
-
-func (c *presCache) has(key [32]byte) bool {
-	if c == nil {
-		return false
-	}
-	s := &c.shards[key[0]&c.mask]
-	s.mu.RLock()
-	idx, ok := s.items[key]
-	if ok && s.entries[idx].used.Load() == 0 {
-		s.entries[idx].used.Store(1)
-	}
-	s.mu.RUnlock()
-
-	return ok
-}
-
-func (c *presCache) add(key [32]byte) {
-	if c == nil {
-		return
-	}
-	s := &c.shards[key[0]&c.mask]
-	s.mu.Lock()
-	if idx, ok := s.items[key]; ok {
-		s.entries[idx].used.Store(1)
-		s.mu.Unlock()
-
-		return
-	}
-	if len(s.entries) < s.cap {
-		idx := len(s.entries)
-		s.entries = append(s.entries, presCacheEntry{key: key})
-		s.items[key] = idx
-		s.mu.Unlock()
-
-		return
-	}
-	// Clock eviction: sweep until an entry with used == 0 is found.
-	for {
-		if s.hand >= len(s.entries) {
-			s.hand = 0
-		}
-		if s.entries[s.hand].used.Swap(0) == 0 {
-			evicted := s.entries[s.hand].key
-			delete(s.items, evicted)
-			s.entries[s.hand].key = key
-			s.items[key] = s.hand
-			s.hand++
-			s.mu.Unlock()
-
-			return
-		}
-		s.hand++
-	}
-}
-
-func (c *presCache) clear() {
-	if c == nil {
-		return
-	}
-	for i := range c.shards {
-		s := &c.shards[i]
-		s.mu.Lock()
-		s.entries = s.entries[:0]
-		s.hand = 0
-		clear(s.items)
-		s.mu.Unlock()
-	}
-}
-
-type epkCacheEntry struct {
-	key  [32]byte
-	pk   *ephem.ParsedPublicKey
-	used atomic.Uint32
-}
-
-type epkCacheShard struct {
-	mu      sync.RWMutex
-	cap     int
-	hand    int
-	entries []epkCacheEntry
-	items   map[[32]byte]int
-	_       [40]byte // pad to avoid cross-shard false sharing
-}
-
-// epkCache is a bounded sharded clock-LRU cache of unpacked ephemeral ML-DSA
-// public keys (public data only, zero secrets). Hits acquire only RLock (zero
-// write-lock promotions). Populated only after both ephemeral signature and
-// presentation verification succeed.
-type epkCache struct {
-	mask   byte
-	shards []epkCacheShard
-}
-
-func newEPKCache(capacity int) *epkCache {
-	if capacity <= 0 {
-		return nil
-	}
-	capacity = min(capacity, maxEPKCacheCapacity)
-	nShards := epkCacheShards
-	if capacity < nShards {
-		nShards = 1
-	}
-	c := &epkCache{
-		mask:   byte(nShards - 1),
-		shards: make([]epkCacheShard, nShards),
-	}
-	perShard := (capacity + nShards - 1) / nShards
-	for i := range c.shards {
-		c.shards[i] = epkCacheShard{
-			cap:     perShard,
-			entries: make([]epkCacheEntry, 0, min(perShard, 16)),
-			items:   make(map[[32]byte]int, min(perShard, 16)),
-		}
-	}
-
-	return c
-}
-
-func (c *epkCache) get(key [32]byte, algID uint8, epk []byte) *ephem.ParsedPublicKey {
-	if c == nil {
-		return nil
-	}
-	s := &c.shards[key[0]&c.mask]
-	s.mu.RLock()
-	idx, ok := s.items[key]
-	var pk *ephem.ParsedPublicKey
-	if ok {
-		pk = s.entries[idx].pk
-		if s.entries[idx].used.Load() == 0 {
-			s.entries[idx].used.Store(1)
-		}
-	}
-	s.mu.RUnlock()
-	if pk == nil || !pk.Matches(algID, epk) {
-		return nil
-	}
-
-	return pk
-}
-
-func (c *epkCache) put(key [32]byte, pk *ephem.ParsedPublicKey) {
-	if c == nil || pk == nil {
-		return
-	}
-	s := &c.shards[key[0]&c.mask]
-	s.mu.Lock()
-	if idx, ok := s.items[key]; ok {
-		s.entries[idx].used.Store(1)
-		s.mu.Unlock()
-
-		return
-	}
-	if len(s.entries) < s.cap {
-		idx := len(s.entries)
-		s.entries = append(s.entries, epkCacheEntry{key: key, pk: pk})
-		s.items[key] = idx
-		s.mu.Unlock()
-
-		return
-	}
-	for {
-		if s.hand >= len(s.entries) {
-			s.hand = 0
-		}
-		if s.entries[s.hand].used.Swap(0) == 0 {
-			evicted := s.entries[s.hand].key
-			delete(s.items, evicted)
-			s.entries[s.hand].key = key
-			s.entries[s.hand].pk = pk
-			s.items[key] = s.hand
-			s.hand++
-			s.mu.Unlock()
-
-			return
-		}
-		s.hand++
-	}
-}
-
-func (c *epkCache) clear() {
-	if c == nil {
-		return
-	}
-	for i := range c.shards {
-		s := &c.shards[i]
-		s.mu.Lock()
-		clear(s.entries)
-		s.entries = s.entries[:0]
-		s.hand = 0
-		clear(s.items)
-		s.mu.Unlock()
-	}
-}
-
 // presVerifier verifies presentations and signatures under an issuer public
 // key. It is safe for concurrent use: a single shared read-only verifier and
 // *anoncreds.StmtCache for (idxRev=nil, idxCom=idxCom) are protected by an
 // active-borrower refcount so Close releases them only once all in-flight
 // verifications have returned.
+//
+// No pseudonym, presentation, or ephemeral public-key cache is kept here:
+// under Panurus's unlinkable model each pseudonym is used once and each
+// signature is expected to be verified once.
 type presVerifier struct {
 	ipk         []byte
 	ipkHash     [32]byte
 	allowedAlgs map[uint8]struct{}
-	cache       *presCache
-	epks        *epkCache
 
 	// poolMu protects stmtCache, verifier, active, and closed transitions
 	poolMu    sync.Mutex
@@ -635,7 +392,7 @@ type presVerifier struct {
 	closed    atomic.Bool
 }
 
-func newPresVerifier(ipk []byte, allowedAlgs []uint8, cacheCap int) (*presVerifier, error) {
+func newPresVerifier(ipk []byte, allowedAlgs []uint8) (*presVerifier, error) {
 	algs := make(map[uint8]struct{})
 	if len(allowedAlgs) == 0 {
 		algs[ephem.AlgMLDSA65] = struct{}{}
@@ -663,8 +420,6 @@ func newPresVerifier(ipk []byte, allowedAlgs []uint8, cacheCap int) (*presVerifi
 		ipk:         append([]byte(nil), ipk...),
 		ipkHash:     sha256.Sum256(ipk),
 		allowedAlgs: algs,
-		cache:       newPresCache(cacheCap),
-		epks:        newEPKCache(cacheCap),
 		stmtCache:   sc,
 		verifier:    v,
 	}, nil
@@ -700,12 +455,6 @@ func (p *presVerifier) Close() {
 	}
 	if sc != nil {
 		sc.Clear()
-	}
-	if p.cache != nil {
-		p.cache.clear()
-	}
-	if p.epks != nil {
-		p.epks.clear()
 	}
 }
 
@@ -755,13 +504,6 @@ func (p *presVerifier) verifyPres(profileID, ephemAlgID uint8, nymEID, nymRH, ep
 	if p.isClosed() {
 		return errors.New("verifier closed")
 	}
-	var key [32]byte
-	if p.cache != nil {
-		key = presCacheKeyDirect(profileID, ephemAlgID, p.ipkHash, nymEID, nymRH, epk, pres)
-		if p.cache.has(key) {
-			return nil
-		}
-	}
 	var ctxBuf [3072]byte
 	ctx := ctxP2HashedInto(ctxBuf[:0], profileID, ephemAlgID, p.ipkHash, nymEID, nymRH, epk)
 	v, sc, err := p.acquire()
@@ -774,16 +516,13 @@ func (p *presVerifier) verifyPres(profileID, ephemAlgID uint8, nymEID, nymRH, ep
 	if err := v.PresVerCached(sc, zeroAttributes(), nil, nyms, idxCom, pres, ctx); err != nil {
 		return errors.Wrap(err, "invalid presentation")
 	}
-	if p.cache != nil && !p.isClosed() {
-		p.cache.add(key)
-	}
 
 	return nil
 }
 
 // verify checks sigma as a signature of msg under the identity nymEID.
 // Strict parsing and ephemeral signature verification run first, before
-// touching the presentation cache or P2 verifier.
+// touching the P2 verifier.
 func (p *presVerifier) verify(nymEID, msg, sigma []byte) error {
 	if p.isClosed() {
 		return errors.New("verifier closed")
@@ -802,40 +541,11 @@ func (p *presVerifier) verify(nymEID, msg, sigma []byte) error {
 	}
 	var cSigBuf [ctxSigLen]byte
 	cSig := ctxSigHashedInto(&cSigBuf, profileID, algID, p.ipkHash, nymEID, sig.NymRH)
-	var epkKey [32]byte
-	var parsedPK *ephem.ParsedPublicKey
-	epkHit := false
-	if p.epks != nil {
-		epkKey = sha256.Sum256(sig.EPK)
-		if pk := p.epks.get(epkKey, algID, sig.EPK); pk != nil {
-			if err := pk.Verify(cSig, msg, sig.EphemSig); err != nil {
-				return errors.Wrap(err, "invalid ephemeral signature")
-			}
-			epkHit = true
-		} else {
-			pk, err := ephem.ParsePublicKey(algID, sig.EPK)
-			if err != nil {
-				return errors.Wrap(err, "invalid ephemeral signature")
-			}
-			if err := pk.Verify(cSig, msg, sig.EphemSig); err != nil {
-				return errors.Wrap(err, "invalid ephemeral signature")
-			}
-			parsedPK = pk
-		}
-	} else {
-		if err := ephem.Verify(algID, sig.EPK, cSig, msg, sig.EphemSig); err != nil {
-			return errors.Wrap(err, "invalid ephemeral signature")
-		}
+	if err := ephem.Verify(algID, sig.EPK, cSig, msg, sig.EphemSig); err != nil {
+		return errors.Wrap(err, "invalid ephemeral signature")
 	}
 
-	if err := p.verifyPres(profileID, algID, nymEID, sig.NymRH, sig.EPK, sig.Pres); err != nil {
-		return err
-	}
-	if p.epks != nil && !epkHit && parsedPK != nil && !p.isClosed() {
-		p.epks.put(epkKey, parsedPK)
-	}
-
-	return nil
+	return p.verifyPres(profileID, algID, nymEID, sig.NymRH, sig.EPK, sig.Pres)
 }
 
 // Verifier verifies signatures under a pseudonym.

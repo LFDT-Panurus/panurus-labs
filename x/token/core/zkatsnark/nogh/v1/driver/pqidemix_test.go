@@ -127,10 +127,16 @@ func TestNewDeserializer_PQIdemix(t *testing.T) {
 		require.NoError(t, v.Verify(msg, sig))
 		require.Error(t, v.Verify([]byte("other"), sig))
 	})
-	t.Run("audit info matches the owner", func(t *testing.T) {
+	t.Run("audit info matches the owner and rejects tampered audit info even after cache hit", func(t *testing.T) {
 		des, err := zdriver.NewDeserializer(pqidemixPP(ipk))
 		require.NoError(t, err)
 		require.NoError(t, des.MatchIdentity(ctx, owner, desc.AuditInfo))
+		// Second call hits the intra-tx matchCache.
+		require.NoError(t, des.MatchIdentity(ctx, owner, desc.AuditInfo))
+		// Tampered audit info must still be rejected.
+		tampered := append([]byte(nil), desc.AuditInfo...)
+		tampered[len(tampered)-4] ^= 0x01
+		require.Error(t, des.MatchIdentity(ctx, owner, tampered))
 	})
 	t.Run("second issuer key is accepted", func(t *testing.T) {
 		_, ipk2, err := ca.NewIssuerKey()

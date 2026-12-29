@@ -264,3 +264,42 @@ func FuzzParsePublicKeyAndVerify(f *testing.F) {
 		_ = pk.Verify(ctx, msg, sig)
 	})
 }
+
+func TestSignCheckedTo(t *testing.T) {
+	ctx := []byte("panurus-test-ctx")
+	msg := []byte("hello world")
+
+	for _, algID := range []uint8{AlgMLDSA65, AlgMLDSA44} {
+		seed, epk, err := KeyGen(algID)
+		require.NoError(t, err)
+		sigLen, err := SigLen(algID)
+		require.NoError(t, err)
+
+		// Valid sign + verify.
+		dst := make([]byte, sigLen)
+		require.NoError(t, SignCheckedTo(algID, seed, epk, ctx, msg, dst))
+		require.NoError(t, Verify(algID, epk, ctx, msg, dst))
+
+		// Mismatched expectedEPK must fail with ErrInvalidKey.
+		badEPK := append([]byte(nil), epk...)
+		badEPK[0] ^= 0xff
+		err = SignCheckedTo(algID, seed, badEPK, ctx, msg, dst)
+		require.ErrorIs(t, err, ErrInvalidKey)
+
+		// Context exceeding MaxContextLen must fail with ErrInvalidContext.
+		err = SignCheckedTo(algID, seed, epk, make([]byte, MaxContextLen+1), msg, dst)
+		require.ErrorIs(t, err, ErrInvalidContext)
+
+		// Bad seed length must fail with ErrInvalidKey.
+		err = SignCheckedTo(algID, seed[:len(seed)-1], epk, ctx, msg, dst)
+		require.ErrorIs(t, err, ErrInvalidKey)
+
+		// Bad dst length must fail with ErrInvalidSignature.
+		err = SignCheckedTo(algID, seed, epk, ctx, msg, dst[:len(dst)-1])
+		require.ErrorIs(t, err, ErrInvalidSignature)
+	}
+
+	// Unsupported algorithm ID must fail with ErrUnsupportedAlg.
+	err := SignCheckedTo(0x99, make([]byte, 32), make([]byte, 32), ctx, msg, make([]byte, 32))
+	require.ErrorIs(t, err, ErrUnsupportedAlg)
+}

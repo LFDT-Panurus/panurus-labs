@@ -42,44 +42,59 @@ All 49 `pqidemix` runs (`1, 2, 4, 8, 16, 24, 32` workers × 7 functions) and all
 
 ## 3. Comparison vs Classical `idemix` and Baseline
 
+> **Single-Use Update (re-measured on the same Intel Xeon Sapphire Rapids host, Go 1.27.5 `linux/amd64`, `CGO_ENABLED=0`):** `presCache`, `epkCache`, and `signerInfoCache` were removed from `pqidemix` and `Signer` was switched to lazy decrypt-expand-sign-wipe (`ephem.SignCheckedTo`), so every benchmark below measures **100% cold single-use pseudonym / single-verify behavior** matching real `zkatsnark` nodes:
+> - **Validation path (`Verify` = `DeserializeVerifier + Verify`):** Measures the exact Endorser/Validator path in `zkatsnark` (`GetOwnerVerifier` syntactic 337 B check + `Verifier.Verify` ML-DSA-65 + cold P2 presentation verification, zero pseudonym/signature caches). Scales linearly (**32.8×**, **19,169/s** @ 32w) with **3.2%–6.3% CV** across all `1 → 32` workers (no CV spike).
+> - **Owner spend path (`SpendSign` = `DeserializeSignerNoProbe + Sign`):** Measures the exact 1-shot spend path (cold streaming `SignerInfo` decode + AES-GCM ownership check + ML-DSA-65 expand/check/sign/wipe, zero cached private keys).
+> - **Auditor path (`MatchIdentity`):** Measures cold `OpeningVerify` (×2) + cold P2 verification (**19,692/s** @ 32w, **3.0% CV**); `zkatsnark`'s `pqidemixIssuers` adds a localized 256-entry `MatchIdentity`-only cache strictly for Panurus's multi-pass request validation (`Verify` never touches it).
+
 ### Single-Threaded Go Benchmarks (`testing.B`)
 
-| Benchmark | Classical `idemix` | `pqidemix` Baseline | `pqidemix` Optimized (Stage C3) | Speedup vs Baseline | vs Classical `idemix` |
+| Benchmark | Classical `idemix` | `pqidemix` Baseline | `pqidemix` Single-Use (Current) | Speedup vs Baseline | vs Classical `idemix` |
 |---|---:|---:|---:|---:|---:|
-| `Identity` (`BenchmarkKmIdentity`) | 4.48 ms | 113.9 ms (123k allocs) | **8.89 ms** (531 KB, 78 allocs) | **12.8×** | 2.0× slower (lattice P2 proof) |
-| `Sign` | ~0.27 ms | ~0.35 ms | **281 µs** (49.6 KB, 4 allocs) | **1.2×** | **Parity** |
-| `VerifyCold` | ~0.36 ms | 32.4 ms (2.97 MB, 925 allocs) | **1.69 ms** (33.8 KB, 8 allocs) | **19.2×** | 4.7× slower (cold lattice verify) |
-| `VerifyCached` | ~0.36 ms | 220 µs | **68.7 µs** (546 B, 4 allocs) | **3.2×** | **5.2× faster** |
-| `MatchIdentityCold` | — | ~33 ms | **1.61 ms** (776 B, 8 allocs) | **20.5×** | — |
-| `MatchIdentityCached` | — | ~500 µs | **84.9 µs** (272 B, 5 allocs) | **5.9×** | — |
+| `Identity` (`BenchmarkPQIdemix/Identity`) | 4.48 ms | 113.9 ms (123k allocs) | **9.26 ms** *(490 KB, 75 allocs; 1w P50 7.80 ms)* | **12.3×** | 2.1× slower (lattice P2 proof) |
+| `SpendSign` (`DeserializeSignerNoProbe + Sign`) | ~4.6 ms *(est. Deser+Sign)* | — | **527 µs** *(140 KB, 18 allocs)* | — | **~8.7× faster** than classical `idemix` spend |
+| `DeserializeSigner` *(cold streaming, no `siCache`)* | ~4.3 ms | — | **68.2 µs** *(7.6 KB, 9 allocs)* | — | **~63× faster** |
+| `Sign` *(lazy decrypt-expand-sign-wipe)* | ~0.27 ms | ~0.35 ms | **437 µs** *(133 KB, 9 allocs)* | — | 1.6× slower (no cached private key) |
+| `Verify` *(`DeserializeVerifier + Verify`, cold)* | ~0.36 ms | 32.4 ms (2.97 MB, 925 allocs) | **1.70 ms** *(34.2 KB, 10 allocs)* | **19.1×** | 4.7× slower (cold lattice verify) |
+| `MatchIdentity` *(cold)* | — | ~33 ms | **1.68 ms** *(776 B, 8 allocs)* | **19.6×** | — |
 
 ### Parallel Throughput & CV (`token/services/benchmark`, 32 workers, 3s)
 
-| Benchmark | Classical `idemix` (32w) | `pqidemix` Baseline (32w) | `pqidemix` Stage C3 (32w) | P50 (32w) | CV (1w / 16w / 32w) | Errors |
+| Benchmark | Classical `idemix` (32w) | `pqidemix` Baseline (32w) | `pqidemix` Single-Use (32w) | P50 (32w) | CV (1w / 16w / 32w) | Errors |
 |---|---:|---:|---:|---:|---:|---:|
-| `KMIdentity` | 5,451/s (CV 24.5%) | 29.2/s | **3,370/s** (**115× baseline**) | 7.99 ms | 42.9% / 43.6% / 46.0% | 0 |
-| `Sign` | 61,242/s (CV 106.8%) | 70,673/s | **99,032/s** (**1.62× idemix**) | 228 µs | 79.1% / 82.0% / 122.6% | 0 |
-| `VerifyCold` | 72,164/s (CV 100.4%) | 834/s | **18,515/s** (**22.2× baseline**) | 1.67 ms | 2.4% / 7.0% / 28.8% | 0 |
-| `VerifyCached` | 72,164/s (CV 100.4%) | 44,791/s | **463,391/s** (**6.4× idemix**) | 67.7 µs | 16.8% / 8.7% / 13.2% | 0 |
-| `DeserializeSigner` | 6,505/s (CV 26.9%) | 22,136/s | **158,942/s** (**24.4× idemix**) | 132 µs | 13.4% / 53.9% / 156.0% | 0 |
-| `MatchIdentityCold` | — | 822/s | **19,668/s** (**23.9× baseline**) | 1.61 ms | 1.6% / 2.6% / 4.2% | 0 |
-| `MatchIdentityCached` | — | 46,099/s | **366,980/s** (**8.0× baseline**) | 84.5 µs | 4.3% / 4.9% / 10.3% | 0 |
+| `KMIdentity` | 5,451/s (CV 24.5%) | 29.2/s | **3,374/s** (**116× baseline**) | 8.12 ms | 45.5% / 43.9% / 43.3% | 0 |
+| `SpendSign` *(1-shot `Deser+Sign`)* | — | — | **47,140/s** | 494 µs | 44.4% / 52.1% / 93.5% | 0 |
+| `Sign` *(no cached key)* | 61,242/s (CV 106.8%) | 70,673/s | **55,667/s** (**0.91× idemix**) | 406 µs | 56.3% / 58.6% / 95.2% | 0 |
+| `Verify` *(cold `Deser+Verify`)* | 72,164/s (CV 100.4%) | 834/s | **19,169/s** (**23.0× baseline**) | 1.65 ms | 3.2% / 6.3% / 5.7% | 0 |
+| `DeserializeSigner` *(cold streaming)* | 6,505/s (CV 26.9%) | 22,136/s | **459,436/s** (**70.6× idemix**) | 66.3 µs | 8.7% / 63.7% / 139.9% | 0 |
+| `MatchIdentity` *(cold)* | — | 822/s | **19,692/s** (**24.0× baseline**) | 1.61 ms | 4.1% / 2.8% / 3.0% | 0 |
 
 ### Worker-Scaling Data (`1 → 32` Workers)
 
 | Function | 1w (ops/s) | 2w (ops/s) | 4w (ops/s) | 8w (ops/s) | 16w (ops/s) | 24w (ops/s) | 32w (ops/s) | 1→32w Scaling |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `pqidemix KMIdentity` | 109.3 | 214.0 | 462.0 | 892.6 | 1,760 | 2,577 | **3,370** | **30.8×** |
+| `pqidemix KMIdentity` | 108.5 | 213.4 | 422.9 | 910.4 | 1,742 | 2,528 | **3,374** | **31.1×** |
 | `idemix KMIdentity` | 221.6 | 435.9 | 865.5 | 1,711 | 3,236 | 4,644 | **5,451** | 24.6× |
-| `pqidemix VerifyCold` | 608.8 | 1,213 | 2,406 | 4,801 | 9,562 | 14,377 | **18,515** | **30.4×** |
-| `pqidemix MatchIdentityCold` | 637.5 | 1,251 | 2,494 | 4,982 | 9,988 | 14,804 | **19,668** | **30.8×** |
-| `pqidemix VerifyCached` | 14,561 | 29,011 | 58,123 | 116,155 | 230,828 | 347,781 | **463,391** | **31.8×** |
+| `pqidemix Verify` | 584.4 | 1,148 | 2,390 | 4,700 | 9,605 | 14,466 | **19,169** | **32.8×** |
+| `pqidemix MatchIdentity` | 621.4 | 1,237 | 2,494 | 4,997 | 9,914 | 14,800 | **19,692** | **31.7×** |
 | `idemix Verify` | 2,925 | 5,726 | 11,286 | 21,249 | 38,718 | 52,840 | **72,164** | 24.7× |
-| `pqidemix Sign` | 3,578 | 7,035 | 13,890 | 27,701 | 55,632 | 81,543 | **99,032** | **27.7×** |
+| `pqidemix SpendSign` | 2,036 | 3,895 | 7,869 | 15,527 | 30,208 | 44,432 | **47,140** | **23.1×** |
+| `pqidemix Sign` | 2,437 | 5,006 | 9,699 | 19,330 | 37,312 | 53,492 | **55,667** | **22.8×** |
 | `idemix Sign` | 3,897 | 7,670 | 15,168 | 29,333 | 53,771 | 63,928 | **61,242** | 15.7× |
-| `pqidemix MatchIdentityCached` | 11,778 | 23,438 | 46,681 | 93,299 | 186,055 | 277,119 | **366,980** | **31.2×** |
-| `pqidemix DeserializeSigner` | 8,167 | 16,098 | 31,262 | 60,990 | 115,386 | 163,768 | **158,942** | **19.5×** |
+| `pqidemix DeserializeSigner` | 15,044 | 29,410 | 59,295 | 119,377 | 232,890 | 351,584 | **459,436** | **30.5×** |
 | `idemix DeserializeSigner` | 227.7 | 452.6 | 906.1 | 1,792 | 3,516 | 5,206 | **6,505** | 28.6× |
+
+### Discrepancies vs. Earlier Stage C3 Numbers
+
+| Metric | Prior Stage C3 | Current Single-Use | Delta & Root Cause |
+|---|---:|---:|---|
+| `Verify` (`testing.B` / 32w) | `1.69 ms` / `18,515/s` (CV 28.8%) | **`1.70 ms` / `19,169/s` (CV 5.7%)** | `+0.6%` 1t (now includes `DeserializeVerifier`); **`+3.5%` 32w throughput & 5.1× better 32w CV** (`5.7%` vs `28.8%`) after removing cache lock/alloc overhead. |
+| `VerifyCached` / `MatchIdentityCached` | `68.7 µs` (`463k/s`) / `84.9 µs` (`367k/s`) | **Removed** | Unrealizable under single-use pseudonyms (0% hit rate on Endorsers); `MatchIdentity` intra-tx dedup moved to `zkatsnark/driver/pqidemix.go`. |
+| `SpendSign` vs prior `Sign` | `281 µs` / `99,032/s` *(cached `Signer` only)* | **`527 µs` / `47,140/s`** *(`Deser+Sign`)* | **1.88× higher latency / 2.10× lower 32w tput** than the former cached `Sign` headline because real Panurus spends run cold `DeserializeSignerNoProbe` + ML-DSA key expansion + `Sign` + secret wipe on every UTXO. Streaming `presB64` + 64-shard `secretShards` cut 16w/24w CV from `87%/100%` down to `52%/58%` (flat at ML-DSA-65's ~45% geometric floor). |
+| `Sign` *(standalone)* | `281 µs` / `99,032/s` | **`437 µs` / `55,667/s`** | `+156 µs` (`+56%`) because `Signer` no longer caches the expanded ML-DSA-65 private key (moves ~143 µs key expansion from `DeserializeSigner` into `Sign` and wipes immediately). |
+| `DeserializeSigner` | `158,942/s` *(P50 `132 µs`, 100% `siCache` hit)* | **`459,436/s`** *(30.5× scaling, P50 `66.3 µs`, P95 `74.2 µs`)* | **2.89× higher 32w throughput & 2× faster P50** despite removing `siCache`, via streaming `presB64` decode (`42.7 KB → 7.6 KB/op`, zero `>32 KB` `mheap_.lock` allocs), 64×128 B padded `secretShards`, and moving ML-DSA-65 key expansion to `Sign`. |
+| `KMIdentity` (`testing.B` / 32w) | `8.89 ms` (531 KB, 78 allocs) / `3,370/s` | **`9.26 ms` (490 KB, 75 allocs) / `3,374/s`** | `-41 KB` & `-3 allocs` (no unused `derPrefix`/`ephem.Signer`); 32w throughput identical (`+0.1%`). |
+| `MatchIdentity` (`testing.B` / 32w) | `1.61 ms` / `19,668/s` (CV 4.2%) | **`1.68 ms` / `19,692/s` (CV 3.0%)** | Identical 32w throughput (`+0.1%`) with **3.0% CV** across all 32 workers. |
 
 ---
 
@@ -233,11 +248,12 @@ export SSH_OPTS="-n -i $PERF_SSH_KEY -o ServerAliveInterval=30 -o ServerAliveCou
      `presCacheKeyDirect`, and `hashZ34` so `VerifyCold`/`MatchIdentityCold` drop from 38 → 8 allocs/op and
      `KMIdentity` drops from 229 → 78 allocs/op.
    - Replaced `sync.Pool` with bounded GC-immune free-list channels (`verifyScratchCh`, `proveP2ScratchCh`,
-     `auditDecodeScratchCh`) with explicit secret wiping (`clear(...)`) before reuse.
-   - Replaced `container/list` + write-lock-on-hit LRU in `presCache` and `epkCache` with flat padded per-shard
-     second-chance CLOCK arrays (pure `RLock` on hit, zero pointer chasing), added a bounded **public-only**
-     `signerInfoCache` (verified by exact `bytes.Equal`, zero secrets cached), and shortened `secretMu.RLock` in
-     `openESK`/`sealESK` using a stack-wiped key copy.
+     `auditDecodeScratchCh`, bounded to `min(GOMAXPROCS, 64)`) with explicit secret wiping (`clear(...)`, including
+     rejected `z1`/`z21`) before reuse.
+   - Removed `presCache`, `epkCache`, and `signerInfoCache` from `pqidemix` (single-use pseudonym / single-verify
+     invariant; `Verify` uses zero-alloc `mldsa65PKPool`/`mldsa44PKPool` directly), switched `Signer` to lazy
+     decrypt-expand-sign-wipe (`ephem.SignCheckedTo` + single-allocation DER buffer, zero cached private keys),
+     and shortened `secretMu.RLock` in `openESK`/`sealESK` using a stack-wiped key copy.
 4. **Security Invariants Preserved**:
    - Identical cryptographic parameters and KAT bit-exactness across all profiles.
    - Constant-time Gaussian rejection sampling preserved via branchless degree-13 Estrin `expNegUnit` (`< 2^-56` error)

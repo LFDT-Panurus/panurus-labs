@@ -158,31 +158,50 @@ func KeyGenWithSigner(algID uint8) (seed []byte, epk []byte, signer *Signer, err
 func NewSignerChecked(algID uint8, seed, expectedEPK []byte) (*Signer, error) {
 	switch algID {
 	case AlgMLDSA65:
-		pk, sk, err := mldsa65ExpandKeyPair(seed)
+		sk, err := mldsa65ExpandKeyPairCheck(seed, expectedEPK)
 		if err != nil {
 			return nil, err
-		}
-		if !bytes.Equal(pk, expectedEPK) {
-			wipeMLDSA65Key(sk)
-
-			return nil, errors.Wrap(ErrInvalidKey, "ephem: derived ML-DSA-65 public key mismatch")
 		}
 
 		return &Signer{algID: algID, sk65: sk}, nil
 	case AlgMLDSA44:
-		pk, sk, err := mldsa44ExpandKeyPair(seed)
+		sk, err := mldsa44ExpandKeyPairCheck(seed, expectedEPK)
 		if err != nil {
 			return nil, err
-		}
-		if !bytes.Equal(pk, expectedEPK) {
-			wipeMLDSA44Key(sk)
-
-			return nil, errors.Wrap(ErrInvalidKey, "ephem: derived ML-DSA-44 public key mismatch")
 		}
 
 		return &Signer{algID: algID, sk44: sk}, nil
 	default:
 		return nil, errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", algID)
+	}
+}
+
+// SignCheckedTo expands seed once, verifies that the derived public key matches
+// expectedEPK, writes a hedged FIPS 204 signature over msg with context ctx
+// directly into dst, and wipes the expanded private key before returning.
+func SignCheckedTo(algID uint8, seed, expectedEPK, ctx, msg, dst []byte) error {
+	if len(ctx) > MaxContextLen {
+		return errors.Wrapf(ErrInvalidContext, "len(ctx)=%d > %d", len(ctx), MaxContextLen)
+	}
+	switch algID {
+	case AlgMLDSA65:
+		sk, err := mldsa65ExpandKeyPairCheck(seed, expectedEPK)
+		if err != nil {
+			return err
+		}
+		defer wipeMLDSA65Key(sk)
+
+		return mldsa65SignWithKeyTo(sk, ctx, msg, dst)
+	case AlgMLDSA44:
+		sk, err := mldsa44ExpandKeyPairCheck(seed, expectedEPK)
+		if err != nil {
+			return err
+		}
+		defer wipeMLDSA44Key(sk)
+
+		return mldsa44SignWithKeyTo(sk, ctx, msg, dst)
+	default:
+		return errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", algID)
 	}
 }
 

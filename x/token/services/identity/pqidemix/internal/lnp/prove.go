@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"math/bits"
+	"runtime"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
@@ -154,7 +155,7 @@ type proveP2Scratch struct {
 	yCRT       [nMany]CRTPoly
 }
 
-var proveP2ScratchCh = make(chan *proveP2Scratch, 64)
+var proveP2ScratchCh = make(chan *proveP2Scratch, min(max(runtime.GOMAXPROCS(0), 1), 64))
 
 func getProveP2Scratch() *proveP2Scratch {
 	select {
@@ -166,7 +167,9 @@ func getProveP2Scratch() *proveP2Scratch {
 }
 
 func putProveP2Scratch(sc *proveP2Scratch) {
-	// Zero all secret-bearing arrays before returning to free-list.
+	// Zero all secret-bearing arrays (including z1/z21, which leak witness
+	// statistics if a Fiat-Shamir proof attempt is rejected or aborted) before
+	// returning to the free-list.
 	clear(sc.s1[:])
 	clear(sc.s1CRT[:])
 	clear(sc.s2[:])
@@ -175,6 +178,8 @@ func putProveP2Scratch(sc *proveP2Scratch) {
 	clear(sc.s4Flat[:])
 	clear(sc.y1[:])
 	clear(sc.y2[:])
+	clear(sc.z1[:])
+	clear(sc.z21[:])
 	clear(sc.cs1[:])
 	clear(sc.cs2[:])
 	clear(sc.g1Vec[:])

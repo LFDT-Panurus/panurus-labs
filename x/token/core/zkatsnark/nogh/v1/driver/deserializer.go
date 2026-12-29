@@ -51,7 +51,7 @@ func NewDeserializer(ppp *pp.PublicParams) (*Deserializer, error) {
 	}
 
 	if len(ppp.PQIdemixIssuerPublicKeys) != 0 {
-		issuers := &pqidemixIssuers{}
+		issuers := newPQIdemixIssuers()
 		for i, key := range ppp.PQIdemixIssuerPublicKeys {
 			if key == nil {
 				return nil, errors.Errorf("nil pqidemix issuer public key at index [%d]", i)

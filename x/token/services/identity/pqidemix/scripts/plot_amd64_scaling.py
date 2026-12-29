@@ -114,6 +114,7 @@ def plot_suite(
     colors: dict[str, str],
     markers: dict[str, str],
     out_png: Path,
+    labels: dict[str, str] | None = None,
     cv_ylim_left: tuple[float, float] | None = None,
     cv_ylim_right: tuple[float, float] | None = None,
     right_tput_k: bool = True,
@@ -241,8 +242,9 @@ def plot_suite(
             a.tick_params(labelbottom=True)
 
     all_funcs = [fn for fn in left_funcs + right_funcs if fn in data]
+    label_map = labels or {}
     func_handles = [
-        Line2D([0], [0], color=colors[fn], marker=markers[fn], lw=2.2, ms=6, label=fn)
+        Line2D([0], [0], color=colors[fn], marker=markers[fn], lw=2.2, ms=6, label=label_map.get(fn, fn))
         for fn in all_funcs
     ]
     ref_handles = [
@@ -257,18 +259,20 @@ def plot_suite(
         )
 
     fig.suptitle(title, fontsize=13.5, fontweight="bold", y=0.985)
-    fig.subplots_adjust(left=0.065, right=0.98, top=0.935, bottom=0.15, wspace=0.18, hspace=0.30)
+    legend_rows = 2 if len(all_funcs) > 4 and labels else 1
+    bottom_margin = 0.175 if legend_rows == 2 else 0.15
+    fig.subplots_adjust(left=0.065, right=0.98, top=0.935, bottom=bottom_margin, wspace=0.18, hspace=0.30)
 
     leg1 = fig.legend(
         handles=func_handles,
         loc="lower center",
-        bbox_to_anchor=(0.5, 0.065),
-        ncol=len(all_funcs),
+        bbox_to_anchor=(0.5, 0.068 if legend_rows == 2 else 0.065),
+        ncol=3 if legend_rows == 2 else len(all_funcs),
         frameon=True,
         facecolor="#f8f9fa",
         edgecolor="#d0d7de",
-        fontsize=9.3,
-        title="Functions",
+        fontsize=9.2,
+        title="Functions (End-to-End Single-Use Operations)",
         title_fontsize=9.5,
     )
     fig.legend(
@@ -315,36 +319,43 @@ def main() -> None:
 
         pq_colors = {
             "KMIdentity": "#1f77b4",
-            "VerifyCold": "#d62728",
-            "MatchIdentityCold": "#ff7f0e",
-            "VerifyCached": "#2ca02c",
-            "Sign": "#9467bd",
-            "MatchIdentityCached": "#17becf",
+            "Verify": "#d62728",
+            "MatchIdentity": "#ff7f0e",
             "DeserializeSigner": "#8c564b",
+            "Sign": "#9467bd",
+            "SpendSign": "#2ca02c",
         }
         pq_markers = {
             "KMIdentity": "o",
-            "VerifyCold": "s",
-            "MatchIdentityCold": "^",
-            "VerifyCached": "D",
-            "Sign": "v",
-            "MatchIdentityCached": "P",
+            "Verify": "s",
+            "MatchIdentity": "^",
             "DeserializeSigner": "X",
+            "Sign": "v",
+            "SpendSign": "D",
+        }
+        pq_labels = {
+            "KMIdentity": "KMIdentity (fresh nym)",
+            "Verify": "Verify (DeserVerifier+Verify, validation)",
+            "MatchIdentity": "MatchIdentity (cold audit)",
+            "DeserializeSigner": "DeserializeSigner (cold streaming)",
+            "Sign": "Sign (no cached key)",
+            "SpendSign": "SpendSign (DeserSigner+Sign, spend)",
         }
         plot_suite(
-            f"pqidemix Worker Scaling on {args.host_label}",
+            f"pqidemix Single-Use Worker Scaling on {args.host_label}",
             pq,
-            ["KMIdentity", "VerifyCold", "MatchIdentityCold"],
-            ["VerifyCached", "Sign", "MatchIdentityCached", "DeserializeSigner"],
-            "Cold Lattice Operations",
-            "Fast / Cached Operations",
+            ["KMIdentity", "Verify", "MatchIdentity"],
+            ["DeserializeSigner", "Sign", "SpendSign"],
+            "Validation, Audit & Nym Gen (Cold)",
+            "Signing & Signer Deser (Cold)",
             pq_colors,
             pq_markers,
             args.out_dir / "pqidemix-amd64-scaling.png",
+            labels=pq_labels,
             cv_ylim_left=(0, 55),
-            cv_ylim_right=(0, 190),
+            cv_ylim_right=(0, 240),
             right_tput_k=True,
-            right_lat_log=True,
+            right_lat_log=False,
         )
 
     if args.idemix_log:

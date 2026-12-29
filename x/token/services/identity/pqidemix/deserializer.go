@@ -21,7 +21,6 @@ type DeserializerOption func(*deserializerOptions)
 
 type deserializerOptions struct {
 	allowedAlgs []uint8
-	cacheCap    int
 }
 
 // WithAllowedEphemAlgs sets the ephemeral signature algorithm IDs accepted by
@@ -30,15 +29,6 @@ type deserializerOptions struct {
 func WithAllowedEphemAlgs(algs ...uint8) DeserializerOption {
 	return func(o *deserializerOptions) {
 		o.allowedAlgs = append([]uint8(nil), algs...)
-	}
-}
-
-// WithPresCacheCapacity sets the maximum number of 32-byte keys stored in the
-// verifier-local presentation LRU cache. Setting capacity <= 0 disables the
-// cache. Defaults to DefaultPresCacheCapacity (8192).
-func WithPresCacheCapacity(capacity int) DeserializerOption {
-	return func(o *deserializerOptions) {
-		o.cacheCap = capacity
 	}
 }
 
@@ -54,13 +44,11 @@ func NewDeserializer(ipk []byte, opts ...DeserializerOption) (*Deserializer, err
 	if len(ipk) == 0 {
 		return nil, errors.New("invalid ipk")
 	}
-	options := deserializerOptions{
-		cacheCap: DefaultPresCacheCapacity,
-	}
+	options := deserializerOptions{}
 	for _, opt := range opts {
 		opt(&options)
 	}
-	pv, err := newPresVerifier(ipk, options.allowedAlgs, options.cacheCap)
+	pv, err := newPresVerifier(ipk, options.allowedAlgs)
 	if err != nil {
 		return nil, err
 	}

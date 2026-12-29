@@ -160,13 +160,6 @@ func ctxSigHashedInto(dst *[ctxSigLen]byte, profileID, ephemAlgID uint8, ipkHash
 	return dst[:off]
 }
 
-func ctxSigHashed(profileID, ephemAlgID uint8, ipkHash [32]byte, nymEID, nymRH []byte) []byte {
-	var buf [ctxSigLen]byte
-	ctxSigHashedInto(&buf, profileID, ephemAlgID, ipkHash, nymEID, nymRH)
-
-	return append([]byte(nil), buf[:]...)
-}
-
 // signerInfoAD computes the canonical length-prefixed additional data for the
 // AES-256-GCM encrypted ephemeral seed in SignerInfo:
 //
@@ -197,6 +190,37 @@ func signerInfoADInto(dst *[32]byte, nymEID []byte, profileID, ephemAlgID uint8,
 	h.Write(pres)
 
 	return h.Sum(dst[:0])
+}
+
+// signerInfoADStreamingInto computes the same additional data as
+// signerInfoADInto, streaming presB64 directly through a stack decode buffer
+// into SHA-256 without heap-allocating the decoded presentation.
+func signerInfoADStreamingInto(dst *[32]byte, nymEID []byte, profileID, ephemAlgID uint8, epk, nymRH, presB64 []byte, presLen int) ([]byte, bool) {
+	h := sha256.New()
+	var dom [len(signerInfoADDomain)]byte
+	copy(dom[:], signerInfoADDomain)
+	h.Write(dom[:])
+	var lb [4]byte
+	binary.BigEndian.PutUint32(lb[:], uint32(len(nymEID))) //nolint:gosec // bounded by maxNymLen
+	h.Write(lb[:])
+	h.Write(nymEID)
+	var ids [2]byte
+	ids[0] = profileID
+	ids[1] = ephemAlgID
+	h.Write(ids[:])
+	binary.BigEndian.PutUint32(lb[:], uint32(len(epk))) //nolint:gosec // bounded by maxEphemWireLen
+	h.Write(lb[:])
+	h.Write(epk)
+	binary.BigEndian.PutUint32(lb[:], uint32(len(nymRH))) //nolint:gosec // bounded by maxNymLen
+	h.Write(lb[:])
+	h.Write(nymRH)
+	binary.BigEndian.PutUint32(lb[:], uint32(presLen)) //nolint:gosec // bounded by MaxLenPres
+	h.Write(lb[:])
+	if !streamStrictBase64IntoHash(h, presB64, presLen) {
+		return nil, false
+	}
+
+	return h.Sum(dst[:0]), true
 }
 
 // secretKeyIdentifier is the identifier of the wallet secret in the keystore.

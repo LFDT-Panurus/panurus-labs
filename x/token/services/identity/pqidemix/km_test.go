@@ -437,29 +437,10 @@ func TestEphemAlgAllowlist(t *testing.T) {
 	require.NoError(t, allowDes.MatchIdentity(ctx, desc.Identity, desc.AuditInfo))
 }
 
-func TestPresLRUCache(t *testing.T) {
-	// Unit test bounded LRU eviction
-	c := newPresCache(2)
-	k1 := [32]byte{1}
-	k2 := [32]byte{2}
-	k3 := [32]byte{3}
-	assert.False(t, c.has(k1))
-	c.add(k1)
-	c.add(k2)
-	assert.Equal(t, 2, c.len())
-	// touch k1 so k2 becomes LRU
-	assert.True(t, c.has(k1))
-	c.add(k3)
-	assert.Equal(t, 2, c.len())
-	assert.True(t, c.has(k1))
-	assert.False(t, c.has(k2), "least recently used key should be evicted")
-	assert.True(t, c.has(k3))
-
-	// Integration test: cache hit on valid verify, negative results never cached,
-	// and MatchIdentity always checks OpeningVerify even when pres is cached.
+func TestTamperedOpeningRHRejected(t *testing.T) {
 	ctx := context.Background()
 	w := newTestWallet(t, "alice")
-	des, err := NewDeserializer(w.ipk, WithPresCacheCapacity(4))
+	des, err := NewDeserializer(w.ipk)
 	require.NoError(t, err)
 	t.Cleanup(des.Close)
 
@@ -471,17 +452,13 @@ func TestPresLRUCache(t *testing.T) {
 	v, err := des.DeserializeVerifier(ctx, desc.Identity)
 	require.NoError(t, err)
 
-	// Invalid signature must not populate cache
+	// Invalid signature must fail
 	bad := append([]byte(nil), sigma...)
 	bad[len(bad)-5] ^= 1
 	require.Error(t, v.Verify(msg, bad))
-	assert.Zero(t, des.pv.cache.len())
-
-	// Valid verification populates cache with 1 entry
 	require.NoError(t, v.Verify(msg, sigma))
-	assert.Equal(t, 1, des.pv.cache.len())
 
-	// Even though pres is cached, MatchIdentity with tampered OpeningRH must still fail
+	// MatchIdentity with tampered OpeningRH must fail
 	tampered, err := DeserializeAuditInfo(desc.AuditInfo)
 	require.NoError(t, err)
 	tampered.OpeningRH[0] ^= 0xff
@@ -499,8 +476,7 @@ func TestConcurrentCloseAndVerify(t *testing.T) {
 	sigma, err := desc.Signer.Sign(msg)
 	require.NoError(t, err)
 
-	// Disable presCache so every Verify exercises the shared *anoncreds.StmtCache & refcount
-	des, err := NewDeserializer(w.ipk, WithPresCacheCapacity(0))
+	des, err := NewDeserializer(w.ipk)
 	require.NoError(t, err)
 	v, err := des.DeserializeVerifier(ctx, desc.Identity)
 	require.NoError(t, err)
@@ -774,36 +750,6 @@ func TestAuditDecodeFallbackWipesScratch(t *testing.T) {
 	assert.NotContains(t, string(scratch), "secret-rh")
 }
 
-func TestEPKCacheLRU(t *testing.T) {
-	c := newEPKCache(2)
-	require.NotNil(t, c)
-
-	var keys [3][32]byte
-	var pks [3]*ephem.ParsedPublicKey
-	var epks [3][]byte
-	for i := range 3 {
-		seed, epk, err := ephem.KeyGen(ephem.AlgMLDSA65)
-		require.NoError(t, err)
-		clear(seed)
-		pk, err := ephem.ParsePublicKey(ephem.AlgMLDSA65, epk)
-		require.NoError(t, err)
-		keys[i][0] = 0
-		keys[i][1] = byte(i + 1)
-		pks[i] = pk
-		epks[i] = epk
-	}
-
-	c.put(keys[0], pks[0])
-	c.put(keys[1], pks[1])
-	// Promote keys[0] so keys[1] becomes the LRU entry.
-	require.NotNil(t, c.get(keys[0], ephem.AlgMLDSA65, epks[0]))
-	// Inserting keys[2] must evict keys[1], keeping keys[0].
-	c.put(keys[2], pks[2])
-	assert.NotNil(t, c.get(keys[0], ephem.AlgMLDSA65, epks[0]))
-	assert.Nil(t, c.get(keys[1], ephem.AlgMLDSA65, epks[1]))
-	assert.NotNil(t, c.get(keys[2], ephem.AlgMLDSA65, epks[2]))
-}
-
 func TestConfigValidationReturnsNilOnError(t *testing.T) {
 	ipk, signer := katSigner(t, "alice")
 	raw, err := (&Config{
@@ -868,13 +814,12 @@ func TestMarshalCanonicalMatchesJSONMarshal(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestSignerInfoCacheSecurity(t *testing.T) {
+func TestDeserializeSignerTamperedAndClose(t *testing.T) {
 	w := newTestWallet(t, "alice")
 	desc, err := w.km.Identity(context.Background(), nil)
 	require.NoError(t, err)
 	w.store.put(desc.Identity, desc.SignerInfo)
 
-	// First DeserializeSigner populates public-only cache; second hits it.
 	s1, err := w.km.DeserializeSigner(context.Background(), desc.Identity)
 	require.NoError(t, err)
 	s2, err := w.km.DeserializeSigner(context.Background(), desc.Identity)
@@ -889,10 +834,44 @@ func TestSignerInfoCacheSecurity(t *testing.T) {
 	require.NoError(t, v.Verify([]byte("hello"), sig1))
 	require.NoError(t, v.Verify([]byte("hello"), sig2))
 
-	// Mutating stored SignerInfo must invalidate the cache entry and fail.
+	// Mutating stored SignerInfo must fail immediately on DeserializeSigner.
 	tampered := append([]byte(nil), desc.SignerInfo...)
 	tampered[len(tampered)-3] ^= 0x01
 	w.store.put(desc.Identity, tampered)
 	_, err = w.km.DeserializeSigner(context.Background(), desc.Identity)
 	require.Error(t, err)
+
+	// Closing KeyManager concurrently with Sign must be race-free and revoke outstanding Signers.
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 5 {
+				_, _ = s1.Sign([]byte("concurrent-sign"))
+			}
+		})
+	}
+	w.km.Close()
+	wg.Wait()
+
+	_, err = s1.Sign([]byte("after-close"))
+	require.ErrorIs(t, err, errClosed)
+	_, err = desc.Signer.Sign([]byte("after-close"))
+	require.ErrorIs(t, err, errClosed)
+}
+
+func TestStreamStrictBase64RejectsInteriorPadding(t *testing.T) {
+	// Construct a >4096-byte base64 payload with valid '=' padding at the end of
+	// chunk 0 followed by another valid base64 block in chunk 1.
+	chunk0 := make([]byte, 4096)
+	for i := range chunk0 {
+		chunk0[i] = 'A'
+	}
+	chunk0[4094] = '='
+	chunk0[4095] = '='
+	b64 := append(chunk0, []byte("AAAA")...)
+
+	h := sha256.New()
+	expectedLen, ok := strictBase64ExactDecodedLen(b64)
+	require.True(t, ok)
+	assert.False(t, streamStrictBase64IntoHash(h, b64, expectedLen), "interior '=' padding in non-final chunk must be rejected")
 }

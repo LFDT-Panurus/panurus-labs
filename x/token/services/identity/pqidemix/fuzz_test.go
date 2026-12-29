@@ -169,14 +169,14 @@ func FuzzSignerInfoDecode(f *testing.F) {
 
 		var adBuf [32]byte
 		ad := signerInfoADInto(&adBuf, id, info.ProfileID, info.EphemAlgID, info.EPK, info.NymRH, info.Pres)
-		seed, err := s.w.km.openESK(ad, info.EncESK)
-		if err != nil {
+		var seed [32]byte
+		if err := s.w.km.openESKInto(&seed, ad, info.EncESK); err != nil {
 			return
 		}
-		defer clear(seed)
+		defer clear(seed[:])
 
 		// any ciphertext authenticated under this wallet's siKey must derive info.EPK
-		derivedEPK, err := ephem.PublicKeyFromSeed(info.EphemAlgID, seed)
+		derivedEPK, err := ephem.PublicKeyFromSeed(info.EphemAlgID, seed[:])
 		require.NoError(t, err)
 		require.Equal(t, info.EPK, derivedEPK)
 	})
