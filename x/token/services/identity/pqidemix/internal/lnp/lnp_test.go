@@ -189,7 +189,7 @@ func TestAsmVsGenericCRTPolyMAC(t *testing.T) {
 	}
 	assert.Equal(t, want, got)
 
-	// Verify szAcc4RowsFromBits and dotFromBits match their generic implementations.
+	// Verify szAcc4RowsBlock and dotFromBits match their generic implementations.
 	const ncols = 64
 	const nbytes = ncols / 8
 	var g0, g1, g2, g3 [ncols]int64
@@ -205,9 +205,10 @@ func TestAsmVsGenericCRTPolyMAC(t *testing.T) {
 		g0[j], a0[j] = int64(j*7), int64(j*7)
 		g1[j], a1[j] = int64(-j*3), int64(-j*3)
 	}
-	s0, s1, s2, s3 := int64(1234567890123), int64(-9876543210987), int64(42), int64(-1)
-	szAcc4RowsFromBits(a0[:], a1[:], a2[:], a3[:], pBits[:], nBits[:], s0, s1, s2, s3)
-	szAcc4RowsFromBitsGeneric(g0[:], g1[:], g2[:], g3[:], pBits[:], nBits[:], s0, s1, s2, s3)
+	bitsBlock := append(append([]byte(nil), pBits[:]...), nBits[:]...)
+	s0, s1, s2, s3 := []int64{1234567890123}, []int64{-9876543210987}, []int64{42}, []int64{-1}
+	szAcc4RowsBlock(a0[:], a1[:], a2[:], a3[:], bitsBlock, 2*nbytes, nbytes, 0, nbytes, s0, s1, s2, s3)
+	szAcc4RowsBlockGeneric(g0[:], g1[:], g2[:], g3[:], bitsBlock, 2*nbytes, nbytes, 0, nbytes, s0, s1, s2, s3)
 	assert.Equal(t, g0, a0)
 	assert.Equal(t, g1, a1)
 	assert.Equal(t, g2, a2)

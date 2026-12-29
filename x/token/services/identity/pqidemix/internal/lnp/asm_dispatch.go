@@ -33,10 +33,6 @@ func crtPolyDotAdd2(acc *CRTPoly, a, b []CRTPoly) {
 	}
 }
 
-func szAcc4RowsFromBits(acc0, acc1, acc2, acc3 []int64, pBits, nBits []byte, s0, s1, s2, s3 int64) {
-	szAcc4RowsFromBitsGeneric(acc0, acc1, acc2, acc3, pBits, nBits, s0, s1, s2, s3)
-}
-
 func szAcc4RowsBlock(acc0, acc1, acc2, acc3 []int64, bitsBlock []byte, rowStride, halfBytes, byteOff, chunk int, s0, s1, s2, s3 []int64) {
 	szAcc4RowsBlockGeneric(acc0, acc1, acc2, acc3, bitsBlock, rowStride, halfBytes, byteOff, chunk, s0, s1, s2, s3)
 }

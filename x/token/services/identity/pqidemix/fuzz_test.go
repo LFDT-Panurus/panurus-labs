@@ -167,7 +167,8 @@ func FuzzSignerInfoDecode(f *testing.F) {
 		require.NoError(t, err)
 		require.Equal(t, raw, again)
 
-		ad := signerInfoAD(id, info.ProfileID, info.EphemAlgID, info.EPK, info.NymRH, info.Pres)
+		var adBuf [32]byte
+		ad := signerInfoADInto(&adBuf, id, info.ProfileID, info.EphemAlgID, info.EPK, info.NymRH, info.Pres)
 		seed, err := s.w.km.openESK(ad, info.EncESK)
 		if err != nil {
 			return

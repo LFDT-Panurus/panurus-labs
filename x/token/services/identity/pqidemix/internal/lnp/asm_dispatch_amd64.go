@@ -48,9 +48,6 @@ func polyDiv2QAVX512(dst, src *Poly, q int64)
 func crtCombineP2IFMA(dst *Poly, r0, r1, r2 *[D]uint64, args *crtP2CombineArgs)
 
 //go:noescape
-func szAcc4RowsFromBitsAVX512(acc0, acc1, acc2, acc3 *int64, pBits, nBits *byte, s0, s1, s2, s3 int64, nbytes int)
-
-//go:noescape
 func szAcc4RowsBlockAVX512(acc0, acc1, acc2, acc3 *int64, pBitsBase, nBitsBase *byte, rowStride int, s0, s1, s2, s3 *int64, nrows, nbytes int)
 
 //go:noescape
@@ -135,23 +132,6 @@ func nttInverseScaledDispatch(out *[D]uint64, in *[D]int64, pi int, scaleConst u
 		return
 	}
 	nttInverseScaled(out, in, pi, scaleConst)
-}
-
-func szAcc4RowsFromBits(acc0, acc1, acc2, acc3 []int64, pBits, nBits []byte, s0, s1, s2, s3 int64) {
-	nbytes := len(pBits)
-	if nbytes == 0 {
-		return
-	}
-	if useAVX512Core {
-		ncols := nbytes * 8
-		if len(nBits) < nbytes || len(acc0) < ncols || len(acc1) < ncols || len(acc2) < ncols || len(acc3) < ncols {
-			panic("lnp: szAcc4RowsFromBits slice length mismatch")
-		}
-		szAcc4RowsFromBitsAVX512(&acc0[0], &acc1[0], &acc2[0], &acc3[0], &pBits[0], &nBits[0], s0, s1, s2, s3, nbytes)
-
-		return
-	}
-	szAcc4RowsFromBitsGeneric(acc0, acc1, acc2, acc3, pBits, nBits, s0, s1, s2, s3)
 }
 
 func szAcc4RowsBlock(acc0, acc1, acc2, acc3 []int64, bitsBlock []byte, rowStride, halfBytes, byteOff, chunk int, s0, s1, s2, s3 []int64) {

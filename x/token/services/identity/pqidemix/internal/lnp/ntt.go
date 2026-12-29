@@ -279,6 +279,8 @@ func montMulU(a, b, p, pinvNeg uint64) uint64 {
 // nttForward computes the forward 64-point negacyclic NTT for prime index pi
 // (matching lazer's _ntt / roots_d64_p*), leaving output in [0, p_pi) in
 // Montgomery domain.
+//
+//lint:ignore U1000 used on amd64, purego, and tests
 func nttForward(c *[D]int64, pi int) {
 	p := moduliPU[pi]
 	pinvNeg := moduliMontPInvNeg[pi]
@@ -324,6 +326,8 @@ func div2ModQCentered(x, q int64) int64 {
 // domain; output is in [0, p_pi) in standard domain scaled by scaleConst
 // (typically moduliINTTConstU[pi] for plain INTT or moduliINTTKD64U[pi] for
 // fused INTT + ECRT k_i multiplication).
+//
+//lint:ignore U1000 used on amd64, purego, and tests
 func nttInverseScaled(out *[D]uint64, in *[D]int64, pi int, scaleConst uint64) {
 	p := moduliPU[pi]
 	pinvNeg := moduliMontPInvNeg[pi]

@@ -131,14 +131,10 @@ func ctxP2HashedInto(dst []byte, profileID, ephemAlgID uint8, ipkHash [32]byte, 
 // ctxSigLen is the exact byte length of the FIPS 204 ML-DSA signature context.
 const ctxSigLen = len(sigDomain) + 2 + sha256.Size + sha256.Size
 
-// ctxSig builds the 89-byte FIPS 204 ML-DSA signature context (<= 255 B):
+// ctxSigHashedInto builds the 89-byte FIPS 204 ML-DSA signature context (<= 255 B):
 //
 //	"panurus/pqidemix/sig/v1" || byte(profileID) || byte(ephemAlgID) ||
 //	SHA-256(ipk) || SHA-256(nymEID || nymRH)
-func ctxSig(profileID, ephemAlgID uint8, ipk, nymEID, nymRH []byte) []byte {
-	return ctxSigHashed(profileID, ephemAlgID, sha256.Sum256(ipk), nymEID, nymRH)
-}
-
 func ctxSigHashedInto(dst *[ctxSigLen]byte, profileID, ephemAlgID uint8, ipkHash [32]byte, nymEID, nymRH []byte) []byte {
 	var nymHash [32]byte
 	const nymPairStackLen = 768
@@ -201,13 +197,6 @@ func signerInfoADInto(dst *[32]byte, nymEID []byte, profileID, ephemAlgID uint8,
 	h.Write(pres)
 
 	return h.Sum(dst[:0])
-}
-
-func signerInfoAD(nymEID []byte, profileID, ephemAlgID uint8, epk, nymRH, pres []byte) []byte {
-	var out [32]byte
-	signerInfoADInto(&out, nymEID, profileID, ephemAlgID, epk, nymRH, pres)
-
-	return out[:]
 }
 
 // secretKeyIdentifier is the identifier of the wallet secret in the keystore.

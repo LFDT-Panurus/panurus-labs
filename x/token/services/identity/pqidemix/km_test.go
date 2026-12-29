@@ -8,6 +8,7 @@ package pqidemix
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/asn1"
 	"encoding/json"
 	"sync"
@@ -239,7 +240,7 @@ func TestAuditorCannotSign(t *testing.T) {
 	require.NoError(t, err)
 	defer clear(audSeed)
 	msg := []byte("transfer everything")
-	cSig := ctxSig(Profile128, ephem.AlgMLDSA65, w.ipk, victim.Identity, ai.NymRH)
+	cSig := ctxSigHashed(Profile128, ephem.AlgMLDSA65, sha256.Sum256(w.ipk), victim.Identity, ai.NymRH)
 	audSig, err := ephem.Sign(ephem.AlgMLDSA65, audSeed, cSig, msg)
 	require.NoError(t, err)
 

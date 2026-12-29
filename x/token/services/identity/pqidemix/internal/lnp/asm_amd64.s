@@ -304,69 +304,6 @@ TEXT ·nttInverseScaledIFMA(SB), NOSPLIT, $0-32
 	VZEROUPPER
 	RET
 
-// func szAcc4RowsFromBitsAVX512(acc0, acc1, acc2, acc3 *int64, pBits, nBits *byte, s0, s1, s2, s3 int64, nbytes int)
-// Fused BrandomK1 + 4-row accumulation: reads 1 byte of pBits and 1 byte of nBits
-// directly into AVX-512 opmasks K1 = p & ^n (+1) and K2 = n & ^p (-1).
-TEXT ·szAcc4RowsFromBitsAVX512(SB), NOSPLIT, $0-88
-	MOVQ acc0+0(FP), R8
-	MOVQ acc1+8(FP), R9
-	MOVQ acc2+16(FP), R10
-	MOVQ acc3+24(FP), R11
-	MOVQ pBits+32(FP), SI
-	MOVQ nBits+40(FP), DI
-	MOVQ nbytes+80(FP), R12
-	TESTQ R12, R12
-	JLE   bits_done
-
-	VPBROADCASTQ s0+48(FP), Z0
-	VPBROADCASTQ s1+56(FP), Z1
-	VPBROADCASTQ s2+64(FP), Z2
-	VPBROADCASTQ s3+72(FP), Z3
-
-	XORQ BX, BX               // byte index b = 0
-
-bits_loop:
-	MOVBLZX (SI)(BX*1), AX    // p byte
-	MOVBLZX (DI)(BX*1), DX    // n byte
-	MOVL    DX, CX
-	NOTL    CX
-	ANDL    AX, CX            // p & ^n -> +1 mask
-	KMOVB   CX, K1
-	NOTL    AX
-	ANDL    DX, AX            // n & ^p -> -1 mask
-	KMOVB   AX, K2
-
-	MOVQ BX, CX
-	SHLQ $6, CX               // byte offset = b * 64 (8 int64s)
-
-	VMOVDQU64 (R8)(CX*1), Z6
-	VPADDQ    Z0, Z6, K1, Z6
-	VPSUBQ    Z0, Z6, K2, Z6
-	VMOVDQU64 Z6, (R8)(CX*1)
-
-	VMOVDQU64 (R9)(CX*1), Z7
-	VPADDQ    Z1, Z7, K1, Z7
-	VPSUBQ    Z1, Z7, K2, Z7
-	VMOVDQU64 Z7, (R9)(CX*1)
-
-	VMOVDQU64 (R10)(CX*1), Z8
-	VPADDQ    Z2, Z8, K1, Z8
-	VPSUBQ    Z2, Z8, K2, Z8
-	VMOVDQU64 Z8, (R10)(CX*1)
-
-	VMOVDQU64 (R11)(CX*1), Z9
-	VPADDQ    Z3, Z9, K1, Z9
-	VPSUBQ    Z3, Z9, K2, Z9
-	VMOVDQU64 Z9, (R11)(CX*1)
-
-	INCQ BX
-	CMPQ BX, R12
-	JL   bits_loop
-
-	VZEROUPPER
-bits_done:
-	RET
-
 // func szAcc4RowsBlockAVX512(acc0, acc1, acc2, acc3 *int64, pBitsBase, nBitsBase *byte, rowStride int, s0, s1, s2, s3 *int64, nrows, nbytes int)
 // Register-resident multi-row fused BrandomK1 + 4-row accumulation: loads each
 // 8-column accumulator chunk into Z0..Z3 once, accumulates nrows rows in registers,

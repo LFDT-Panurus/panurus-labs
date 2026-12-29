@@ -65,6 +65,9 @@ func szAcc4RowsBlockGeneric(acc0, acc1, acc2, acc3 []int64, bitsBlock []byte, ro
 	if nrows == 0 || chunk == 0 {
 		return
 	}
+	if len(s1) < nrows || len(s2) < nrows || len(s3) < nrows {
+		panic("lnp: szAcc4RowsBlockGeneric slice length mismatch")
+	}
 	for b := range chunk {
 		base := b << 3
 		a0 := acc0[base : base+8 : base+8]
