@@ -5,8 +5,8 @@ Performance evaluation, optimization summary, worker-scaling analysis, and repro
 
 !!! note "Mandatory Process"
     Every performance optimization cycle for `pqidemix` (lattice LNP prover/verifier, assembly kernels, ephemeral ML-DSA
-    signing/verification, serialization, or caching/concurrency tuning) **must** preserve full cryptographic security
-    (parameters, constant-time Gaussian/rejection sampling, KAT bit-exactness, secret zeroization) and be validated with
+    signing/verification, serialization, or concurrency tuning) **must** preserve full cryptographic security
+    (parameters, constant-time-oriented Gaussian/rejection helpers, KAT bit-exactness, secret zeroization) and be validated with
     end-to-end multi-worker measurements (`Error Rate = 0.0000%`, `-race`, `-tags purego`, and parser fuzz tests).
 
 ---
@@ -43,7 +43,7 @@ All 49 `pqidemix` runs (`1, 2, 4, 8, 16, 24, 32` workers × 7 functions) and all
 ## 3. Comparison vs Classical `idemix` and Baseline
 
 > **Single-Use Update (re-measured on the same Intel Xeon Sapphire Rapids host, Go 1.27.5 `linux/amd64`, `CGO_ENABLED=0`):** `presCache`, `epkCache`, and `signerInfoCache` were removed from `pqidemix` and `Signer` was switched to lazy decrypt-expand-sign-wipe (`ephem.SignCheckedTo`), so every benchmark below measures **100% cold single-use pseudonym / single-verify behavior** matching real `zkatsnark` nodes:
-> - **Validation path (`Verify` = `DeserializeVerifier + Verify`):** Measures the exact Endorser/Validator path in `zkatsnark` (`GetOwnerVerifier` syntactic 337 B check + `Verifier.Verify` ML-DSA-65 + cold P2 presentation verification, zero pseudonym/signature caches). Scales linearly (**32.8×**, **19,169/s** @ 32w) with **3.2%–6.3% CV** across all `1 → 32` workers (no CV spike).
+> - **Validation path (`Verify` = `DeserializeVerifier + Verify`):** Measures the exact Endorser/Validator path in `zkatsnark` (`GetOwnerVerifier` syntactic 337 B check + `Verifier.Verify` ML-DSA-65 + cold P2 presentation verification, zero pseudonym/signature caches). Reaches **19,169/s** @ 32w (**32.8×** reported 1→32w ratio on 16 physical cores × 2 SMT—super-linear, likely reflecting cold P-state/governor ramp-up during the 3s 1w run or hypervisor vCPU topology misreporting; use 10–30s runs for capacity planning) with **3.2%–6.3% CV** across all `1 → 32` workers (no CV spike).
 > - **Owner spend path (`SpendSign` = `DeserializeSignerNoProbe + Sign`):** Measures the exact 1-shot spend path (cold streaming `SignerInfo` decode + AES-GCM ownership check + ML-DSA-65 expand/check/sign/wipe, zero cached private keys).
 > - **Auditor path (`MatchIdentity`):** Measures cold `OpeningVerify` (×2) + cold P2 verification (**19,692/s** @ 32w, **3.0% CV**); `zkatsnark`'s `pqidemixIssuers` adds a localized 256-entry `MatchIdentity`-only cache strictly for Panurus's multi-pass request validation (`Verify` never touches it).
 
@@ -108,9 +108,9 @@ Follow these stages for every `pqidemix` optimization:
    from a profiled run.
 3. **Track Full System Health:** Inspect `Real Throughput`, `P50`/`P95`/`P99`, `IQR`, `CV`, `B/op`, `allocs/op`,
    `Alloc Rate (MB/s)`, `GC Cycles` / `GC Pause`, `Goroutines Created`, and `Error Rate` (must be `0.0000%`).
-   - Note that `KMIdentity` (~41–45% CV) and `Sign` (~80–85% CV) have inherent geometric rejection-sampling variance
-     even at `W = 1`; deterministic verification paths (`VerifyCold`, `MatchIdentityCold`, `MatchIdentityCached`,
-     `VerifyCached`) should keep `CV < 10–20%` on physical cores.
+   - Note that `KMIdentity` (~45% CV at 1w), `Sign` (~56% CV at 1w), and `SpendSign` (~44% CV at 1w) have inherent
+     geometric rejection-sampling variance even at `W = 1` (plus SMT/allocator jitter at 16–32w); deterministic
+     verification paths (`Verify`, `MatchIdentity`) should keep `CV < 10–20%` on physical cores.
 4. **Verify Correctness & Security:** Before accepting any change, pass `go test -race ./...`,
    `go test -tags=purego -race ./...`, parser fuzz tests (`FuzzDeserializers`, `FuzzDeserializeAuditInfo`,
    `FuzzSignerInfoDecode`), `go vet`, and `golangci-lint`.
@@ -142,7 +142,7 @@ cd x/token/services/identity/pqidemix && \
 
 ```bash
 cd x/token/services/identity/pqidemix && \
-  CGO_ENABLED=0 go test -run='^$' -bench='BenchmarkPQIdemix/(Identity|VerifyCold|VerifyCached|MatchIdentityCached)$' \
+  CGO_ENABLED=0 go test -run='^$' -bench='BenchmarkPQIdemix/(Identity|SpendSign|Sign|Verify|MatchIdentity)$' \
     -benchtime=2s -benchmem \
     -cpuprofile=/tmp/pq_cpu.prof \
     -memprofile=/tmp/pq_mem.prof .
@@ -245,19 +245,21 @@ export SSH_OPTS="-n -i $PERF_SSH_KEY -o ServerAliveInterval=30 -o ServerAliveCou
    - Added `VZEROUPPER` (`ephem/vzeroupper_amd64.s`) after `cloudflare/circl` ML-DSA calls to prevent 70-cycle
      AVX-to-SSE transition stalls in `crypto/sha256.blockSHANI`.
    - Fixed `RNG` fallback escape (`rng.go`) and stack-buffered `ctxP2HashedInto`, `ctxSigHashedInto`,
-     `presCacheKeyDirect`, and `hashZ34` so `VerifyCold`/`MatchIdentityCold` drop from 38 → 8 allocs/op and
-     `KMIdentity` drops from 229 → 78 allocs/op.
+     and `hashZ34` so `Verify` drops to 10 allocs/op, `MatchIdentity` to 8 allocs/op, and
+     `KMIdentity` to 75 allocs/op.
    - Replaced `sync.Pool` with bounded GC-immune free-list channels (`verifyScratchCh`, `proveP2ScratchCh`,
-     `auditDecodeScratchCh`, bounded to `min(GOMAXPROCS, 64)`) with explicit secret wiping (`clear(...)`, including
+     `auditDecodeScratchCh`, bounded to `min(max(GOMAXPROCS, 1), 64)`) with explicit secret wiping (`clear(...)`, including
      rejected `z1`/`z21`) before reuse.
    - Removed `presCache`, `epkCache`, and `signerInfoCache` from `pqidemix` (single-use pseudonym / single-verify
-     invariant; `Verify` uses zero-alloc `mldsa65PKPool`/`mldsa44PKPool` directly), switched `Signer` to lazy
-     decrypt-expand-sign-wipe (`ephem.SignCheckedTo` + single-allocation DER buffer, zero cached private keys),
-     and shortened `secretMu.RLock` in `openESK`/`sealESK` using a stack-wiped key copy.
-4. **Security Invariants Preserved**:
+     invariant; `Verify` uses zero-alloc fixed-size 128-entry `mldsa65PKPool`/`mldsa44PKPool` directly), switched `Signer` to lazy
+     decrypt-expand-sign-wipe (`ephem.SignCheckedTo` + freshly allocated canonical DER buffer, zero cached private keys),
+     and replaced a single lock with 64 cache-line-padded `secretShards` in `openESK`/`sealESK` using a stack-wiped key copy.
+4. **Security Invariants Preserved & Open Side-Channel Hardening**:
    - Identical cryptographic parameters and KAT bit-exactness across all profiles.
-   - Constant-time Gaussian rejection sampling preserved via branchless degree-13 Estrin `expNegUnit` (`< 2^-56` error)
-     and full-table `cdfSampler155`.
+   - Constant-time-oriented sampling helpers preserved via branchless degree-13 Estrin `expNegUnit` (`< 2^-56` error)
+     and full-table `cdfSampler155` *(note: **not** end-to-end constant-time—`RejStandard`/`RejBimodal`/`RejOnetime` still
+     call `float64` `math.Log`/`math.Exp`, `prove.go` short-circuits on `RejStandard`, and `dudect` gating remains open;
+     see [Performance Design §3.3 #4](identity-pqidemix-performance-design.md#33-open-cryptographic-and-side-channel-issues))*.
    - All secret-bearing buffers (`proveP2Scratch`, `RNG.rk`, `KeyManager.Close()`, stack `siKey` copies, `AuditInfo`
      openings in `MatchIdentity`) are explicitly zeroized after use; no private keys or expanded AES round keys are
      cached in `KeyManager`.

@@ -33,9 +33,9 @@ From `x/token/services/identity/pqidemix/internal/lnp/params.go`, `prove.go`, `v
 | **Statement Ring** | $R_p = \mathbb{Z}_{12289}[X]/(X^{64}+1)$ (Falcon-512 + 2 Ajtai nyms `nymEID`, `nymRH`) |
 | **Witness Dimensions** | `M1 = 67` polys (**4,288 ints**), `M1Ext = 76`, `M2 = 76`, `KMSIS = 25`, `NBin = 8` (512-bit $\tau$), `Z = 9` $\ell_2$-norm groups |
 | **JL Projections** | `z3`: 256-row dense $\mathrm{Bin}_1$ on `s3` (`nex * D = 4,864` ints), $\ell_2$ check `||z3||_2^2 <= Bz3sqr` (`1.137e14`)<br>`z4`: 256-row dense $\mathrm{Bin}_1$ on `s4` (`NPrime * D = 896` ints), $\ell_\infty$ check `||z4||_inf <= Bz4` (`1.331e10`) |
-| **Proof / Sig Size** | `P2` proof: **38,722 B (~37.8 KiB)**; total signature w/ ML-DSA-65: **~42.1 KiB** |
-| **Measured (M1 Max, `CGO_ENABLED=0`)** | `Identity`: **70.7 ms** · `Sign`: **0.178 ms** · `VerifyCold`: **16.2 ms** · `VerifyCached`: **0.184 ms** · `MatchIdentityCold`: **17.2 ms** |
-| **Projected (Sapphire Rapids AVX-512)** | `Identity`: **~18–35 ms** · `Sign`: **0.256 ms** · `VerifyCold`: **~9–15 ms** · `VerifyCached`: **0.038 ms** |
+| **Proof / Sig Size** | `P2` proof: **38,722 B (~37.8 KiB)**; total signature w/ ML-DSA-65 + `nymRH` + DER: **~43.3 KiB** (`44,344 B`) |
+| **Measured (M1 Max, `CGO_ENABLED=0`, pre-Stage-C3 baseline)** | `Identity`: **70.7 ms** · `Sign`: **0.178 ms** · `VerifyCold`: **16.2 ms** · `VerifyCached`: **0.184 ms** · `MatchIdentityCold`: **17.2 ms** *(subsequent Stage C3–C5 Single-Use measurements are much faster—**9.26 ms** `Identity`, **0.437 ms** `Sign`, **1.70 ms** cold `Verify` on Sapphire Rapids—further strengthening this verdict; see [Performance Evaluation](identity-pqidemix-performance-evaluation.md))* |
+| **Projected (Sapphire Rapids AVX-512, pre-Stage-C3)** | `Identity`: **~18–35 ms** · `Sign`: **0.256 ms** · `VerifyCold`: **~9–15 ms** · `VerifyCached`: **0.038 ms** *(superseded by Single-Use measurements above)* |
 | **Zero-Knowledge** | Full HVZK (MLWE-hiding ABDLOP commitments + bimodal Gaussian rejection sampling on `z1, z2, z3, z4`) |
 
 ---
@@ -85,7 +85,7 @@ From `x/token/services/identity/pqidemix/internal/lnp/params.go`, `prove.go`, `v
 1. **`Peregrine` (§5.2) Falcon-512 Aggregation:**
    - Although `pqidemix`'s Issuer CA uses the exact same Falcon-512 ring ($p = 12289$, $d = 512$), `Peregrine` **cannot** aggregate `pqidemix` user presentations across transactions because each user's Falcon-512 signature `(s1, s2)` is *secret* inside `P2`.
    - `Peregrine` is only relevant if Panurus later aggregates **public** Falcon-512 signatures (e.g., validator/endorser/consensus attestations).
-2. **Verifier-Side Anonymous Revocation (`identity-pqidemix-performance-design.md` §7 #1):**
+2. **Verifier-Side Anonymous Revocation ([Performance Design §5.2 #1](identity-pqidemix-performance-design.md#52-post-stage-c-backlog)):**
    - Proving non-revocation in a large Merkle tree / accumulator still requires **HVZK** (to keep Alice's revocation handle hidden). Until a proven HVZK variant of Kestrel exists, Kestrel cannot be used for anonymous revocation proofs.
 3. **ARM64 / Non-AVX-512 Kernel Micro-Optimization (Appendix B.3, p. 77):**
    - `pqidemix` already has AVX-512 assembly for `szAcc4RowsFromBits` and `dotFromBits` on `amd64` (`internal/lnp/asm_dispatch_amd64.go`), while `arm64` falls back to `szAcc4RowsFromBitsGeneric` (`internal/lnp/asm_dispatch_arm64.go`).
