@@ -14,6 +14,7 @@ Documentation:
 - [Few-Millisecond, High-Security Post-Quantum Anonymous Credentials for Panurus](../../../../../docs/services/identity-pqidemix-performance-design.md)
 - [PQIdemix Performance Evaluation & Experiment Directives](../../../../../docs/services/identity-pqidemix-performance-evaluation.md)
 - [PQIdemix Kestrel Feasibility](../../../../../docs/services/identity-pqidemix-kestrel-feasibility.md)
+- [PQIdemix Same-Owner Signature Feasibility](../../../../../docs/services/identity-pqidemix-same-owner-feasibility.md)
 
 ## Design
 
