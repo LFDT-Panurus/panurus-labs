@@ -201,7 +201,7 @@ func dotFromBits(sFlat []int64, pBits, nBits []byte) int64 {
 func polyToCRTDispatch(dst *CRTPoly, src *Poly) {
 	if useAVX512IFMA {
 		minP := min(ModuliP[0], min(ModuliP[1], ModuliP[2]))
-		if polyToCRTNIFMA(dst, src, &nttFwdTables52, 3, uint64(2*minP)) {
+		if polyToCRTNIFMA(dst, src, &nttFwdTables52, 3, uint64(2*minP)) { //nolint:gosec // moduli are positive and small
 			return
 		}
 	}
@@ -211,7 +211,7 @@ func polyToCRTDispatch(dst *CRTPoly, src *Poly) {
 func polyToCRT2Dispatch(dst *CRTPoly, src *Poly) {
 	if useAVX512IFMA {
 		minP := min(ModuliP[0], ModuliP[1])
-		if polyToCRTNIFMA(dst, src, &nttFwdTables52, 2, uint64(2*minP)) {
+		if polyToCRTNIFMA(dst, src, &nttFwdTables52, 2, uint64(2*minP)) { //nolint:gosec // moduli are positive and small
 			return
 		}
 	}
