@@ -42,6 +42,22 @@ func crtPolyDotAdd2(acc *CRTPoly, a, b []CRTPoly) {
 	}
 }
 
+func crtPolyDotAdd2PrimeMajor(acc *CRTPoly, a0, a1 [][D]int64, b []CRTPoly) {
+	n := len(a0)
+	if n == 0 {
+		return
+	}
+	if len(a1) < n || len(b) < n {
+		panic("lnp: crtPolyDotAdd2PrimeMajor slice length mismatch")
+	}
+	for i := range n {
+		crtPolyMAC(&acc[0], &a0[i], &b[i][0], 0)
+	}
+	for i := range n {
+		crtPolyMAC(&acc[1], &a1[i], &b[i][1], 1)
+	}
+}
+
 func szAcc4RowsBlock(acc0, acc1, acc2, acc3 []int64, bitsBlock []byte, rowStride, halfBytes, byteOff, chunk int, s0, s1, s2, s3 []int64) {
 	szAcc4RowsBlockGeneric(acc0, acc1, acc2, acc3, bitsBlock, rowStride, halfBytes, byteOff, chunk, s0, s1, s2, s3)
 }

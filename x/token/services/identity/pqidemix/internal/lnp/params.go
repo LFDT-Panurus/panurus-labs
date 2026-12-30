@@ -37,9 +37,9 @@ const (
 	Log2M          = 26
 
 	// Norm bounds.
-	Bsq    int64 = 649276870937964588
-	Bz3sqr int64 = 113676554463109
-	Bz4    int64 = 13314398617
+	Bsq    uint64 = 649276870937964588
+	Bz3sqr int64  = 113676554463109
+	Bz4    int64  = 13314398617
 
 	// CRT reconstruction constants mod q.
 	PModQ int64 = -42568471872

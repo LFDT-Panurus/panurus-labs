@@ -203,6 +203,7 @@ type Commitment struct {
 	Nym   []byte
 	nymv  [lnp.ComRows]lnp.Poly
 	rho   [lnp.ComRho]lnp.Poly
+	a     lnp.Poly
 	attr  [AttrLen]byte
 	ready bool
 }
@@ -235,9 +236,7 @@ func Commit(attr []byte) (*Commitment, error) {
 
 			return nil, errors.Wrap(err, "prover: reading commitment randomness")
 		}
-		for i := range com.rho {
-			lnp.PolyUrandomBnd(&com.rho[i], -2, 2, seed, uint64(i+1))
-		}
+		lnp.PolyvecUrandomBnd(com.rho[:], -2, 2, seed, 1)
 		if l2SqrWithin(com.rho[:], BndComSqr) {
 			break
 		}
@@ -252,6 +251,7 @@ func Commit(attr []byte) (*Commitment, error) {
 	}
 
 	com.Nym = nym
+	com.a = a[0]
 	copy(com.attr[:], attr)
 	com.ready = true
 
@@ -297,6 +297,7 @@ func CommitWithOpening(attr, opening []byte) (*Commitment, error) {
 	}
 
 	com.Nym = nym
+	com.a = a[0]
 	copy(com.attr[:], attr)
 	com.ready = true
 
@@ -325,6 +326,7 @@ func (c *Commitment) Clear() {
 		return
 	}
 	clear(c.rho[:])
+	clear(c.a[:])
 	clear(c.attr[:])
 	clear(c.nymv[:])
 	c.Nym = nil

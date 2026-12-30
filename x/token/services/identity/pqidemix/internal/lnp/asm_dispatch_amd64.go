@@ -33,6 +33,9 @@ func nttForwardIFMA(c *[D]int64, tbl *nttFwdTable52)
 func nttForwardFromPolyIFMA(dst *[D]int64, src *Poly, tbl *nttFwdTable52)
 
 //go:noescape
+func polyToCRTNIFMA(dst *CRTPoly, src *Poly, tbls *[3]nttFwdTable52, nPrimes int, bound uint64) bool
+
+//go:noescape
 func nttInverseScaledIFMA(out *[D]uint64, in *[D]int64, tbl *nttInvTable52, scaleConst uint64)
 
 //go:noescape
@@ -55,6 +58,9 @@ func dotFromBitsAVX512(sFlat *int64, pBits, nBits *byte, nbytes int) int64
 
 //go:noescape
 func crtPolyDotIFMA(acc *[D]int64, aBase, bBase *int64, n int, p, pinvNeg52 uint64)
+
+//go:noescape
+func crtPolyDot512IFMA(acc *[D]int64, aBase, bBase *int64, n int, p, pinvNeg52 uint64)
 
 //go:noescape
 func cdfScan155AVX512(hi, lo uint64, tblHi, tblLo *[24]uint64) int
@@ -116,6 +122,28 @@ func crtPolyDotAdd2(acc *CRTPoly, a, b []CRTPoly) {
 	}
 }
 
+func crtPolyDotAdd2PrimeMajor(acc *CRTPoly, a0, a1 [][D]int64, b []CRTPoly) {
+	n := len(a0)
+	if n == 0 {
+		return
+	}
+	if len(a1) < n || len(b) < n {
+		panic("lnp: crtPolyDotAdd2PrimeMajor slice length mismatch")
+	}
+	if useAVX512IFMA {
+		crtPolyDot512IFMA(&acc[0], &a0[0][0], &b[0][0][0], n, moduliPU[0], moduliMontPInvNeg52[0])
+		crtPolyDot512IFMA(&acc[1], &a1[0][0], &b[0][1][0], n, moduliPU[1], moduliMontPInvNeg52[1])
+
+		return
+	}
+	for i := range n {
+		crtPolyMAC(&acc[0], &a0[i], &b[i][0], 0)
+	}
+	for i := range n {
+		crtPolyMAC(&acc[1], &a1[i], &b[i][1], 1)
+	}
+}
+
 func nttForwardDispatch(c *[D]int64, pi int) {
 	if useAVX512IFMA {
 		nttForwardIFMA(c, &nttFwdTables52[pi])
@@ -154,10 +182,7 @@ func szAcc4RowsBlock(acc0, acc1, acc2, acc3 []int64, bitsBlock []byte, rowStride
 
 		return
 	}
-	for r := range nrows {
-		row := bitsBlock[r*rowStride : (r+1)*rowStride]
-		szAcc4RowsFromBitsGeneric(acc0, acc1, acc2, acc3, row[byteOff:byteOff+chunk], row[halfBytes+byteOff:halfBytes+byteOff+chunk], s0[r], s1[r], s2[r], s3[r])
-	}
+	szAcc4RowsBlockGeneric(acc0, acc1, acc2, acc3, bitsBlock, rowStride, halfBytes, byteOff, chunk, s0, s1, s2, s3)
 }
 
 func dotFromBits(sFlat []int64, pBits, nBits []byte) int64 {
@@ -178,24 +203,10 @@ func dotFromBits(sFlat []int64, pBits, nBits []byte) int64 {
 
 func polyToCRTDispatch(dst *CRTPoly, src *Poly) {
 	if useAVX512IFMA {
-		// nttForwardFromPolyIFMA's REDUCE_TO_P handles inputs in [-2*p, 3*p)
-		// for each CRT modulus p. Check against the smallest modulus and fall
-		// back to polyToCRTGeneric for arbitrary out-of-range int64 inputs.
 		minP := min(ModuliP[0], min(ModuliP[1], ModuliP[2]))
-		lo := -2 * minP
-		hi := 3 * minP
-		for j := range D {
-			if src[j] < lo || src[j] >= hi {
-				polyToCRTGeneric(dst, src)
-
-				return
-			}
+		if polyToCRTNIFMA(dst, src, &nttFwdTables52, 3, uint64(2*minP)) {
+			return
 		}
-		for pi := range 3 {
-			nttForwardFromPolyIFMA(&dst[pi], src, &nttFwdTables52[pi])
-		}
-
-		return
 	}
 	polyToCRTGeneric(dst, src)
 }
@@ -203,19 +214,9 @@ func polyToCRTDispatch(dst *CRTPoly, src *Poly) {
 func polyToCRT2Dispatch(dst *CRTPoly, src *Poly) {
 	if useAVX512IFMA {
 		minP := min(ModuliP[0], ModuliP[1])
-		lo := -2 * minP
-		hi := 3 * minP
-		for j := range D {
-			if src[j] < lo || src[j] >= hi {
-				polyToCRT2Generic(dst, src)
-
-				return
-			}
+		if polyToCRTNIFMA(dst, src, &nttFwdTables52, 2, uint64(2*minP)) {
+			return
 		}
-		nttForwardFromPolyIFMA(&dst[0], src, &nttFwdTables52[0])
-		nttForwardFromPolyIFMA(&dst[1], src, &nttFwdTables52[1])
-
-		return
 	}
 	polyToCRT2Generic(dst, src)
 }

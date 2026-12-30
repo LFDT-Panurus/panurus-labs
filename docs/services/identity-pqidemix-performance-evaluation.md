@@ -51,37 +51,37 @@ All 49 `pqidemix` runs (`1, 2, 4, 8, 16, 24, 32` workers × 7 functions) and all
 
 | Benchmark | Classical `idemix` | `pqidemix` Baseline | `pqidemix` Single-Use (Current) | Speedup vs Baseline | vs Classical `idemix` |
 |---|---:|---:|---:|---:|---:|
-| `Identity` (`BenchmarkPQIdemix/Identity`) | 4.48 ms | 113.9 ms (123k allocs) | **9.26 ms** *(490 KB, 75 allocs; 1w P50 7.80 ms)* | **12.3×** | 2.1× slower (lattice P2 proof) |
-| `SpendSign` (`DeserializeSignerNoProbe + Sign`) | ~4.6 ms *(est. Deser+Sign)* | — | **527 µs** *(140 KB, 18 allocs)* | — | **~8.7× faster** than classical `idemix` spend |
-| `DeserializeSigner` *(cold streaming, no `siCache`)* | ~4.3 ms | — | **68.2 µs** *(7.6 KB, 9 allocs)* | — | **~63× faster** |
-| `Sign` *(lazy decrypt-expand-sign-wipe)* | ~0.27 ms | ~0.35 ms | **437 µs** *(133 KB, 9 allocs)* | — | 1.6× slower (no cached private key) |
-| `Verify` *(`DeserializeVerifier + Verify`, cold)* | ~0.36 ms | 32.4 ms (2.97 MB, 925 allocs) | **1.70 ms** *(34.2 KB, 10 allocs)* | **19.1×** | 4.7× slower (cold lattice verify) |
-| `MatchIdentity` *(cold)* | — | ~33 ms | **1.68 ms** *(776 B, 8 allocs)* | **19.6×** | — |
+| `Identity` (`BenchmarkPQIdemix/Identity`) | 4.48 ms | 113.9 ms (123k allocs) | **8.36 ms** *(490 KB, 75 allocs; 1w P50 7.51 ms)* | **13.6×** | 1.87× slower (lattice P2 proof) |
+| `SpendSign` (`DeserializeSignerNoProbe + Sign`) | ~4.6 ms *(est. Deser+Sign)* | — | **528 µs** *(140 KB, 18 allocs)* | — | **~8.7× faster** than classical `idemix` spend |
+| `DeserializeSigner` *(cold streaming, no `siCache`)* | ~4.3 ms | — | **67.6 µs** *(7.6 KB, 9 allocs)* | — | **~64× faster** |
+| `Sign` *(lazy decrypt-expand-sign-wipe)* | ~0.27 ms | ~0.35 ms | **435 µs** *(133 KB, 9 allocs)* | — | 1.61× slower (no cached private key) |
+| `Verify` *(`DeserializeVerifier + Verify`, cold)* | ~0.36 ms | 32.4 ms (2.97 MB, 925 allocs) | **1.70 ms** *(1w P50 1.67 ms; 34.2 KB, 10 allocs)* | **19.1×** | 4.7× slower (cold lattice verify) |
+| `MatchIdentity` *(cold)* | — | ~33 ms | **1.64 ms** *(776 B, 8 allocs)* | **20.1×** | — |
 
 ### Parallel Throughput & CV (`token/services/benchmark`, 32 workers, 3s)
 
 | Benchmark | Classical `idemix` (32w) | `pqidemix` Baseline (32w) | `pqidemix` Single-Use (32w) | P50 (32w) | CV (1w / 16w / 32w) | Errors |
 |---|---:|---:|---:|---:|---:|---:|
-| `KMIdentity` | 5,451/s (CV 24.5%) | 29.2/s | **3,374/s** (**116× baseline**) | 8.12 ms | 45.5% / 43.9% / 43.3% | 0 |
-| `SpendSign` *(1-shot `Deser+Sign`)* | — | — | **47,140/s** | 494 µs | 44.4% / 52.1% / 93.5% | 0 |
-| `Sign` *(no cached key)* | 61,242/s (CV 106.8%) | 70,673/s | **55,667/s** (**0.91× idemix**) | 406 µs | 56.3% / 58.6% / 95.2% | 0 |
-| `Verify` *(cold `Deser+Verify`)* | 72,164/s (CV 100.4%) | 834/s | **19,169/s** (**23.0× baseline**) | 1.65 ms | 3.2% / 6.3% / 5.7% | 0 |
-| `DeserializeSigner` *(cold streaming)* | 6,505/s (CV 26.9%) | 22,136/s | **459,436/s** (**70.6× idemix**) | 66.3 µs | 8.7% / 63.7% / 139.9% | 0 |
-| `MatchIdentity` *(cold)* | — | 822/s | **19,692/s** (**24.0× baseline**) | 1.61 ms | 4.1% / 2.8% / 3.0% | 0 |
+| `KMIdentity` | 5,451/s (CV 24.5%) | 29.2/s | **3,501/s** (**120× baseline**) | 7.67 ms | 46.0% / 44.5% / 46.8% | 0 |
+| `SpendSign` *(1-shot `Deser+Sign`)* | — | — | **46,913/s** | 495 µs | 45.4% / 53.1% / 91.3% | 0 |
+| `Sign` *(no cached key)* | 61,242/s (CV 106.8%) | 70,673/s | **56,932/s** (**0.93× idemix**) | 398 µs | 53.5% / 59.0% / 98.0% | 0 |
+| `Verify` *(cold `Deser+Verify`)* | 72,164/s (CV 100.4%) | 834/s | **17,910/s** (**21.5× baseline**) | 1.73 ms | 4.1% / 5.3% / 34.9% | 0 |
+| `DeserializeSigner` *(cold streaming)* | 6,505/s (CV 26.9%) | 22,136/s | **445,586/s** (**68.5× idemix**) | 66.4 µs | 8.0% / 27.1% / 187.0% | 0 |
+| `MatchIdentity` *(cold)* | — | 822/s | **19,165/s** (**23.3× baseline**) | 1.65 ms | 3.1% / 5.3% / 26.4% | 0 |
 
 ### Worker-Scaling Data (`1 → 32` Workers)
 
 | Function | 1w (ops/s) | 2w (ops/s) | 4w (ops/s) | 8w (ops/s) | 16w (ops/s) | 24w (ops/s) | 32w (ops/s) | 1→32w Scaling |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `pqidemix KMIdentity` | 108.5 | 213.4 | 422.9 | 910.4 | 1,742 | 2,528 | **3,374** | **31.1×** |
+| `pqidemix KMIdentity` | 113.9 | 236.1 | 475.9 | 919.4 | 1,847 | 2,742 | **3,501** | **30.7×** |
 | `idemix KMIdentity` | 221.6 | 435.9 | 865.5 | 1,711 | 3,236 | 4,644 | **5,451** | 24.6× |
-| `pqidemix Verify` | 584.4 | 1,148 | 2,390 | 4,700 | 9,605 | 14,466 | **19,169** | **32.8×** |
-| `pqidemix MatchIdentity` | 621.4 | 1,237 | 2,494 | 4,997 | 9,914 | 14,800 | **19,692** | **31.7×** |
+| `pqidemix Verify` | 589.6 | 1,145 | 2,364 | 4,722 | 9,409 | 14,022 | **17,910** | **30.4×** |
+| `pqidemix MatchIdentity` | 613.5 | 1,230 | 2,450 | 4,874 | 9,678 | 14,504 | **19,165** | **31.2×** |
 | `idemix Verify` | 2,925 | 5,726 | 11,286 | 21,249 | 38,718 | 52,840 | **72,164** | 24.7× |
-| `pqidemix SpendSign` | 2,036 | 3,895 | 7,869 | 15,527 | 30,208 | 44,432 | **47,140** | **23.1×** |
-| `pqidemix Sign` | 2,437 | 5,006 | 9,699 | 19,330 | 37,312 | 53,492 | **55,667** | **22.8×** |
+| `pqidemix SpendSign` | 1,964 | 3,939 | 7,857 | 15,586 | 30,284 | 43,876 | **46,913** | **23.9×** |
+| `pqidemix Sign` | 2,418 | 4,864 | 9,750 | 19,282 | 37,470 | 54,150 | **56,932** | **23.5×** |
 | `idemix Sign` | 3,897 | 7,670 | 15,168 | 29,333 | 53,771 | 63,928 | **61,242** | 15.7× |
-| `pqidemix DeserializeSigner` | 15,044 | 29,410 | 59,295 | 119,377 | 232,890 | 351,584 | **459,436** | **30.5×** |
+| `pqidemix DeserializeSigner` | 15,031 | 29,257 | 59,604 | 118,732 | 232,491 | 349,121 | **445,586** | **29.6×** |
 | `idemix DeserializeSigner` | 227.7 | 452.6 | 906.1 | 1,792 | 3,516 | 5,206 | **6,505** | 28.6× |
 
 ### Discrepancies vs. Earlier Stage C3 Numbers

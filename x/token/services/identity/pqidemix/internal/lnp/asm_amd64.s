@@ -540,28 +540,91 @@ TEXT ·dotFromBitsAVX512(SB), NOSPLIT, $0-40
 	JLE   dot_bits_zero
 
 	VPXORQ Z0, Z0, Z0
+	VPXORQ Z1, Z1, Z1
+	VPXORQ Z2, Z2, Z2
+	VPXORQ Z3, Z3, Z3
 	XORQ   BX, BX
+
+	// 4-byte unrolled loop: breaks Z0 dependency chain across 4 independent
+	// accumulators (Z0..Z3) and loads 4 mask bytes at a time via MOVL.
+	MOVQ R12, R9
+	ANDQ $-4, R9
+	CMPQ BX, R9
+	JGE  dot_bits_tail_check
+
+dot_bits_loop4:
+	MOVL (SI)(BX*1), AX
+	MOVL (DI)(BX*1), DX
+	MOVL DX, CX
+	XORL AX, CX
+	ANDL CX, AX // AX = pos = p &^ n (4 bytes)
+	ANDL CX, DX // DX = neg = n &^ p (4 bytes)
+
+	MOVQ BX, R10
+	SHLQ $6, R10
+
+	KMOVB     AX, K1
+	KMOVB     DX, K2
+	VMOVDQU64 0(R8)(R10*1), Z4
+	VPADDQ    Z4, Z0, K1, Z0
+	VPSUBQ    Z4, Z0, K2, Z0
+
+	SHRL      $8, AX
+	SHRL      $8, DX
+	KMOVB     AX, K1
+	KMOVB     DX, K2
+	VMOVDQU64 64(R8)(R10*1), Z5
+	VPADDQ    Z5, Z1, K1, Z1
+	VPSUBQ    Z5, Z1, K2, Z1
+
+	SHRL      $8, AX
+	SHRL      $8, DX
+	KMOVB     AX, K1
+	KMOVB     DX, K2
+	VMOVDQU64 128(R8)(R10*1), Z6
+	VPADDQ    Z6, Z2, K1, Z2
+	VPSUBQ    Z6, Z2, K2, Z2
+
+	SHRL      $8, AX
+	SHRL      $8, DX
+	KMOVB     AX, K1
+	KMOVB     DX, K2
+	VMOVDQU64 192(R8)(R10*1), Z7
+	VPADDQ    Z7, Z3, K1, Z3
+	VPSUBQ    Z7, Z3, K2, Z3
+
+	ADDQ $4, BX
+	CMPQ BX, R9
+	JL   dot_bits_loop4
+
+dot_bits_tail_check:
+	CMPQ BX, R12
+	JGE  dot_bits_reduce
 
 dot_bits_loop:
 	MOVBLZX (SI)(BX*1), AX
 	MOVBLZX (DI)(BX*1), DX
 	MOVL    DX, CX
-	NOTL    CX
-	ANDL    AX, CX
-	KMOVB   CX, K1
-	NOTL    AX
-	ANDL    DX, AX
-	KMOVB   AX, K2
+	XORL    AX, CX
+	ANDL    CX, AX
+	KMOVB   AX, K1
+	ANDL    CX, DX
+	KMOVB   DX, K2
 
 	MOVQ      BX, CX
 	SHLQ      $6, CX
-	VMOVDQU64 (R8)(CX*1), Z1
-	VPADDQ    Z1, Z0, K1, Z0
-	VPSUBQ    Z1, Z0, K2, Z0
+	VMOVDQU64 (R8)(CX*1), Z4
+	VPADDQ    Z4, Z0, K1, Z0
+	VPSUBQ    Z4, Z0, K2, Z0
 
 	INCQ BX
 	CMPQ BX, R12
 	JL   dot_bits_loop
+
+dot_bits_reduce:
+	VPADDQ Z1, Z0, Z0
+	VPADDQ Z3, Z2, Z2
+	VPADDQ Z2, Z0, Z0
 
 	// Horizontal sum of 8 int64 lanes in Z0.
 	VEXTRACTI64X4 $1, Z0, Y1
@@ -700,6 +763,87 @@ dot_loop:
 dot_done:
 	RET
 
+// func crtPolyDot512IFMA(acc *[D]int64, aBase, bBase *int64, n int, p, pinvNeg52 uint64)
+// Identical to crtPolyDotIFMA except aBase points to contiguous prime-major
+// [D]int64 polynomials (stride 512 bytes) while bBase points to 3-prime
+// CRTPoly elements (stride 1536 bytes).
+TEXT ·crtPolyDot512IFMA(SB), NOSPLIT, $0-48
+	MOVQ acc+0(FP), DI
+	MOVQ aBase+8(FP), SI
+	MOVQ bBase+16(FP), DX
+	MOVQ n+24(FP), CX
+
+	TESTQ CX, CX
+	JLE   dot512_done
+
+	VPBROADCASTQ p+32(FP), Z28
+	VPBROADCASTQ pinvNeg52+40(FP), Z29
+	MOVQ         $0x000fffffffffffff, AX
+	VPBROADCASTQ AX, Z30
+
+	// Precompute 2p, 4p, 8p, 16p, 32p for exact 6-step reduction (< 64p -> [0, p)).
+	VPADDQ Z28, Z28, Z18
+	VPADDQ Z18, Z18, Z19
+	VPADDQ Z19, Z19, Z20
+	VPADDQ Z20, Z20, Z21
+	VPADDQ Z21, Z21, Z22
+
+dot512_chunk_loop:
+	MOVQ CX, R8
+	CMPQ R8, $252
+	JLE  dot512_chunk_ok
+	MOVQ $252, R8
+dot512_chunk_ok:
+	SUBQ R8, CX
+
+	VPXORQ Z0, Z0, Z0
+	VPXORQ Z1, Z1, Z1
+	VPXORQ Z2, Z2, Z2
+	VPXORQ Z3, Z3, Z3
+	VPXORQ Z4, Z4, Z4
+	VPXORQ Z5, Z5, Z5
+	VPXORQ Z6, Z6, Z6
+	VPXORQ Z7, Z7, Z7
+	VPXORQ Z8, Z8, Z8
+	VPXORQ Z9, Z9, Z9
+	VPXORQ Z10, Z10, Z10
+	VPXORQ Z11, Z11, Z11
+	VPXORQ Z12, Z12, Z12
+	VPXORQ Z13, Z13, Z13
+	VPXORQ Z14, Z14, Z14
+	VPXORQ Z15, Z15, Z15
+
+dot512_loop:
+	CRT_DOT_LAZY(0, Z0, Z8)
+	CRT_DOT_LAZY(64, Z1, Z9)
+	CRT_DOT_LAZY(128, Z2, Z10)
+	CRT_DOT_LAZY(192, Z3, Z11)
+	CRT_DOT_LAZY(256, Z4, Z12)
+	CRT_DOT_LAZY(320, Z5, Z13)
+	CRT_DOT_LAZY(384, Z6, Z14)
+	CRT_DOT_LAZY(448, Z7, Z15)
+
+	ADDQ $512, SI
+	ADDQ $1536, DX
+	DECQ R8
+	JNZ  dot512_loop
+
+	CRT_DOT_REDUCE(0, Z0, Z8)
+	CRT_DOT_REDUCE(64, Z1, Z9)
+	CRT_DOT_REDUCE(128, Z2, Z10)
+	CRT_DOT_REDUCE(192, Z3, Z11)
+	CRT_DOT_REDUCE(256, Z4, Z12)
+	CRT_DOT_REDUCE(320, Z5, Z13)
+	CRT_DOT_REDUCE(384, Z6, Z14)
+	CRT_DOT_REDUCE(448, Z7, Z15)
+
+	TESTQ CX, CX
+	JNZ   dot512_chunk_loop
+
+	VZEROUPPER
+dot512_done:
+	RET
+
 // REDUCE_TO_P(Z) reduces 8 signed int64s in (-2p, 2p) into [0, p) using Z28=p, Z27=0.
 // Clobbers Z24, K1, K2.
 #define REDUCE_TO_P(Z) \
@@ -814,6 +958,167 @@ TEXT ·nttForwardFromPolyIFMA(SB), NOSPLIT, $0-24
 	VMOVDQU64 Z6, 384(DI)
 	VMOVDQU64 Z7, 448(DI)
 
+	VZEROUPPER
+	RET
+
+// func polyToCRTNIFMA(dst *CRTPoly, src *Poly, tbls *[3]nttFwdTable52, nPrimes int, bound uint64) bool
+// Fused 2- or 3-prime forward NTT with AVX-512 |src[j]| < bound check,
+// eliminating scalar range-check loops and per-prime Go->asm/VZEROUPPER overhead.
+// Returns false if any coefficient has |src[j]| >= bound so caller falls back.
+TEXT ·polyToCRTNIFMA(SB), NOSPLIT, $0-41
+	MOVQ         dst+0(FP), DI
+	MOVQ         src+8(FP), DX
+	MOVQ         tbls+16(FP), SI
+	MOVQ         nPrimes+24(FP), CX
+	VPBROADCASTQ bound+32(FP), Z26
+
+	VMOVDQU64 0(DX), Z0
+	VMOVDQU64 64(DX), Z1
+	VMOVDQU64 128(DX), Z2
+	VMOVDQU64 192(DX), Z3
+	VMOVDQU64 256(DX), Z4
+	VMOVDQU64 320(DX), Z5
+	VMOVDQU64 384(DX), Z6
+	VMOVDQU64 448(DX), Z7
+
+	// Verify |src[j]| < bound for all 64 coefficients using AVX-512 VPABSQ + VPCMPUQ (>=).
+	VPABSQ  Z0, Z24
+	VPCMPUQ $5, Z26, Z24, K1
+	VPABSQ  Z1, Z24
+	VPCMPUQ $5, Z26, Z24, K2
+	KORB    K2, K1, K1
+	VPABSQ  Z2, Z24
+	VPCMPUQ $5, Z26, Z24, K2
+	KORB    K2, K1, K1
+	VPABSQ  Z3, Z24
+	VPCMPUQ $5, Z26, Z24, K2
+	KORB    K2, K1, K1
+	VPABSQ  Z4, Z24
+	VPCMPUQ $5, Z26, Z24, K2
+	KORB    K2, K1, K1
+	VPABSQ  Z5, Z24
+	VPCMPUQ $5, Z26, Z24, K2
+	KORB    K2, K1, K1
+	VPABSQ  Z6, Z24
+	VPCMPUQ $5, Z26, Z24, K2
+	KORB    K2, K1, K1
+	VPABSQ  Z7, Z24
+	VPCMPUQ $5, Z26, Z24, K2
+	KORB    K2, K1, K1
+
+	KTESTB K1, K1
+	JNZ    poly_to_crt_fallback
+
+	VPXORQ Z27, Z27, Z27 // zero
+
+poly_to_crt_prime_loop:
+	VPBROADCASTQ 0(SI), Z28  // p
+	VPBROADCASTQ 8(SI), Z29  // pinvNeg52
+	VPBROADCASTQ 16(SI), Z30 // R2_52
+
+	REDUCE_TO_P(Z0)
+	REDUCE_TO_P(Z1)
+	REDUCE_TO_P(Z2)
+	REDUCE_TO_P(Z3)
+	REDUCE_TO_P(Z4)
+	REDUCE_TO_P(Z5)
+	REDUCE_TO_P(Z6)
+	REDUCE_TO_P(Z7)
+
+	MONTMUL52(Z0, Z30, Z0)
+	MONTMUL52(Z1, Z30, Z1)
+	MONTMUL52(Z2, Z30, Z2)
+	MONTMUL52(Z3, Z30, Z3)
+	MONTMUL52(Z4, Z30, Z4)
+	MONTMUL52(Z5, Z30, Z5)
+	MONTMUL52(Z6, Z30, Z6)
+	MONTMUL52(Z7, Z30, Z7)
+
+	// Stage 1 (length = 32): S1 at offset 24
+	VPBROADCASTQ 24(SI), Z30
+	CT_BFLY(Z0, Z4, Z30)
+	CT_BFLY(Z1, Z5, Z30)
+	CT_BFLY(Z2, Z6, Z30)
+	CT_BFLY(Z3, Z7, Z30)
+
+	// Stage 2 (length = 16): S2[0..1] at offset 32, 40
+	VPBROADCASTQ 32(SI), Z30
+	CT_BFLY(Z0, Z2, Z30)
+	CT_BFLY(Z1, Z3, Z30)
+	VPBROADCASTQ 40(SI), Z30
+	CT_BFLY(Z4, Z6, Z30)
+	CT_BFLY(Z5, Z7, Z30)
+
+	// Stage 3 (length = 8): S3[0..3] at offset 48, 56, 64, 72
+	VPBROADCASTQ 48(SI), Z30
+	CT_BFLY(Z0, Z1, Z30)
+	VPBROADCASTQ 56(SI), Z30
+	CT_BFLY(Z2, Z3, Z30)
+	VPBROADCASTQ 64(SI), Z30
+	CT_BFLY(Z4, Z5, Z30)
+	VPBROADCASTQ 72(SI), Z30
+	CT_BFLY(Z6, Z7, Z30)
+
+	// 8x8 Transpose Z0..Z7
+	TRANSPOSE8X8
+
+	// Stage 4 (length = 4): S4 at offset 80
+	VMOVDQU64 80(SI), Z30
+	CT_BFLY(Z0, Z4, Z30)
+	CT_BFLY(Z1, Z5, Z30)
+	CT_BFLY(Z2, Z6, Z30)
+	CT_BFLY(Z3, Z7, Z30)
+
+	// Stage 5 (length = 2): S5a at offset 144, S5b at offset 208
+	VMOVDQU64 144(SI), Z30
+	CT_BFLY(Z0, Z2, Z30)
+	CT_BFLY(Z1, Z3, Z30)
+	VMOVDQU64 208(SI), Z30
+	CT_BFLY(Z4, Z6, Z30)
+	CT_BFLY(Z5, Z7, Z30)
+
+	// Stage 6 (length = 1): S6a..S6d at offsets 272, 336, 400, 464
+	VMOVDQU64 272(SI), Z30
+	CT_BFLY(Z0, Z1, Z30)
+	VMOVDQU64 336(SI), Z30
+	CT_BFLY(Z2, Z3, Z30)
+	VMOVDQU64 400(SI), Z30
+	CT_BFLY(Z4, Z5, Z30)
+	VMOVDQU64 464(SI), Z30
+	CT_BFLY(Z6, Z7, Z30)
+
+	VMOVDQU64 Z0, 0(DI)
+	VMOVDQU64 Z1, 64(DI)
+	VMOVDQU64 Z2, 128(DI)
+	VMOVDQU64 Z3, 192(DI)
+	VMOVDQU64 Z4, 256(DI)
+	VMOVDQU64 Z5, 320(DI)
+	VMOVDQU64 Z6, 384(DI)
+	VMOVDQU64 Z7, 448(DI)
+
+	DECQ CX
+	JZ   poly_to_crt_ok
+
+	ADDQ $512, DI
+	ADDQ $528, SI // sizeof(nttFwdTable52) = 66 * 8 = 528 bytes
+
+	VMOVDQU64 0(DX), Z0
+	VMOVDQU64 64(DX), Z1
+	VMOVDQU64 128(DX), Z2
+	VMOVDQU64 192(DX), Z3
+	VMOVDQU64 256(DX), Z4
+	VMOVDQU64 320(DX), Z5
+	VMOVDQU64 384(DX), Z6
+	VMOVDQU64 448(DX), Z7
+	JMP       poly_to_crt_prime_loop
+
+poly_to_crt_ok:
+	MOVB $1, ret+40(FP)
+	VZEROUPPER
+	RET
+
+poly_to_crt_fallback:
+	MOVB $0, ret+40(FP)
 	VZEROUPPER
 	RET
 

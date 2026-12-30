@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"hash"
+	"slices"
 	"strconv"
 
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
@@ -582,8 +583,9 @@ func isSimpleJSONString(s string) bool {
 }
 
 func appendJSONBase64(dst, src []byte) []byte {
-	dst = append(dst, '"')
 	encLen := base64.StdEncoding.EncodedLen(len(src))
+	dst = slices.Grow(dst, encLen+2)
+	dst = append(dst, '"')
 	start := len(dst)
 	dst = dst[:start+encLen]
 	base64.StdEncoding.Encode(dst[start:], src)
@@ -664,4 +666,97 @@ func marshalAuditInfoCanonical(a *AuditInfo) ([]byte, error) {
 	dst = append(dst, '}')
 
 	return dst, nil
+}
+
+func sameBackingSlice(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return true
+	}
+
+	return &a[0] == &b[0]
+}
+
+// marshalIdentityInfosCanonical encodes both AuditInfo and SignerInfo in
+// canonical JSON while base64-encoding the shared EPK, NymRH, and Pres fields
+// only once (avoiding ~41 KiB of duplicate base64 work on Identity()).
+func marshalIdentityInfosCanonical(a *AuditInfo, info *SignerInfo) ([]byte, []byte, error) {
+	if a == nil || info == nil || !isSimpleJSONString(a.EID) || !isSimpleJSONString(a.RH) ||
+		a.NymEID == nil || a.NymRH == nil || a.OpeningEID == nil || a.OpeningRH == nil || a.EPK == nil || a.Pres == nil ||
+		info.EncESK == nil || info.EPK == nil || info.NymRH == nil || info.Pres == nil ||
+		!sameBackingSlice(a.EPK, info.EPK) || !sameBackingSlice(a.NymRH, info.NymRH) || !sameBackingSlice(a.Pres, info.Pres) {
+		aiRaw, err := a.Bytes()
+		if err != nil {
+			return nil, nil, err
+		}
+		siRaw, err := marshalSignerInfoCanonical(info)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return aiRaw, siRaw, nil
+	}
+
+	nymRHEncLen := base64.StdEncoding.EncodedLen(len(a.NymRH))
+	epkEncLen := base64.StdEncoding.EncodedLen(len(a.EPK))
+	presEncLen := base64.StdEncoding.EncodedLen(len(a.Pres))
+
+	aiEst := 160 + len(a.EID) + len(a.RH) +
+		base64.StdEncoding.EncodedLen(len(a.NymEID)) +
+		nymRHEncLen +
+		base64.StdEncoding.EncodedLen(len(a.OpeningEID)) +
+		base64.StdEncoding.EncodedLen(len(a.OpeningRH)) +
+		epkEncLen + presEncLen
+	aiDst := make([]byte, 0, aiEst)
+	aiDst = append(aiDst, `{"version":`...)
+	aiDst = strconv.AppendInt(aiDst, int64(a.Version), 10)
+	aiDst = append(aiDst, `,"profile_id":`...)
+	aiDst = strconv.AppendUint(aiDst, uint64(a.ProfileID), 10)
+	aiDst = append(aiDst, `,"ephem_alg_id":`...)
+	aiDst = strconv.AppendUint(aiDst, uint64(a.EphemAlgID), 10)
+	aiDst = append(aiDst, `,"eid":"`...)
+	aiDst = append(aiDst, a.EID...)
+	aiDst = append(aiDst, `","rh":"`...)
+	aiDst = append(aiDst, a.RH...)
+	aiDst = append(aiDst, `","nym_eid":`...)
+	aiDst = appendJSONBase64(aiDst, a.NymEID)
+	aiDst = append(aiDst, `,"nym_rh":`...)
+	nymRHStart := len(aiDst)
+	aiDst = appendJSONBase64(aiDst, a.NymRH)
+	nymRHQuoted := aiDst[nymRHStart:]
+	aiDst = append(aiDst, `,"opening_eid":`...)
+	aiDst = appendJSONBase64(aiDst, a.OpeningEID)
+	aiDst = append(aiDst, `,"opening_rh":`...)
+	aiDst = appendJSONBase64(aiDst, a.OpeningRH)
+	aiDst = append(aiDst, `,"epk":`...)
+	epkStart := len(aiDst)
+	aiDst = appendJSONBase64(aiDst, a.EPK)
+	epkQuoted := aiDst[epkStart:]
+	aiDst = append(aiDst, `,"pres":`...)
+	presStart := len(aiDst)
+	aiDst = appendJSONBase64(aiDst, a.Pres)
+	presQuoted := aiDst[presStart:]
+	aiDst = append(aiDst, '}')
+
+	siEst := 96 + base64.StdEncoding.EncodedLen(len(info.EncESK)) + epkEncLen + nymRHEncLen + presEncLen
+	siDst := make([]byte, 0, siEst)
+	siDst = append(siDst, `{"version":`...)
+	siDst = strconv.AppendInt(siDst, int64(info.Version), 10)
+	siDst = append(siDst, `,"profile_id":`...)
+	siDst = strconv.AppendUint(siDst, uint64(info.ProfileID), 10)
+	siDst = append(siDst, `,"ephem_alg_id":`...)
+	siDst = strconv.AppendUint(siDst, uint64(info.EphemAlgID), 10)
+	siDst = append(siDst, `,"enc_esk":`...)
+	siDst = appendJSONBase64(siDst, info.EncESK)
+	siDst = append(siDst, `,"epk":`...)
+	siDst = append(siDst, epkQuoted...)
+	siDst = append(siDst, `,"nym_rh":`...)
+	siDst = append(siDst, nymRHQuoted...)
+	siDst = append(siDst, `,"pres":`...)
+	siDst = append(siDst, presQuoted...)
+	siDst = append(siDst, '}')
+
+	return aiDst, siDst, nil
 }

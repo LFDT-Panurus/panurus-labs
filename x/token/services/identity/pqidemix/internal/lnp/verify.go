@@ -445,7 +445,7 @@ func VerifyP2(cache *StmtCache, t []Poly, pres, ctx []byte) error {
 		return errors.New("lnp: z1 norm bound check failed")
 	}
 	z21Hi, z21Lo := l2SqrU128(z21[:])
-	if !leU128(z21Hi, z21Lo, 0, uint64(Bsq)) {
+	if !leU128(z21Hi, z21Lo, 0, Bsq) {
 		return errors.New("lnp: z21 norm bound check failed")
 	}
 	for i := range KMSIS {
@@ -1098,7 +1098,7 @@ func szAuto(a1, a2 *szAccum) {
 // quadManyVerify implements lnp_quad_many_verify + lnp_quad_verify for P2.
 func quadManyVerify(
 	hash *[32]byte,
-	pp *PublicParams,
+	pp *PublicParamsP2,
 	sc *verifyScratch,
 	c *Poly,
 	z1 *[M1Ext]Poly,
@@ -1179,8 +1179,8 @@ func quadManyVerify(
 	var w1 [KMSIS]Poly
 	for i := range KMSIS {
 		var acc CRTPoly
-		crtPolyDotAdd2(&acc, pp.A1[i][:M1Ext], z1CRT[:])
-		crtPolyDotAdd2(&acc, pp.A2Prime[i][:m2Prime], z21CRT[:])
+		crtPolyDotAdd2PrimeMajor(&acc, pp.A1[0][i][:M1Ext], pp.A1[1][i][:M1Ext], z1CRT[:])
+		crtPolyDotAdd2PrimeMajor(&acc, pp.A2Prime[0][i][:m2Prime], pp.A2Prime[1][i][:m2Prime], z21CRT[:])
 		var ct CRTPoly
 		crtPolyMAC(&ct[0], &cShiftCRT[0], &tA1CRT[i][0], 0)
 		crtPolyMAC(&ct[1], &cShiftCRT[1], &tA1CRT[i][1], 1)
@@ -1200,7 +1200,7 @@ func quadManyVerify(
 		var acc, bz CRTPoly
 		crtPolyMAC(&acc[0], &cCRT[0], &tBCRT[quadManyL][0], 0)
 		crtPolyMAC(&acc[1], &cCRT[1], &tBCRT[quadManyL][1], 1)
-		crtPolyDotAdd2(&bz, pp.BPrime[quadManyL][:m2Prime], z21CRT[:])
+		crtPolyDotAdd2PrimeMajor(&bz, pp.BPrime[0][quadManyL][:m2Prime], pp.BPrime[1][quadManyL][:m2Prime], z21CRT[:])
 		for pi := range 2 {
 			pu := moduliPU[pi]
 			for j := range D {
@@ -1220,7 +1220,7 @@ func quadManyVerify(
 		var acc, bz CRTPoly
 		crtPolyMAC(&acc[0], &cCRT[0], &tBCRT[i][0], 0)
 		crtPolyMAC(&acc[1], &cCRT[1], &tBCRT[i][1], 1)
-		crtPolyDotAdd2(&bz, pp.BPrime[i][:m2Prime], z21CRT[:])
+		crtPolyDotAdd2PrimeMajor(&bz, pp.BPrime[0][i][:m2Prime], pp.BPrime[1][i][:m2Prime], z21CRT[:])
 		for pi := range 2 {
 			pu := moduliPU[pi]
 			for j := range D {
@@ -1363,7 +1363,7 @@ func quadManyVerify(
 	z22Hi, z22Lo := l2SqrU128(z22[:])
 	z21Hi, z21Lo := l2SqrU128(z21[:])
 	z2Hi, z2Lo := addU128(z22Hi, z22Lo, z21Hi, z21Lo)
-	if !leU128(z2Hi, z2Lo, 0, uint64(Bsq)) {
+	if !leU128(z2Hi, z2Lo, 0, Bsq) {
 		return errors.New("lnp: z2 norm bound check failed")
 	}
 

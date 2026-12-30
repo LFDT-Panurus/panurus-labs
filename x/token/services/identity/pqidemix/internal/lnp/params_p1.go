@@ -34,7 +34,7 @@ type ProfileParams struct {
 	Log2M    int
 
 	// Norm and CRT reconstruction parameters.
-	Bsq    int64
+	Bsq    uint64
 	PModQ  int64
 	PpModQ [3]int64
 	PInv   int64

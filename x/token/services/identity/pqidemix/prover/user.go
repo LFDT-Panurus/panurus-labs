@@ -503,13 +503,11 @@ func (u *User) credOK(tau, s1, s2 *[8]lnp.Poly) bool {
 }
 
 func comMatchesAttr(com *Commitment, mk *lnp.Poly) bool {
-	if com == nil || !com.ready {
+	if com == nil || !com.ready || mk == nil {
 		return false
 	}
-	var chk [lnp.ComRows]lnp.Poly
-	computeNym(&chk, mk, &com.rho)
 
-	return chk == com.nymv
+	return com.a == *mk
 }
 
 // CredVerify decodes the Falcon-512 credential cred and verifies it against

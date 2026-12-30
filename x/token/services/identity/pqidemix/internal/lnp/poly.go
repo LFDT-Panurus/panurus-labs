@@ -7,6 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 package lnp
 
 import (
+	"encoding/binary"
 	"math"
 	"math/bits"
 
@@ -51,46 +52,51 @@ func urandomI64(dst []int64, mod int64, log2mod int, seed [32]byte, dom uint64) 
 	nelems := len(dst)
 	k := 0
 	var stackBuf [2048]byte
-	defer clear(stackBuf[:])
+	maxUsed := 0
+	defer func() {
+		clear(stackBuf[:maxUsed])
+	}()
 	mask := (uint64(1) << uint(log2mod)) - 1
 	modU := uint64(mod) //nolint:gosec // mod > 0
+	fast64 := log2mod <= 57 // bitOff <= 7 => bitOff + log2mod <= 64
 
 	for k < nelems {
 		l := nelems - k
 		outlen := (log2mod*l + 7) >> 3
-		var buf []byte
+		var raw []byte
 		if outlen+8 <= len(stackBuf) {
-			buf = stackBuf[:outlen]
+			raw = stackBuf[:outlen+8]
+			if outlen+8 > maxUsed {
+				maxUsed = outlen + 8
+			}
 		} else {
-			buf = make([]byte, outlen+8)
-			buf = buf[:outlen]
+			raw = make([]byte, outlen+8)
 		}
-		rng.Urandom(buf)
+		rng.Urandom(raw[:outlen])
 
 		byteOff := 0
 		bitOff := uint(0)
-		for range l {
-			var tmp uint64
-			if byteOff+8 <= outlen && bitOff+uint(log2mod) <= 64 {
-				w := uint64(buf[byteOff]) |
-					uint64(buf[byteOff+1])<<8 |
-					uint64(buf[byteOff+2])<<16 |
-					uint64(buf[byteOff+3])<<24 |
-					uint64(buf[byteOff+4])<<32 |
-					uint64(buf[byteOff+5])<<40 |
-					uint64(buf[byteOff+6])<<48 |
-					uint64(buf[byteOff+7])<<56
-				tmp = (w >> bitOff) & mask
+		if fast64 {
+			for range l {
+				w := binary.LittleEndian.Uint64(raw[byteOff:])
+				tmp := (w >> bitOff) & mask
 				bitOff += uint(log2mod)
 				byteOff += int(bitOff >> 3)
 				bitOff &= 7
-			} else {
+				if tmp < modU {
+					dst[k] = int64(tmp) //nolint:gosec // tmp < uint64(mod) <= MaxInt64
+					k++
+				}
+			}
+		} else {
+			for range l {
+				var tmp uint64
 				rem := uint(log2mod)
 				var shift uint
 				for rem > 0 {
 					avail := 8 - bitOff
 					take := min(rem, avail)
-					chunk := (uint64(buf[byteOff]) >> bitOff) & ((uint64(1) << take) - 1)
+					chunk := (uint64(raw[byteOff]) >> bitOff) & ((uint64(1) << take) - 1)
 					tmp |= chunk << shift
 					shift += take
 					rem -= take
@@ -100,10 +106,10 @@ func urandomI64(dst []int64, mod int64, log2mod int, seed [32]byte, dom uint64) 
 						byteOff++
 					}
 				}
-			}
-			if tmp < modU {
-				dst[k] = int64(tmp)
-				k++
+				if tmp < modU {
+					dst[k] = int64(tmp)
+					k++
+				}
 			}
 		}
 	}
@@ -118,10 +124,25 @@ func PolyUrandom(dst *Poly, mod int64, log2mod int, seed [32]byte, dom uint64) {
 // PolyUrandomBnd samples a polynomial with uniform coefficients in [lo, hi]
 // (matching lazer's _poly_urandom_bnd).
 func PolyUrandomBnd(dst *Poly, lo, hi int64, seed [32]byte, dom uint64) {
+	var one [1]Poly
+	PolyvecUrandomBnd(one[:], lo, hi, seed, dom)
+	*dst = one[0]
+	clear(one[:])
+}
+
+// PolyvecUrandomBnd samples len(dst) polynomials with uniform coefficients in
+// [lo, hi] using domains domStart..domStart+len(dst)-1, expanding the AES-256
+// key schedule only once across all polynomials.
+func PolyvecUrandomBnd(dst []Poly, lo, hi int64, seed [32]byte, domStart uint64) {
+	if len(dst) == 0 {
+		return
+	}
 	span := uint64(hi - lo) //nolint:gosec // bounded modular residue < 2^50
 	if span == 0 {
-		for i := range D {
-			dst[i] = lo
+		for k := range dst {
+			for i := range D {
+				dst[k][i] = lo
+			}
 		}
 
 		return
@@ -136,24 +157,18 @@ func PolyUrandomBnd(dst *Poly, lo, hi int64, seed [32]byte, dom uint64) {
 	nbytes := (nbits + 7) >> 3
 
 	var rng RNG
-	rng.Init(seed, dom)
 	defer rng.Wipe()
 
-	var buf [8]byte
-	defer clear(buf[:])
-	for i := range D {
-		for {
-			buf = [8]byte{}
-			rng.Urandom(buf[:nbytes])
-			var val uint64
-			for b := range nbytes {
-				val |= uint64(buf[b]) << uint(8*b)
-			}
-			val &= mask
-			if val <= span {
-				dst[i] = lo + int64(val) //nolint:gosec // bounded modular residue < 2^50
+	for k := range dst {
+		rng.ReinitDom(seed, domStart+uint64(k))
+		for i := range D {
+			for {
+				val := rng.UrandomNBytes(nbytes) & mask
+				if val <= span {
+					dst[k][i] = lo + int64(val) //nolint:gosec // bounded modular residue < 2^50
 
-				break
+					break
+				}
 			}
 		}
 	}

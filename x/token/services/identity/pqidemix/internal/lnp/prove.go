@@ -124,8 +124,6 @@ type proveP2Scratch struct {
 	bitsZ3     [16 * 2 * ((nex * D) >> 3)]byte
 	bitsZ4     [16 * 2 * ((NPrime * D) >> 3)]byte
 	vRpolCRTZ4 [Lambda][NPrime]CRTPoly
-	z1         [M1Ext]Poly
-	z21        [m2Prime]Poly
 	y1         [M1Ext]Poly
 	y2         [M2]Poly
 	cs1        [M1Ext]Poly
@@ -147,8 +145,6 @@ type proveP2Scratch struct {
 	szBeta1CRT [Lambda / 2][idxY3]CRTPoly
 	r1         [nMany]CRTPoly
 	g1Vec      [nMany]CRTPoly
-	r2sCRT     [nMany]CRTPoly
-	r2tsCRT    [nMany]CRTPoly
 	sManyCRT   [nMany]CRTPoly
 	y1CRT      [M1Ext]CRTPoly
 	y21CRT     [m2Prime]CRTPoly
@@ -176,15 +172,12 @@ func putProveP2Scratch(sc *proveP2Scratch) {
 	clear(sc.s21CRT[:])
 	clear(sc.s3Flat[:])
 	clear(sc.s4Flat[:])
+	clear(sc.svRZ3[:])
 	clear(sc.y1[:])
 	clear(sc.y2[:])
-	clear(sc.z1[:])
-	clear(sc.z21[:])
 	clear(sc.cs1[:])
 	clear(sc.cs2[:])
 	clear(sc.g1Vec[:])
-	clear(sc.r2sCRT[:])
-	clear(sc.r2tsCRT[:])
 	clear(sc.sManyCRT[:])
 	clear(sc.y1CRT[:])
 	clear(sc.y21CRT[:])
@@ -211,9 +204,9 @@ func ProveP1(A [][]Poly, t, s []Poly, ctx []byte) ([]byte, error) {
 }
 
 // ProveP2 generates a P2 LNP-tbox proof bound to ctx for the linear statement
-// A*s + t = 0 (mod 12289) using the singleton P2 public parameters.
+// A*s + t = 0 (mod 12289) using the singleton 2-prime P2 public parameters.
 func ProveP2(A [][]Poly, t, s []Poly, ctx []byte) ([]byte, error) {
-	return Prove(&P2Params, GetP2PublicParams(), A, t, s, ctx)
+	return proveInternal(&P2Params, nil, GetP2PublicParams(), nil, A, t, s, ctx)
 }
 
 // ProveP2Cached generates a P2 LNP-tbox proof bound to ctx using a precomputed
@@ -224,27 +217,25 @@ func ProveP2Cached(cache *StmtCache, t, s []Poly, ctx []byte) ([]byte, error) {
 		return nil, errors.New("lnp: nil or incomplete prover statement cache")
 	}
 
-	return proveInternal(&P2Params, GetP2PublicParams(), cache, nil, t, s, ctx)
+	return proveInternal(&P2Params, nil, GetP2PublicParams(), cache, nil, t, s, ctx)
 }
 
 // maxRejIterations caps rejection-sampling loops so an inconsistent witness
 // (e.g. A*s + t != 0 mod 12289) fails promptly instead of looping forever.
-// With Profile128's ~1.04x (z3/z4) and ~3.96x (quad, including RejOnetime's
-// 1/2 half-space check) expected restarts, failure probability for an honest
-// witness is < 2^-4000.
+// With Profile128's ~1.04x (z3/z4) and ~1.45x (quad, Rej2=1) expected
+// restarts, failure probability for an honest witness is negligible.
 const maxRejIterations = 10000
 
 // Prove generates an LNP-tbox proof for profile p and public parameters pp
 // proving knowledge of short witness s (length p.M1) satisfying A*s + t = 0
 // (mod 12289) and all profile norm/binary constraints, bound to context ctx.
-// It is bit-exact with lazer's lin_prover_prove_ctx_bnd (including patches
-// 0004-0012). All secret witness and masking buffers are zeroized before return.
+// All secret witness and masking buffers are zeroized before return.
 func Prove(p *ProfileParams, pp *PublicParams, A [][]Poly, t, s []Poly, ctx []byte) ([]byte, error) {
-	return proveInternal(p, pp, nil, A, t, s, ctx)
+	return proveInternal(p, pp, nil, nil, A, t, s, ctx)
 }
 
-func proveInternal(p *ProfileParams, pp *PublicParams, cache *StmtCache, A [][]Poly, t, s []Poly, ctx []byte) ([]byte, error) {
-	if p == nil || pp == nil {
+func proveInternal(p *ProfileParams, pp *PublicParams, ppP2 *PublicParamsP2, cache *StmtCache, A [][]Poly, t, s []Poly, ctx []byte) ([]byte, error) {
+	if p == nil || (pp == nil && ppP2 == nil) {
 		return nil, errors.New("lnp: nil profile or public parameters")
 	}
 	if cache == nil {
@@ -441,9 +432,7 @@ func proveInternal(p *ProfileParams, pp *PublicParams, cache *StmtCache, A [][]P
 			clear(s21CRT)
 		}()
 	}
-	for i := range p.M2 {
-		PolyUrandomBnd(&s2[i], -Nu, Nu, seedProto, uint64(i+1))
-	}
+	PolyvecUrandomBnd(s2[:p.M2], -Nu, Nu, seedProto, 1)
 	for i := range m2Prime {
 		PolyToCRT(&s21CRT[i], &s2[i])
 	}
@@ -451,7 +440,11 @@ func proveInternal(p *ProfileParams, pp *PublicParams, cache *StmtCache, A [][]P
 	// Step 4: __lnp_hash_pp_and_statement.
 	var hash [32]byte
 	hs = NewShake128()
-	hs.Absorb(pp.PPSeed[:])
+	if ppP2 != nil {
+		hs.Absorb(ppP2.PPSeed[:])
+	} else {
+		hs.Absorb(pp.PPSeed[:])
+	}
 	hs.Absorb(hashArp[:])
 	if len(ctx) > 0 {
 		var lenBuf [8]byte
@@ -471,9 +464,15 @@ func proveInternal(p *ProfileParams, pp *PublicParams, cache *StmtCache, A [][]P
 	}()
 	for i := range p.KMSIS {
 		var acc CRTPoly
-		crtPolyDotAdd(&acc, pp.A1[i][:p.M1Ext], s1CRT[:p.M1Ext])
-		crtPolyDotAdd(&acc, pp.A2Prime[i][:m2Prime], s21CRT[:m2Prime])
-		CRTFromPolyForQ(&tAPoly, &acc, p.Q, p.PModQ, p.PpModQ)
+		if ppP2 != nil {
+			crtPolyDotAdd2PrimeMajor(&acc, ppP2.A1[0][i][:p.M1Ext], ppP2.A1[1][i][:p.M1Ext], s1CRT[:p.M1Ext])
+			crtPolyDotAdd2PrimeMajor(&acc, ppP2.A2Prime[0][i][:m2Prime], ppP2.A2Prime[1][i][:m2Prime], s21CRT[:m2Prime])
+			CRTFromPoly2(&tAPoly, &acc)
+		} else {
+			crtPolyDotAdd(&acc, pp.A1[i][:p.M1Ext], s1CRT[:p.M1Ext])
+			crtPolyDotAdd(&acc, pp.A2Prime[i][:m2Prime], s21CRT[:m2Prime])
+			CRTFromPolyForQ(&tAPoly, &acc, p.Q, p.PModQ, p.PpModQ)
+		}
 		for j := range D {
 			tAPoly[j] = redC(tAPoly[j]+s2[m2Prime+i][j], p.Q)
 		}
@@ -548,8 +547,13 @@ func proveInternal(p *ProfileParams, pp *PublicParams, cache *StmtCache, A [][]P
 	var s4Poly Poly
 	for i := range p.NPrime {
 		var acc CRTPoly
-		crtPolyDotAdd(&acc, dsCRT[i][:p.M1], s1CRT[:p.M1])
-		CRTFromPolyForQ(&s4Poly, &acc, p.Q, p.PModQ, p.PpModQ)
+		if ppP2 != nil {
+			crtPolyDotAdd2(&acc, dsCRT[i][:p.M1], s1CRT[:p.M1])
+			CRTFromPoly2(&s4Poly, &acc)
+		} else {
+			crtPolyDotAdd(&acc, dsCRT[i][:p.M1], s1CRT[:p.M1])
+			CRTFromPolyForQ(&s4Poly, &acc, p.Q, p.PModQ, p.PpModQ)
+		}
 		for j := range D {
 			s4Flat[i*D+j] = redC(s4Poly[j]+uPos[i][j], p.Q)
 		}
@@ -561,8 +565,13 @@ func proveInternal(p *ProfileParams, pp *PublicParams, cache *StmtCache, A [][]P
 	defer clear(bS21)
 	for i := range p.L + p.LExt {
 		var acc CRTPoly
-		crtPolyDotAdd(&acc, pp.BPrime[i][:m2Prime], s21CRT[:m2Prime])
-		CRTFromPolyForQ(&bS21[i], &acc, p.Q, p.PModQ, p.PpModQ)
+		if ppP2 != nil {
+			crtPolyDotAdd2PrimeMajor(&acc, ppP2.BPrime[0][i][:m2Prime], ppP2.BPrime[1][i][:m2Prime], s21CRT[:m2Prime])
+			CRTFromPoly2(&bS21[i], &acc)
+		} else {
+			crtPolyDotAdd(&acc, pp.BPrime[i][:m2Prime], s21CRT[:m2Prime])
+			CRTFromPolyForQ(&bS21[i], &acc, p.Q, p.PModQ, p.PpModQ)
+		}
 	}
 
 	tB := make([]Poly, p.L+p.LExt)
@@ -850,8 +859,10 @@ func proveInternal(p *ProfileParams, pp *PublicParams, cache *StmtCache, A [][]P
 	var cPoly Poly
 	var z1, z21 []Poly
 	if p2sc != nil {
-		z1 = p2sc.z1[:]
-		z21 = p2sc.z21[:]
+		// On the P2 path, quadManyProveForP writes z1 directly into p2sc.y1
+		// and z21 into p2sc.y2[:m2Prime], avoiding redundant 65 KB copies.
+		z1 = p2sc.y1[:]
+		z21 = p2sc.y2[:m2Prime]
 	} else {
 		z1 = make([]Poly, p.M1Ext)
 		z21 = make([]Poly, m2Prime)
@@ -859,7 +870,7 @@ func proveInternal(p *ProfileParams, pp *PublicParams, cache *StmtCache, A [][]P
 	hint := make([]Poly, p.KMSIS)
 
 	if err := quadManyProveForP(
-		&hash, pp, p, p2sc, sz1, s1, s2, tA2, s1CRT, s21CRT, &bS21[quadManyL], sManyCRT, seedCont2,
+		&hash, pp, ppP2, p, p2sc, sz1, s1, s2, tA2, s1CRT, s21CRT, &bS21[quadManyL], sManyCRT, seedCont2,
 		tB, &cPoly, z1, z21, hint,
 		quadManyL, nMany, m2Prime, idxY3, idxBeta,
 	); err != nil {
@@ -1566,6 +1577,7 @@ func polyMulFromP0(dst *Poly, aP0, bP0 *[D]int64) {
 func quadManyProveForP(
 	hash *[32]byte,
 	pp *PublicParams,
+	ppP2 *PublicParamsP2,
 	p *ProfileParams,
 	p2sc *proveP2Scratch,
 	sz []szAccumDyn,
@@ -1672,25 +1684,20 @@ func quadManyProveForP(
 
 	// Precompute g1Vec = r1 + R2*s + R2^T*s once outside the rejection loop so
 	// inside the loop g1 = <g1Vec, y> is a single dot product (1 CRTFromPoly).
-	var g1Vec, r2sCRT, r2tsCRT []CRTPoly
+	// Accumulate R2*s, R2^T*s, and r1 directly into g1Vec to avoid 534 KB of
+	// intermediate r2sCRT/r2tsCRT scratch buffers.
+	var g1Vec []CRTPoly
 	if p2sc != nil {
 		g1Vec = p2sc.g1Vec[:]
-		r2sCRT = p2sc.r2sCRT[:]
-		r2tsCRT = p2sc.r2tsCRT[:]
-		clear(r2sCRT)
-		clear(r2tsCRT)
+		clear(g1Vec)
 	} else {
 		g1Vec = make([]CRTPoly, nMany)
-		r2sCRT = make([]CRTPoly, nMany)
-		r2tsCRT = make([]CRTPoly, nMany)
 		defer clear(g1Vec)
-		defer clear(r2sCRT)
-		defer clear(r2tsCRT)
 	}
 	{
-		mulSparseR2ForP(r2sCRT, sManyCRT, r2Diag, r2BetaCol0, r2BetaCol1, &r2B00, &r2B01, &r2B11, p, idxBeta)
+		mulSparseR2ForP(g1Vec, sManyCRT, r2Diag, r2BetaCol0, r2BetaCol1, &r2B00, &r2B01, &r2B11, p, idxBeta)
 
-		// Compute R2^T * s:
+		// Add R2^T * s into g1Vec:
 		// - odd index 2*k+1 gets r2Diag[k] * s[2*k]
 		// - idxBeta gets sum_{r<idxY3} r2BetaCol0[r]*s[r] + r2B00*s[idxBeta]
 		// - idxBeta+1 gets sum_{r<idxY3} r2BetaCol1[r]*s[r] + r2B01*s[idxBeta] + r2B11*s[idxBeta+1]
@@ -1698,28 +1705,30 @@ func quadManyProveForP(
 		elideRoundTrip := p.Q == Q
 		for k := range p.M1Ext {
 			if elideRoundTrip {
-				CRTMulAdd(&r2tsCRT[2*k+1], &r2Diag[k], &sManyCRT[2*k])
+				CRTMulAdd(&g1Vec[2*k+1], &r2Diag[k], &sManyCRT[2*k])
 			} else {
 				var acc CRTPoly
 				CRTMulAdd(&acc, &r2Diag[k], &sManyCRT[2*k])
 				CRTFromPolyForQ(&tmpPoly, &acc, p.Q, p.PModQ, p.PpModQ)
-				PolyToCRT(&r2tsCRT[2*k+1], &tmpPoly)
+				PolyToCRT(&tmpCRT, &tmpPoly)
+				CRTAdd(&g1Vec[2*k+1], &g1Vec[2*k+1], &tmpCRT)
 			}
 		}
 		crtPolyDotAdd(&b0Acc, r2BetaCol0[:idxY3], sManyCRT[:idxY3])
 		crtPolyDotAdd(&b1Acc, r2BetaCol1[:idxY3], sManyCRT[:idxY3])
 		CRTMulAdd(&b0Acc, &r2B00, &sManyCRT[idxBeta])
 		CRTFromPolyForQ(&tmpPoly, &b0Acc, p.Q, p.PModQ, p.PpModQ)
-		PolyToCRT(&r2tsCRT[idxBeta], &tmpPoly)
+		PolyToCRT(&tmpCRT, &tmpPoly)
+		CRTAdd(&g1Vec[idxBeta], &g1Vec[idxBeta], &tmpCRT)
 
 		CRTMulAdd(&b1Acc, &r2B01, &sManyCRT[idxBeta])
 		CRTMulAdd(&b1Acc, &r2B11, &sManyCRT[idxBeta+1])
 		CRTFromPolyForQ(&tmpPoly, &b1Acc, p.Q, p.PModQ, p.PpModQ)
-		PolyToCRT(&r2tsCRT[idxBeta+1], &tmpPoly)
+		PolyToCRT(&tmpCRT, &tmpPoly)
+		CRTAdd(&g1Vec[idxBeta+1], &g1Vec[idxBeta+1], &tmpCRT)
 
 		for i := range nMany {
-			CRTAdd(&g1Vec[i], &r1[i], &r2sCRT[i])
-			CRTAdd(&g1Vec[i], &g1Vec[i], &r2tsCRT[i])
+			CRTAdd(&g1Vec[i], &g1Vec[i], &r1[i])
 		}
 	}
 
@@ -1825,7 +1834,11 @@ func quadManyProveForP(
 		// so exact 2-prime CRT (crtPolyDotAdd2 + CRTFromPoly2) is bit-exact.
 		for i := range p.KMSIS {
 			var acc CRTPoly
-			if isP2Q {
+			if ppP2 != nil {
+				crtPolyDotAdd2PrimeMajor(&acc, ppP2.A1[0][i][:p.M1Ext], ppP2.A1[1][i][:p.M1Ext], y1CRT[:p.M1Ext])
+				crtPolyDotAdd2PrimeMajor(&acc, ppP2.A2Prime[0][i][:m2Prime], ppP2.A2Prime[1][i][:m2Prime], y21CRT[:m2Prime])
+				CRTFromPoly2(&wPoly, &acc)
+			} else if isP2Q {
 				crtPolyDotAdd2(&acc, pp.A1[i][:p.M1Ext], y1CRT[:p.M1Ext])
 				crtPolyDotAdd2(&acc, pp.A2Prime[i][:m2Prime], y21CRT[:m2Prime])
 				CRTFromPoly2(&wPoly, &acc)
@@ -1847,7 +1860,10 @@ func quadManyProveForP(
 		}
 		for k := range quadManyL {
 			var acc CRTPoly
-			if isP2Q {
+			if ppP2 != nil {
+				crtPolyDotAdd2PrimeMajor(&acc, ppP2.BPrime[0][k][:m2Prime], ppP2.BPrime[1][k][:m2Prime], y21CRT[:m2Prime])
+				CRTFromPoly2(&tmpPoly, &acc)
+			} else if isP2Q {
 				crtPolyDotAdd2(&acc, pp.BPrime[k][:m2Prime], y21CRT[:m2Prime])
 				CRTFromPoly2(&tmpPoly, &acc)
 			} else {
@@ -1895,7 +1911,15 @@ func quadManyProveForP(
 		PolyToCRT(&tmpCRT, &tmpPoly)
 		CRTMulAdd(&vAcc, &tmpCRT, &yCRT[idxBeta+1])
 
-		if isP2Q {
+		if ppP2 != nil {
+			CRTFromPoly(&vPoly, &vAcc)
+			var bpAcc CRTPoly
+			crtPolyDotAdd2PrimeMajor(&bpAcc, ppP2.BPrime[0][quadManyL][:m2Prime], ppP2.BPrime[1][quadManyL][:m2Prime], y21CRT[:m2Prime])
+			CRTFromPoly2(&tmpPoly, &bpAcc)
+			for j := range D {
+				vPoly[j] = remPosQ(vPoly[j] + tmpPoly[j])
+			}
+		} else if isP2Q {
 			CRTFromPoly(&vPoly, &vAcc)
 			var bpAcc CRTPoly
 			crtPolyDotAdd2(&bpAcc, pp.BPrime[quadManyL][:m2Prime], y21CRT[:m2Prime])
@@ -1971,7 +1995,7 @@ func quadManyProveForP(
 
 		// Check ||z2||_2^2 <= Bsq and ||z1||_2^2 <= bnd1.
 		z2Hi, z2Lo := l2SqrU128(y2)
-		if !leU128(z2Hi, z2Lo, 0, uint64(p.Bsq)) { //nolint:gosec // Bsq > 0
+		if !leU128(z2Hi, z2Lo, 0, p.Bsq) {
 			continue
 		}
 		z1Hi, z1Lo := l2SqrU128(y1)
@@ -1989,8 +2013,10 @@ func quadManyProveForP(
 
 	*hash = cseed
 	*cOut = cPoly
-	copy(z1Out, y1)
-	copy(z21Out, y2[:m2Prime])
+	if p2sc == nil {
+		copy(z1Out, y1)
+		copy(z21Out, y2[:m2Prime])
+	}
 
 	var rPoly Poly
 	defer func() {

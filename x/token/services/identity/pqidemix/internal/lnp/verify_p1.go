@@ -251,7 +251,7 @@ func VerifyProfile(p *ProfileParams, pp *PublicParams, A [][]Poly, t []Poly, pro
 		return errors.New("lnp: z1 norm bound check failed")
 	}
 	z21Hi, z21Lo := l2SqrU128(z21)
-	if !leU128(z21Hi, z21Lo, 0, uint64(p.Bsq)) { //nolint:gosec // Bsq > 0
+	if !leU128(z21Hi, z21Lo, 0, p.Bsq) {
 		return errors.New("lnp: z21 norm bound check failed")
 	}
 	for i := range p.KMSIS {
@@ -606,7 +606,7 @@ func quadManyVerifyForP(
 	z22Hi, z22Lo := l2SqrU128(z22)
 	z21Hi, z21Lo := l2SqrU128(z21)
 	z2Hi, z2Lo := addU128(z22Hi, z22Lo, z21Hi, z21Lo)
-	if !leU128(z2Hi, z2Lo, 0, uint64(p.Bsq)) { //nolint:gosec // Bsq > 0
+	if !leU128(z2Hi, z2Lo, 0, p.Bsq) {
 		return errors.New("lnp: z2 norm bound check failed")
 	}
 

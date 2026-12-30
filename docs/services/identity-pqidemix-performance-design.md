@@ -24,12 +24,12 @@
 
 | Metric (Sapphire Rapids, AVX-512IFMA + VAES) | Historical `lazer` *(Pre-removal cgo ref.)* | `pqidemix` Single-Use *(Measured, 1t `testing.B`)* | `pqidemix` Single-Use *(Measured, 32w)* | Speedup vs `lazer` |
 |---|---:|---:|---:|---:|
-| **`SpendSign`** *(cold `DeserializeSignerNoProbe` + `Sign` — real UTXO spend)* | — *(not separately recorded)* | **0.527 ms** *(140 KB, 18 allocs)* | **47,140/s** | — |
-| **`Sign(msg)`** *(ML-DSA-65, lazy decrypt-expand-sign-wipe)* | 156.6 ms | **0.437 ms** *(133 KB, 9 allocs)* | **55,667/s** | **~358×** *(vs standalone `lazer` Sign)* |
-| **`DeserializeSigner`** *(cold streaming JSON/base64 + AES-GCM)* | — | **0.0682 ms** *(7.6 KB, 9 allocs)* | **459,436/s** | — |
-| **`Verify(msg, sig)`** *(cold `DeserializeVerifier` + `Verify`)* | 83.8 ms | **1.70 ms** *(34.2 KB, 10 allocs)* | **19,169/s** *(5.7% CV)* | **~49×** |
-| **`Identity()`** *(fresh unlinkable nym, off signing path)* | 232–239 ms | **9.26 ms** *(490 KB, 75 allocs)* | **3,374/s** | **~25–26×** |
-| **`MatchIdentity()`** *(cold `P2` + 2× `OpeningVerify`, auditor)* | 95.5 ms | **1.68 ms** *(776 B, 8 allocs)* | **19,692/s** *(3.0% CV)* | **~57×** |
+| **`SpendSign`** *(cold `DeserializeSignerNoProbe` + `Sign` — real UTXO spend)* | — *(not separately recorded)* | **0.528 ms** *(140 KB, 18 allocs)* | **46,913/s** | — |
+| **`Sign(msg)`** *(ML-DSA-65, lazy decrypt-expand-sign-wipe)* | 156.6 ms | **0.435 ms** *(133 KB, 9 allocs)* | **56,932/s** | **~360×** *(vs standalone `lazer` Sign)* |
+| **`DeserializeSigner`** *(cold streaming JSON/base64 + AES-GCM)* | — | **0.0676 ms** *(7.6 KB, 9 allocs)* | **445,586/s** | — |
+| **`Verify(msg, sig)`** *(cold `DeserializeVerifier` + `Verify`)* | 83.8 ms | **1.70 ms** *(1w P50 1.67 ms; 34.2 KB, 10 allocs)* | **17,910/s** *(1w CV 4.1%)* | **~49×** |
+| **`Identity()`** *(fresh unlinkable nym, off signing path)* | 232–239 ms | **8.36 ms** *(490 KB, 75 allocs; 1w P50 7.51 ms)* | **3,501/s** *(P50 7.67 ms)* | **~28–29×** |
+| **`MatchIdentity()`** *(cold `P2` + 2× `OpeningVerify`, auditor)* | 95.5 ms | **1.64 ms** *(776 B, 8 allocs)* | **19,165/s** *(1w CV 3.1%)* | **~58×** |
 | **Signature wire size** *(ML-DSA-65 + `P2` + `nymRH` + DER)* | 52.1 KiB | **~43.3 KiB** *(44,344 B)* | — | **17% smaller** |
 | **Key recovery (same `EID`, new `RH'`)** | Broken | **Conditional (Option 1)** *(see [§3.2](#32-verification-chain-of-trust-key-recovery-and-trust-boundaries))* | — | — |
 | **Global security floor** *(Falcon-512 CA, BKZ core-SVP — **Open / Assumed**)* | ~78C / 71Q *(nym binding)* | **~96C / 87Q** *(non-interactive $2\beta$ diff)* · **~120C / 109Q** *(unwritten interactive $\text{NTRU-ISIS}^{\mathcal{O}}$)*; $O(Q^Q)$ `P1` rewinding open | — | — |

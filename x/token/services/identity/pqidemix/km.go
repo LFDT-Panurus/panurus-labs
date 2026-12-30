@@ -508,6 +508,12 @@ func (k *KeyManager) Identity(ctx context.Context, auditInfo []byte) (*idriver.I
 		return nil, errors.Wrap(err, "failed to export the opening of nymRH")
 	}
 	defer wipeBytes(openingRH)
+	var adBuf [32]byte
+	ad := signerInfoADInto(&adBuf, id, profileID, algID, epk, comRH.Nym, pres)
+	encESK, err := k.sealESK(ad, seed)
+	if err != nil {
+		return nil, err
+	}
 	ai := &AuditInfo{
 		Version:    AuditInfoVersionV1,
 		ProfileID:  profileID,
@@ -521,18 +527,7 @@ func (k *KeyManager) Identity(ctx context.Context, auditInfo []byte) (*idriver.I
 		EPK:        epk,
 		Pres:       pres,
 	}
-	aiRaw, err := ai.Bytes()
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to serialize the audit info")
-	}
-
-	var adBuf [32]byte
-	ad := signerInfoADInto(&adBuf, id, profileID, algID, epk, comRH.Nym, pres)
-	encESK, err := k.sealESK(ad, seed)
-	if err != nil {
-		return nil, err
-	}
-	signerInfoRaw, err := marshalSignerInfoCanonical(&SignerInfo{
+	si := &SignerInfo{
 		Version:    SignerInfoVersionV1,
 		ProfileID:  profileID,
 		EphemAlgID: algID,
@@ -540,9 +535,10 @@ func (k *KeyManager) Identity(ctx context.Context, auditInfo []byte) (*idriver.I
 		EPK:        epk,
 		NymRH:      comRH.Nym,
 		Pres:       pres,
-	})
+	}
+	aiRaw, signerInfoRaw, err := marshalIdentityInfosCanonical(ai, si)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to serialize the signer info")
+		return nil, errors.Wrap(err, "failed to serialize the audit/signer info")
 	}
 
 	var sigCtxBuf [ctxSigLen]byte

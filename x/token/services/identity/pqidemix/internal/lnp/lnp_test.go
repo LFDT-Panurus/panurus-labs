@@ -838,3 +838,55 @@ func TestCDFScan155MatchesGeneric(t *testing.T) {
 		require.Equal(t, cdfScan155Generic(hi, lo), cdfScan155Dispatch(hi, lo))
 	}
 }
+
+func TestP2ParamsConsistency(t *testing.T) {
+	// Verify P2Params fields stay strictly in sync with package constants
+	// and exact mathematical identities (Q-1 = M*Gamma, Stdev^2, Bsq).
+	require.Equal(t, Q, P2Params.Q)
+	require.Equal(t, QMinus1, P2Params.QMinus1)
+	require.Equal(t, QMinus1, M*Gamma)
+	require.Equal(t, KMSIS, P2Params.KMSIS)
+	require.Equal(t, M2, P2Params.M2)
+	require.Equal(t, Log2Stdev1, P2Params.Log2Stdev1)
+	require.Equal(t, Log2Stdev2, P2Params.Log2Stdev2)
+	require.Equal(t, Bsq, P2Params.Bsq)
+	require.Equal(t, ProofLen, P2Params.ProofLen)
+	require.Equal(t, 1, P2Params.Rej1)
+	require.Equal(t, 2, P2Params.Rej2)
+	require.Equal(t, 2, P1Params.Rej2)
+
+	// Verify Stdev1Sq and Stdev2Sq match round((1.55 * 2^Log2Stdev)^2).
+	s1 := 1.55 * float64(uint64(1)<<uint(Log2Stdev1))
+	s2 := 1.55 * float64(uint64(1)<<uint(Log2Stdev2))
+	assert.InDelta(t, s1*s1, float64(P2Params.Stdev1Sq), 1.0)
+	assert.InDelta(t, s2*s2, float64(P2Params.Stdev2Sq), 1.0)
+}
+
+func TestCRTPolyDotAdd2PrimeMajor(t *testing.T) {
+	// Verify crtPolyDotAdd2PrimeMajor matches crtPolyDotAdd2 across chunk
+	// boundaries (including n > 252 to exercise crtPolyDot512IFMA's chunk loop).
+	var seed [32]byte
+	seed[0] = 0x77
+	const maxN = 300
+	aCRT := make([]CRTPoly, maxN)
+	a0 := make([][D]int64, maxN)
+	a1 := make([][D]int64, maxN)
+	bCRT := make([]CRTPoly, maxN)
+	var tmp Poly
+	for i := range maxN {
+		PolyUrandom(&tmp, Q, Log2Q, seed, uint64(2*i+1))
+		PolyToCRT2(&aCRT[i], &tmp)
+		a0[i] = aCRT[i][0]
+		a1[i] = aCRT[i][1]
+		PolyUrandom(&tmp, Q, Log2Q, seed, uint64(2*i+2))
+		PolyToCRT(&bCRT[i], &tmp)
+	}
+
+	for _, n := range []int{0, 1, 76, 252, 253, 300} {
+		var want, got CRTPoly
+		crtPolyDotAdd2(&want, aCRT[:n], bCRT[:n])
+		crtPolyDotAdd2PrimeMajor(&got, a0[:n], a1[:n], bCRT[:n])
+		require.Equal(t, want[0], got[0], "prime 0 mismatch at n=%d", n)
+		require.Equal(t, want[1], got[1], "prime 1 mismatch at n=%d", n)
+	}
+}
