@@ -47,7 +47,7 @@ func TestMatchCacheFIFOAndConcurrency(t *testing.T) {
 	for g := range 8 {
 		wg.Go(func() {
 			for i := range 64 {
-				k := [32]byte{byte(g&0xff), byte(i&0xff)}
+				k := [32]byte{byte(g & 0xff), byte(i & 0xff)}
 				c2.add(k)
 				_ = c2.has(k)
 			}

@@ -57,7 +57,7 @@ func urandomI64(dst []int64, mod int64, log2mod int, seed [32]byte, dom uint64) 
 		clear(stackBuf[:maxUsed])
 	}()
 	mask := (uint64(1) << uint(log2mod)) - 1
-	modU := uint64(mod) //nolint:gosec // mod > 0
+	modU := uint64(mod)     //nolint:gosec // mod > 0
 	fast64 := log2mod <= 57 // bitOff <= 7 => bitOff + log2mod <= 64
 
 	for k < nelems {

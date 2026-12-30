@@ -30,9 +30,6 @@ func crtPolyMACIFMA(acc, a, b *[D]int64, p, pinvNeg52 uint64)
 func nttForwardIFMA(c *[D]int64, tbl *nttFwdTable52)
 
 //go:noescape
-func nttForwardFromPolyIFMA(dst *[D]int64, src *Poly, tbl *nttFwdTable52)
-
-//go:noescape
 func polyToCRTNIFMA(dst *CRTPoly, src *Poly, tbls *[3]nttFwdTable52, nPrimes int, bound uint64) bool
 
 //go:noescape
