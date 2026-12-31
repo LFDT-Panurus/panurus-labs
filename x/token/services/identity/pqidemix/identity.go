@@ -379,17 +379,20 @@ func unmarshalSignatureInto(raw []byte, sig *Signature) error {
 // No pseudonym, presentation, or ephemeral public-key cache is kept here:
 // under Panurus's unlinkable model each pseudonym is used once and each
 // signature is expected to be verified once.
+const presVerifierClosedFlag int64 = 1 << 62
+
 type presVerifier struct {
 	ipk         []byte
 	ipkHash     [32]byte
 	allowedAlgs map[uint8]struct{}
 
-	// poolMu protects stmtCache, verifier, active, and closed transitions
-	poolMu    sync.Mutex
-	stmtCache *anoncreds.StmtCache
-	verifier  *anoncreds.Verifier
-	active    int
-	closed    atomic.Bool
+	// Lock-free refcount: bit 62 is presVerifierClosedFlag; lower bits hold
+	// the active borrower count. cleanupOnce releases stmtCache/verifier once
+	// closed and active reaches 0.
+	state       atomic.Int64
+	cleanupOnce sync.Once
+	stmtCache   *anoncreds.StmtCache
+	verifier    *anoncreds.Verifier
 }
 
 func newPresVerifier(ipk []byte, allowedAlgs []uint8) (*presVerifier, error) {
@@ -432,65 +435,46 @@ func (p *presVerifier) isAlgAllowed(algID uint8) bool {
 }
 
 func (p *presVerifier) isClosed() bool {
-	return p.closed.Load()
+	return p.state.Load()&presVerifierClosedFlag != 0
+}
+
+func (p *presVerifier) cleanup() {
+	p.cleanupOnce.Do(func() {
+		if p.verifier != nil {
+			p.verifier.Clear()
+			p.verifier = nil
+		}
+		if p.stmtCache != nil {
+			p.stmtCache.Clear()
+			p.stmtCache = nil
+		}
+	})
 }
 
 // Close releases the shared verifier and statement cache once all active
 // borrowers have exited. It is idempotent.
 func (p *presVerifier) Close() {
-	p.poolMu.Lock()
-	p.closed.Store(true)
-	var sc *anoncreds.StmtCache
-	var v *anoncreds.Verifier
-	if p.active == 0 {
-		sc = p.stmtCache
-		p.stmtCache = nil
-		v = p.verifier
-		p.verifier = nil
-	}
-	p.poolMu.Unlock()
-
-	if v != nil {
-		v.Clear()
-	}
-	if sc != nil {
-		sc.Clear()
+	prev := p.state.Or(presVerifierClosedFlag)
+	if prev&^presVerifierClosedFlag == 0 {
+		p.cleanup()
 	}
 }
 
 func (p *presVerifier) acquire() (*anoncreds.Verifier, *anoncreds.StmtCache, error) {
-	p.poolMu.Lock()
-	if p.closed.Load() {
-		p.poolMu.Unlock()
-
-		return nil, nil, errors.New("verifier closed")
+	for {
+		s := p.state.Load()
+		if s&presVerifierClosedFlag != 0 {
+			return nil, nil, errors.New("verifier closed")
+		}
+		if p.state.CompareAndSwap(s, s+1) {
+			return p.verifier, p.stmtCache, nil
+		}
 	}
-	p.active++
-	v := p.verifier
-	sc := p.stmtCache
-	p.poolMu.Unlock()
-
-	return v, sc, nil
 }
 
 func (p *presVerifier) release() {
-	p.poolMu.Lock()
-	p.active--
-	var sc *anoncreds.StmtCache
-	var v *anoncreds.Verifier
-	if p.closed.Load() && p.active == 0 {
-		sc = p.stmtCache
-		p.stmtCache = nil
-		v = p.verifier
-		p.verifier = nil
-	}
-	p.poolMu.Unlock()
-
-	if v != nil {
-		v.Clear()
-	}
-	if sc != nil {
-		sc.Clear()
+	if p.state.Add(-1) == presVerifierClosedFlag {
+		p.cleanup()
 	}
 }
 

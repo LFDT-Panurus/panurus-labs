@@ -87,6 +87,13 @@ var (
 	scsScratchFree []*scsSolverScratch
 )
 
+func drainSCSScratch() {
+	scsScratchMu.Lock()
+	clear(scsScratchFree)
+	scsScratchFree = nil
+	scsScratchMu.Unlock()
+}
+
 func getSCSScratch(nbWires, scsUsed int) *scsSolverScratch {
 	scsScratchMu.Lock()
 	var sc *scsSolverScratch

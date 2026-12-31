@@ -117,6 +117,13 @@ func HasLocalTree0(vk *VerifyingKey) bool {
 	return false
 }
 
+// DrainHyperPlonkProverPools releases slices retained in the global WHIR prover
+// pools so verifier-only processes (or benchmarks after fixture setup) do not pin
+// multi-gigabyte prover buffers in Go's live heap.
+func DrainHyperPlonkProverPools() {
+	hyperplonk.DrainProverPools()
+}
+
 // DisableMaskPool stops any background WHIR mask-refill goroutine attached to
 // pk. Used when a proving key is created transiently during verifier setup and
 // immediately discarded. It is a no-op for non-HyperPlonk backends.

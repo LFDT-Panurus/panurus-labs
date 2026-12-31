@@ -8,6 +8,7 @@ package ephem
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"runtime"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa44"
@@ -175,11 +176,32 @@ func mldsa44PubKeyFromSeed(seed []byte) ([]byte, error) {
 	return pk.Bytes(), nil
 }
 
+// prehashDomain domain-separates SHA-256 pre-hashed messages passed into
+// ML-DSA-65 / ML-DSA-44. Pre-hashing with SHA-256 leverages hardware SHA-NI /
+// ARMv8 SHA2 (~10x faster than scalar SHAKE256 on ~400 KiB TokenRequests) while
+// keeping the ML-DSA input fixed at 64 bytes (zero heap allocations).
+const prehashDomain = "pqidemix/ephem/sha256-prehash/v1"
+
+func prehashMsg(msg []byte) [len(prehashDomain) + sha256.Size]byte {
+	// Clear dirty AVX/AVX-512 upper register state (e.g. from circl's
+	// pk.Unpack or whir) before entering Go's legacy-SSE SHA-NI block
+	// routine, avoiding catastrophic AVX-to-SSE transition stalls on
+	// Intel x86-64 CPUs.
+	clearAVXState()
+	var out [len(prehashDomain) + sha256.Size]byte
+	copy(out[:], prehashDomain)
+	sum := sha256.Sum256(msg)
+	copy(out[len(prehashDomain):], sum[:])
+
+	return out
+}
+
 func mldsa65SignWithKeyTo(sk *mldsa65.PrivateKey, ctx, msg, dst []byte) error {
 	if len(dst) != mldsa65.SignatureSize {
 		return errors.Wrapf(ErrInvalidSignature, "ML-DSA-65 dst length %d != %d", len(dst), mldsa65.SignatureSize)
 	}
-	err := mldsa65.SignTo(sk, msg, ctx, true, dst)
+	ph := prehashMsg(msg)
+	err := mldsa65.SignTo(sk, ph[:], ctx, true, dst)
 	clearAVXState()
 	if err != nil {
 		return errors.Wrap(err, "ephem: ML-DSA-65 sign failed")
@@ -192,7 +214,8 @@ func mldsa44SignWithKeyTo(sk *mldsa44.PrivateKey, ctx, msg, dst []byte) error {
 	if len(dst) != mldsa44.SignatureSize {
 		return errors.Wrapf(ErrInvalidSignature, "ML-DSA-44 dst length %d != %d", len(dst), mldsa44.SignatureSize)
 	}
-	err := mldsa44.SignTo(sk, msg, ctx, true, dst)
+	ph := prehashMsg(msg)
+	err := mldsa44.SignTo(sk, ph[:], ctx, true, dst)
 	clearAVXState()
 	if err != nil {
 		return errors.Wrap(err, "ephem: ML-DSA-44 sign failed")
@@ -251,7 +274,8 @@ func mldsa65Verify(epk, ctx, msg, sig []byte) error {
 	pk := getMLDSA65PK()
 	defer putMLDSA65PK(pk)
 	pk.Unpack(&pkBuf)
-	ok := mldsa65.Verify(pk, msg, ctx, sig)
+	ph := prehashMsg(msg)
+	ok := mldsa65.Verify(pk, ph[:], ctx, sig)
 	clearAVXState()
 	if !ok {
 		return errors.Wrap(ErrInvalidSignature, "ML-DSA-65 verification failed")
@@ -272,7 +296,8 @@ func mldsa44Verify(epk, ctx, msg, sig []byte) error {
 	pk := getMLDSA44PK()
 	defer putMLDSA44PK(pk)
 	pk.Unpack(&pkBuf)
-	ok := mldsa44.Verify(pk, msg, ctx, sig)
+	ph := prehashMsg(msg)
+	ok := mldsa44.Verify(pk, ph[:], ctx, sig)
 	clearAVXState()
 	if !ok {
 		return errors.Wrap(ErrInvalidSignature, "ML-DSA-44 verification failed")

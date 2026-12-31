@@ -129,6 +129,14 @@ const (
 	securityBits = 128 // every round-by-round error ≤ 2^−128
 )
 
+// DrainProverPools releases slices retained in the global WHIR and SCS solver
+// prover pools so verifier-only processes do not pin multi-gigabyte prover
+// buffers in Go's live heap.
+func DrainProverPools() {
+	whir.DrainProverPools()
+	drainSCSScratch()
+}
+
 // Regime selects the proximity regime of WHIR (decision D2).
 type Regime = whir.Regime
 

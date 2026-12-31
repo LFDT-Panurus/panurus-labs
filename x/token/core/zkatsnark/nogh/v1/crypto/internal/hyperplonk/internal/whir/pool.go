@@ -84,6 +84,13 @@ func (l *frFreeList) put(s []fr.Element, limit int) bool {
 	return true
 }
 
+func (l *frFreeList) drain() {
+	l.mu.Lock()
+	clear(l.items)
+	l.items = nil
+	l.mu.Unlock()
+}
+
 type digestFreeList struct {
 	mu    sync.Mutex
 	items [][]Digest
@@ -117,6 +124,13 @@ func (l *digestFreeList) put(s []Digest, limit int) bool {
 	l.mu.Unlock()
 
 	return true
+}
+
+func (l *digestFreeList) drain() {
+	l.mu.Lock()
+	clear(l.items)
+	l.items = nil
+	l.mu.Unlock()
 }
 
 type saltFreeList struct {
@@ -167,6 +181,25 @@ var (
 
 func shardRetainLimit(b int) int {
 	return max(1, (retainLimit(b)+numPoolShards-1)/numPoolShards)
+}
+
+// DrainProverPools releases all slices retained in the prover-side WHIR free-lists
+// so verifier-only processes (or benchmarks after fixture generation) do not pin
+// multi-gigabyte prover buffers in Go's live heap. Secret slices are already wiped
+// on return to the pool.
+func DrainProverPools() {
+	for s := range maxPoolShards {
+		for b := minPoolLog; b <= maxPoolLog; b++ {
+			frRetained[s][b].drain()
+			publicFrRetained[s][b].drain()
+			digestRetained[s][b].drain()
+			saltRetained[s][b].drain()
+		}
+	}
+	proofArenaMu.Lock()
+	clear(proofArenaFree)
+	proofArenaFree = nil
+	proofArenaMu.Unlock()
 }
 
 // GetFrSlice returns a slice of length n from the size-bucketed pool when n is
@@ -339,6 +372,13 @@ func putSaltBuf(buf []byte, nbLeaves int) {
 		}
 		saltPools[b].Put(&buf)
 	}
+}
+
+func (l *saltFreeList) drain() {
+	l.mu.Lock()
+	clear(l.items)
+	l.items = nil
+	l.mu.Unlock()
 }
 
 var (

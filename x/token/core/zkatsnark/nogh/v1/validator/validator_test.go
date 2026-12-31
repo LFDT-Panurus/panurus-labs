@@ -8,6 +8,7 @@ package validator_test
 import (
 	"context"
 	cryptorand "crypto/rand"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -21,7 +22,6 @@ import (
 	drivermock "github.com/LFDT-Panurus/panurus/token/driver/mock"
 	"github.com/LFDT-Panurus/panurus/token/driver/protos-go/v1/request"
 	benchmark2 "github.com/LFDT-Panurus/panurus/token/services/benchmark"
-	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
 
 	mathlib "github.com/IBM/mathlib"
@@ -1164,10 +1164,6 @@ func TestIssueSignatureValidate_IssuerNotAuthorized(t *testing.T) {
 // package, and the benchmarks repeatedly call VerifyTokenRequestFromRaw on
 // them.
 
-// idemixTestdataPath points at the idemix MSP material shared with
-// zkatdlog/nogh/v1 (generic idemix fixtures, nothing zkatdlog-specific).
-const idemixTestdataPath = "../testutils/testdata"
-
 // testutilsConfigurations builds one testutils.SetupConfigurations per distinct
 // bit width selected by the benchmark cases (shared -bits and -curves flags)
 // and the proof system selected via -proof_system (default plonk).
@@ -1212,15 +1208,13 @@ func testutilsConfigurations(cases []benchmark2.TestCase) (map[uint64]*testutils
 	configs := make(map[uint64]*testutils.SetupConfigurations, len(curvesByBits))
 	for bits, curves := range curvesByBits {
 		cfg, err := testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
-			IdemixTestdataPath: idemixTestdataPath,
-			CurveIDs:           curves,
-			OwnerIdentityType:  idemixnym.IdentityType,
-			ProofSystem:        proofSystem,
-			CommitmentScheme:   hashFunction,
-			UseLookups:         *benchUseLookups,
-			NativeLookups:      *benchNativeLookups,
-			WHIRLogInvRate:     *benchWHIRLogInvRate,
-			MaxBits:            int(bits), // #nosec G115 -- bounded to 1..64 above
+			CurveIDs:         curves,
+			ProofSystem:      proofSystem,
+			CommitmentScheme: hashFunction,
+			UseLookups:       *benchUseLookups,
+			NativeLookups:    *benchNativeLookups,
+			WHIRLogInvRate:   *benchWHIRLogInvRate,
+			MaxBits:          int(bits), // #nosec G115 -- bounded to 1..64 above
 		})
 		if err != nil {
 			return nil, err
@@ -1251,7 +1245,16 @@ func newTestutilsEnv(configurations map[uint64]*testutils.SetupConfigurations, c
 		return nil, err
 	}
 
-	return testutils.NewTransferEnv(configuration, c.NumInputs, c.NumOutputs)
+	env, err := testutils.NewTransferEnv(configuration, c.NumInputs, c.NumOutputs)
+	if err != nil {
+		return nil, err
+	}
+	// Release retained prover-side WHIR pools created during fixture proving so
+	// verifier benchmarks do not pin multi-gigabyte prover buffers in heap_live.
+	backend.DrainHyperPlonkProverPools()
+	runtime.GC()
+
+	return env, nil
 }
 
 // BenchmarkValidatorTransfer benchmarks VerifyTokenRequestFromRaw on a
@@ -1351,9 +1354,7 @@ func TestValidator(t *testing.T) {
 	for _, curve := range []ecc.ID{ecc.BN254, ecc.BLS12_381} {
 		t.Run(curve.String(), func(t *testing.T) {
 			configurations, err := testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
-				IdemixTestdataPath: idemixTestdataPath,
-				CurveIDs:           []ecc.ID{curve},
-				OwnerIdentityType:  idemixnym.IdentityType,
+				CurveIDs: []ecc.ID{curve},
 			})
 			require.NoError(t, err)
 			configuration, err := configurations.GetSetupConfiguration(curve)

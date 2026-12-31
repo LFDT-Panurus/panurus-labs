@@ -4,8 +4,11 @@ Copyright IBM Corp. All Rights Reserved.
 SPDX-License-Identifier: Apache-2.0
 */
 
-// Package ephem provides ephemeral post-quantum digital signatures (FIPS 204
-// ML-DSA-65 and ML-DSA-44) for pqidemix spend authorization.
+// Package ephem provides ephemeral post-quantum digital signatures (ML-DSA-65
+// and ML-DSA-44) for pqidemix spend authorization. All sign and verify entry
+// points pre-hash messages with a domain-separated SHA-256 digest
+// ("pqidemix/ephem/sha256-prehash/v1" || SHA-256(msg)) before invoking ML-DSA
+// (non-standard wire format relative to raw FIPS 204 / HashML-DSA).
 package ephem
 
 import (
@@ -177,8 +180,9 @@ func NewSignerChecked(algID uint8, seed, expectedEPK []byte) (*Signer, error) {
 }
 
 // SignCheckedTo expands seed once, verifies that the derived public key matches
-// expectedEPK, writes a hedged FIPS 204 signature over msg with context ctx
-// directly into dst, and wipes the expanded private key before returning.
+// expectedEPK, writes a hedged ML-DSA signature over the domain-separated
+// SHA-256 pre-hash of msg with context ctx directly into dst, and wipes the
+// expanded private key before returning.
 func SignCheckedTo(algID uint8, seed, expectedEPK, ctx, msg, dst []byte) error {
 	if len(ctx) > MaxContextLen {
 		return errors.Wrapf(ErrInvalidContext, "len(ctx)=%d > %d", len(ctx), MaxContextLen)
@@ -251,7 +255,8 @@ func (p *ParsedPublicKey) Matches(algID uint8, epk []byte) bool {
 	return p != nil && p.algID == algID && bytes.Equal(p.raw, epk)
 }
 
-// Verify checks sig over msg with FIPS 204 context ctx under the parsed key.
+// Verify checks sig over the domain-separated SHA-256 pre-hash of msg with
+// context ctx under the parsed key.
 func (p *ParsedPublicKey) Verify(ctx, msg, sig []byte) error {
 	if p == nil {
 		return errors.Wrap(ErrInvalidKey, "ephem: nil parsed public key")
@@ -264,7 +269,8 @@ func (p *ParsedPublicKey) Verify(ctx, msg, sig []byte) error {
 		if len(sig) != mldsa65.SignatureSize {
 			return errors.Wrapf(ErrInvalidSignature, "ML-DSA-65 signature length %d != %d", len(sig), mldsa65.SignatureSize)
 		}
-		ok := mldsa65.Verify(p.pk65, msg, ctx, sig)
+		ph := prehashMsg(msg)
+		ok := mldsa65.Verify(p.pk65, ph[:], ctx, sig)
 		clearAVXState()
 		if !ok {
 			return errors.Wrap(ErrInvalidSignature, "ML-DSA-65 verification failed")
@@ -275,7 +281,8 @@ func (p *ParsedPublicKey) Verify(ctx, msg, sig []byte) error {
 		if len(sig) != mldsa44.SignatureSize {
 			return errors.Wrapf(ErrInvalidSignature, "ML-DSA-44 signature length %d != %d", len(sig), mldsa44.SignatureSize)
 		}
-		ok := mldsa44.Verify(p.pk44, msg, ctx, sig)
+		ph := prehashMsg(msg)
+		ok := mldsa44.Verify(p.pk44, ph[:], ctx, sig)
 		clearAVXState()
 		if !ok {
 			return errors.Wrap(ErrInvalidSignature, "ML-DSA-44 verification failed")
@@ -300,8 +307,8 @@ func PublicKeyFromSeed(algID uint8, seed []byte) ([]byte, error) {
 	}
 }
 
-// Sign expands seed, signs msg with FIPS 204 context ctx, and wipes the
-// expanded key before returning.
+// Sign expands seed, signs the domain-separated SHA-256 pre-hash of msg with
+// context ctx, and wipes the expanded key before returning.
 func Sign(algID uint8, seed []byte, ctx, msg []byte) ([]byte, error) {
 	if len(ctx) > MaxContextLen {
 		return nil, errors.Wrapf(ErrInvalidContext, "len(ctx)=%d > %d", len(ctx), MaxContextLen)
@@ -316,8 +323,8 @@ func Sign(algID uint8, seed []byte, ctx, msg []byte) ([]byte, error) {
 	}
 }
 
-// Verify checks that sig is a valid signature over msg with FIPS 204 context
-// ctx under public key epk for algorithm algID.
+// Verify checks that sig is a valid signature over the domain-separated SHA-256
+// pre-hash of msg with context ctx under public key epk for algorithm algID.
 func Verify(algID uint8, epk, ctx, msg, sig []byte) error {
 	if len(ctx) > MaxContextLen {
 		return errors.Wrapf(ErrInvalidContext, "len(ctx)=%d > %d", len(ctx), MaxContextLen)
@@ -366,8 +373,9 @@ func NewSigner(algID uint8, seed []byte) (*Signer, error) {
 	}
 }
 
-// SignTo signs msg with FIPS 204 context ctx using the cached expanded key,
-// writing the signature directly into dst (which must have length SigLen(algID)).
+// SignTo signs the domain-separated SHA-256 pre-hash of msg with context ctx
+// using the cached expanded key, writing the signature directly into dst
+// (which must have length SigLen(algID)).
 func (s *Signer) SignTo(ctx, msg, dst []byte) error {
 	if s == nil {
 		return ErrClosed
@@ -390,7 +398,8 @@ func (s *Signer) SignTo(ctx, msg, dst []byte) error {
 	}
 }
 
-// Sign signs msg with FIPS 204 context ctx using the cached expanded key.
+// Sign signs the domain-separated SHA-256 pre-hash of msg with context ctx
+// using the cached expanded key.
 func (s *Signer) Sign(ctx, msg []byte) ([]byte, error) {
 	if s == nil {
 		return nil, ErrClosed
