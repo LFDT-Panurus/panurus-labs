@@ -7,11 +7,9 @@ package pp_test
 
 import (
 	"bytes"
-	"math"
 	"strconv"
 	"testing"
 
-	mathlib "github.com/IBM/mathlib"
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/proto"
 	"github.com/stretchr/testify/require"
@@ -264,22 +262,22 @@ func TestPublicParams_Validate_NegativeMaxBits(t *testing.T) {
 	require.Error(t, p.Validate())
 }
 
-func TestPublicParams_Validate_EmptyIdemixKeys(t *testing.T) {
+func TestPublicParams_Validate_EmptyPQIdemixKeys(t *testing.T) {
 	p := defaultValidPP()
-	p.IdemixIssuerPublicKeys = nil
+	p.PQIdemixIssuerPublicKeys = nil
 	require.Error(t, p.Validate())
 }
 
-func TestPublicParams_Validate_NilIdemixKeyInSlice(t *testing.T) {
+func TestPublicParams_Validate_NilPQIdemixKeyInSlice(t *testing.T) {
 	p := defaultValidPP()
-	p.IdemixIssuerPublicKeys = []*pp.IdemixIssuerPublicKey{nil}
+	p.PQIdemixIssuerPublicKeys = []*pp.PQIdemixIssuerPublicKey{nil}
 	require.Error(t, p.Validate())
 }
 
-func TestPublicParams_Validate_EmptyIdemixPublicKey(t *testing.T) {
+func TestPublicParams_Validate_EmptyPQIdemixPublicKey(t *testing.T) {
 	p := defaultValidPP()
-	p.IdemixIssuerPublicKeys = []*pp.IdemixIssuerPublicKey{
-		{PublicKey: nil, Curve: mathlib.BN254},
+	p.PQIdemixIssuerPublicKeys = []*pp.PQIdemixIssuerPublicKey{
+		{PublicKey: nil},
 	}
 	require.Error(t, p.Validate())
 }
@@ -327,18 +325,6 @@ func TestPublicParams_DeserializePublicParams_RejectsTruncatedCurvesAndWrongIden
 		pb := &snarkpp.PublicParameters{}
 		require.NoError(t, proto.Unmarshal(container.Raw, pb))
 		pb.Curve = uint64(ecc.BLS12_381) + (1 << 16)
-		b, err := proto.Marshal(pb)
-		require.NoError(t, err)
-		wrapped, err := pp3.Marshal(&pp2.PublicParameters{Identifier: container.Identifier, Raw: b})
-		require.NoError(t, err)
-		_, err = pp.DeserializePublicParams(wrapped)
-		require.Error(t, err)
-	})
-
-	t.Run("idemix_curve_out_of_range", func(t *testing.T) {
-		pb := &snarkpp.PublicParameters{}
-		require.NoError(t, proto.Unmarshal(container.Raw, pb))
-		pb.IdemixIssuerPublicKeys[0].CurveId = math.MaxUint64
 		b, err := proto.Marshal(pb)
 		require.NoError(t, err)
 		wrapped, err := pp3.Marshal(&pp2.PublicParameters{Identifier: container.Identifier, Raw: b})

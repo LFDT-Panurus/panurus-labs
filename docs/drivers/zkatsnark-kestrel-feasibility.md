@@ -15,7 +15,7 @@
 3. **Mixed Performance at `zkatsnark` Scale ($M \approx 2^{17}\text{–}2^{21}$):** Kestrel's headline 38× prover speedup and 19.6× RAM advantage over WHIR occur at $M = 2^{28}$ (25.5 GiB WHIR codewords). At `zkatsnark`'s actual circuit sizes ($\mu = 12\text{–}17$), WHIR codewords fit in L3 cache and `zkatsnark`'s assembly kernels already deliver **45.6 ms** `W=1` / **210.9 ops/s** `W=32` proving and **~2.9 ms** `1t` ZK verification (**4,665 ops/s** full tx sweep / 4,679 ops/s isolated A/B, opt-in `r22`). Kestrel would cut proof sizes by **4×–12×** (~70–110 KiB under provable MSIS vs. ~435–627 KiB `Johnson` / ~1,001 KiB `UniqueDecoding` under WHIR), but at the cost of **3×–7× slower single-thread verification** (8.7–21.6 ms PCS-only) and **lower concurrent prover throughput**.
 4. **Where `2026-3585.pdf` *Is* Applicable:**
    - **Future large-scale ($M \ge 2^{24}$), non-ZK aggregation layers** (e.g., batching thousands of token proofs or post-quantum signature aggregation via Peregrine).
-   - **Standalone modular projection theorems (§3):** Directly applicable to lattice proofs in `x/token/services/identity/lazer` if they rely on heuristic dense $\mathrm{Bin}_1$ projections (note `2026-3585.pdf` Tables 5 & 7 benchmark `lazer-crypto` directly).
+   - **Standalone modular projection theorems (§3):** Evaluated for `x/token/services/identity/pqidemix` (which superseded `lazer`) in [PQIdemix Kestrel Feasibility](../services/identity-pqidemix-kestrel-feasibility.md).
 
 ---
 
@@ -167,4 +167,4 @@ Comparing measured `zkatsnark` results (`docs/drivers/zkatsnark-hyperplonk-optim
 | **1. Drop-in PCS swap in BN254 or Goldilocks HyperPlonk** | **Infeasible** (field/splitting incompatibility + no HVZK) | **Reject.** |
 | **2. New `hyperplonk-kestrel` backend over $q = 2^{64}-59$ for `ActionCircuit`** | **Research-grade** (must invent/prove HVZK, rewrite backend in Go or FFI Rust, accept 3×–7× slower `1t` verify) | **Defer.** Revisit only if a proven HVZK Kestrel variant is published *and* proof size (~70–110 KiB under provable MSIS) outweighs validator TPS. |
 | **3. Large-scale ($M \ge 2^{24}$) non-ZK aggregation / rollup / PQ sig aggregation (`Peregrine`)** | **High** (matches Kestrel's exact sweet spot: 58–65 KiB proofs, <1.3 GiB RAM, provable MSIS) | **Strong candidate** if Panurus adds a batch-aggregation or PQ signature-aggregation layer outside individual ZKAT transactions. |
-| **4. Adopting §3 CLT-free modular projections in `x/token/services/identity/lazer`** | **High** (drop-in theory/kernel for lattice proofs; Tables 5 & 7 benchmark `lazer-crypto`) | **Worth evaluating independently** of HyperPlonk if `lazer` uses heuristic dense $\mathrm{Bin}_1$ norm checks. |
+| **4. Adopting §3 CLT-free modular projections in `x/token/services/identity/pqidemix`** | Evaluated in [PQIdemix Kestrel Feasibility](../services/identity-pqidemix-kestrel-feasibility.md) | See the dedicated `pqidemix` analysis. |

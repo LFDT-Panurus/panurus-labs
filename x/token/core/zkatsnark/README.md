@@ -33,8 +33,9 @@ Status: **experimental**. Do not use it in production.
   (`make unit-tests-zkatsnark ZKATSNARK_SHARD=<validator|setup|crypto|prover|rest|all>`).
 - Panurus is not changed. Panurus `session.DefaultReceiveTimeout` (10 s) is shorter than in the
   pull request (30 s). Slow proving can exceed it.
-- The Panurus `zkatdlog` benchmark helper `LoadOwnerIdentityByType` that the pull request exports
-  is copied in `nogh/v1/testutils/owner_identity.go`. It can drift from Panurus.
+- Owner wallets natively use pure-Go `pqidemix` (`CGO_ENABLED=0`); legacy classical `idemix` /
+  `idemixnym` support is derived strictly from `PublicParams.LegacyDLogPublicParams` when
+  upgrading ZKAT-DLOG outputs.
 - The driver identifier and the protobuf package names can collide with the same driver, if
   Panurus later adds it.
 - Integration tests (NWO/FSC suites) are not part of this module.

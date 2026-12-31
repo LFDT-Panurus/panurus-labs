@@ -26,7 +26,7 @@ func TestAnyVerifierAndMatcher_EmptyFailsClosed(t *testing.T) {
 
 func TestDriverConstructors_NilGuards(t *testing.T) {
 	_, err := NewDeserializer(&pp.PublicParams{
-		IdemixIssuerPublicKeys: []*pp.IdemixIssuerPublicKey{nil},
+		PQIdemixIssuerPublicKeys: []*pp.PQIdemixIssuerPublicKey{nil},
 	})
 	require.Error(t, err)
 

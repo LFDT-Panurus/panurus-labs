@@ -40,7 +40,7 @@ tokengen gen fabtoken.v1 --auditors ./msp/auditor --issuers ./msp/issuer --outpu
 
 #### Generate Public Parameters for ZKAT-SNARK
 ```bash
-tokengen gen zkatsnark.v1 --idemix ./msp/idemix --issuers ./msp/issuer --auditors ./msp/auditor \
+tokengen gen zkatsnark.v1 --pqidemix ./msp/pqidemix --issuers ./msp/issuer --auditors ./msp/auditor \
   --proof-system plonk --curve bn254 --bits 64 --output ./params
 ```
 

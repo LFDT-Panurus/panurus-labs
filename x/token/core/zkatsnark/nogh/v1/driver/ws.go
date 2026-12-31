@@ -82,29 +82,39 @@ func (d *BaseWalletServiceFactory) NewWalletService(
 	)
 	roleFactory.SetSignerRouter(signerRouter)
 
-	kmps := make([]membership.KeyManagerProvider, 0, len(ppp.IdemixIssuerPublicKeys)+len(ppp.PQIdemixIssuerPublicKeys)+1)
-	for i, key := range ppp.IdemixIssuerPublicKeys {
-		if key == nil {
-			return nil, errors.Errorf("nil idemix issuer public key at index [%d]", i)
-		}
-		idemixKeyStore, err := msp2.NewKeyStore(key.Curve, baseKeyStore)
-		if err != nil {
-			return nil, errors.Wrapf(err, "failed to instantiate idemix key store")
-		}
-		kmp := idemixnym.NewKeyManagerProvider(
-			key.PublicKey,
-			key.Curve,
-			idemixKeyStore,
-			ignoreRemote,
-			identityDB,
-		)
-		kmps = append(kmps, kmp)
-	}
+	kmps := make([]membership.KeyManagerProvider, 0, len(ppp.PQIdemixIssuerPublicKeys)+1)
 	for i, key := range ppp.PQIdemixIssuerPublicKeys {
 		if key == nil {
 			return nil, errors.Errorf("nil pqidemix issuer public key at index [%d]", i)
 		}
 		kmps = append(kmps, pqidemix.NewKeyManagerProvider(key.PublicKey, baseKeyStore, identityDB, identityConfig, ignoreRemote))
+	}
+	// Register legacy classical idemixnym key manager providers ONLY when
+	// ZKAT-DLOG migration is configured, deriving keys from the embedded
+	// ZKAT-DLOG public parameters so existing ZKAT-DLOG owners can sign
+	// upgrade transactions.
+	if len(ppp.LegacyDLogPublicParams) != 0 {
+		legacy, err := ppp.LegacyDLog()
+		if err != nil {
+			return nil, errors.Wrap(err, "failed parsing legacy ZKAT-DLOG public parameters")
+		}
+		for i, key := range legacy.PP.IdemixIssuerPublicKeys {
+			if key == nil {
+				return nil, errors.Errorf("nil legacy idemix issuer public key at index [%d]", i)
+			}
+			idemixKeyStore, err := msp2.NewKeyStore(key.Curve, baseKeyStore)
+			if err != nil {
+				return nil, errors.Wrapf(err, "failed to instantiate legacy idemix key store")
+			}
+			kmp := idemixnym.NewKeyManagerProvider(
+				key.PublicKey,
+				key.Curve,
+				idemixKeyStore,
+				ignoreRemote,
+				identityDB,
+			)
+			kmps = append(kmps, kmp)
+		}
 	}
 	keyStore := x509.NewKeyStore(baseKeyStore)
 	kmps = append(kmps, x509.NewKeyManagerProvider(identityConfig, keyStore, ignoreRemote))

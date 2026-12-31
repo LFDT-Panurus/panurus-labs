@@ -68,9 +68,7 @@ type GenerateOptions struct {
 	// It must not exceed MaxBits, otherwise quantities accepted by the
 	// token layer could not be proven by the circuits.
 	Precision uint64
-	// IdemixIssuerPublicKeys lists the idemix issuer public keys. At least one is required.
-	IdemixIssuerPublicKeys []*pp.IdemixIssuerPublicKey
-	// PQIdemixIssuerPublicKeys lists the pqidemix (post-quantum) issuer public keys. Optional.
+	// PQIdemixIssuerPublicKeys lists the pqidemix (post-quantum) issuer public keys. At least one is required.
 	PQIdemixIssuerPublicKeys []*pp.PQIdemixIssuerPublicKey
 	// Issuers lists the identities allowed to issue tokens. Empty means open-policy mode.
 	Issuers []driver.Identity
@@ -130,10 +128,9 @@ func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 		p.PrecisionValue = opts.Precision
 	}
 
-	if len(opts.IdemixIssuerPublicKeys) == 0 {
-		return nil, errors.New("setup: at least one idemix issuer public key is required")
+	if len(opts.PQIdemixIssuerPublicKeys) == 0 {
+		return nil, errors.New("setup: at least one pqidemix issuer public key is required")
 	}
-	p.IdemixIssuerPublicKeys = opts.IdemixIssuerPublicKeys
 	p.PQIdemixIssuerPublicKeys = opts.PQIdemixIssuerPublicKeys
 	p.IssuerIdentities = opts.Issuers
 	p.AuditorIdentities = opts.Auditors

@@ -15,6 +15,7 @@ import (
 
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/cmd/tokengen/cobra/pp/zkatsnarkv1"
 	zkatsnarkpp "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ca"
 	"github.com/LFDT-Panurus/panurus/cmd/tokengen/cobra/pp/common"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/crypto/fabtokenv1"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/crypto/zkatdlognoghv1"
@@ -384,10 +385,15 @@ func TestZKATSNARKGenUpdatePrint(t *testing.T) {
 	gt.Expect(err).NotTo(HaveOccurred())
 	defer gexec.CleanupBuildArtifacts()
 
+	pqDir := t.TempDir()
+	sk, pk, err := ca.NewIssuerKey()
+	gt.Expect(err).NotTo(HaveOccurred())
+	gt.Expect(ca.WriteIssuerKeys(pqDir, sk, pk)).To(Succeed())
+
 	genOutput := t.TempDir()
 	testGenRun(gt, tokengen, []string{
 		"gen", zkatsnarkv1.DriverIdentifier,
-		"--idemix", "./testdata/idemix",
+		"--pqidemix", pqDir,
 		"--issuers", "./testdata/issuers/msp",
 		"--auditors", "./testdata/auditors/msp",
 		"--proof-system", "plonk",
@@ -419,7 +425,7 @@ func TestZKATSNARKGenUpdatePrint(t *testing.T) {
 
 	testGenRunWithError(gt, tokengen, []string{
 		"gen", zkatsnarkv1.DriverIdentifier,
-		"--idemix", "./testdata/idemix",
+		"--pqidemix", pqDir,
 		"--proof-system", "foo",
 		"--output", t.TempDir(),
 	}, "unsupported proof system [foo]")

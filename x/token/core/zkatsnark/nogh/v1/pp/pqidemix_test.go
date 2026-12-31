@@ -19,7 +19,7 @@ func TestPublicParams_Validate_PQIdemixKeys(t *testing.T) {
 		keys    []*pp.PQIdemixIssuerPublicKey
 		wantErr bool
 	}{
-		{"none is valid", nil, false},
+		{"none is invalid", nil, true},
 		{"valid", []*pp.PQIdemixIssuerPublicKey{{PublicKey: []byte{1}}}, false},
 		{"nil entry", []*pp.PQIdemixIssuerPublicKey{nil}, true},
 		{"empty key", []*pp.PQIdemixIssuerPublicKey{{PublicKey: nil}}, true},
@@ -48,10 +48,11 @@ func TestPublicParams_PQIdemixKeys_RoundTrip(t *testing.T) {
 	require.Equal(t, p.PQIdemixIssuerPublicKeys, got.PQIdemixIssuerPublicKeys)
 }
 
-func TestPublicParams_PQIdemixKeys_AbsentRoundTrip(t *testing.T) {
-	raw, err := defaultValidPP().Serialize()
+func TestPublicParams_PQIdemixKeys_DefaultRoundTrip(t *testing.T) {
+	p := defaultValidPP()
+	raw, err := p.Serialize()
 	require.NoError(t, err)
 	got, err := pp.DeserializePublicParams(raw)
 	require.NoError(t, err)
-	require.Empty(t, got.PQIdemixIssuerPublicKeys)
+	require.Equal(t, p.PQIdemixIssuerPublicKeys, got.PQIdemixIssuerPublicKeys)
 }

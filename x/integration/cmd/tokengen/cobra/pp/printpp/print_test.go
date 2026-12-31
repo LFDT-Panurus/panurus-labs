@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/cmd/tokengen/cobra/pp/zkatsnarkv1"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ca"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -74,14 +75,18 @@ func TestPrint(t *testing.T) {
 
 	t.Run("success_zkatsnark", func(t *testing.T) {
 		out := t.TempDir()
+		pqDir := t.TempDir()
+		sk, pk, err := ca.NewIssuerKey()
+		require.NoError(t, err)
+		require.NoError(t, ca.WriteIssuerKeys(pqDir, sk, pk))
 		testdata := filepath.Join(wd, "..", "..", "..", "testdata")
-		_, err := zkatsnarkv1.Gen(&zkatsnarkv1.GeneratorArgs{
-			IdemixMSPDirs: []string{filepath.Join(testdata, "idemix")},
-			Issuers:       []string{filepath.Join(testdata, "issuers", "msp")},
-			OutputDir:     out,
-			ProofSystem:   "plonkfri",
-			Curve:         "bn254",
-			MaxBits:       8,
+		_, err = zkatsnarkv1.Gen(&zkatsnarkv1.GeneratorArgs{
+			PQIdemixMSPDirs: []string{pqDir},
+			Issuers:         []string{filepath.Join(testdata, "issuers", "msp")},
+			OutputDir:       out,
+			ProofSystem:     "plonkfri",
+			Curve:           "bn254",
+			MaxBits:         8,
 		})
 		require.NoError(t, err)
 

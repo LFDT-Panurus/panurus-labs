@@ -9,11 +9,8 @@ package zkatsnarkv1
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"strconv"
 
-	"github.com/IBM/idemix/msp"
-	math3 "github.com/IBM/mathlib"
 	zkatsnarkcrypto "github.com/LFDT-Panurus/panurus-labs/x/integration/nwo/token/generators/crypto/zkatsnarkv1"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
@@ -21,7 +18,6 @@ import (
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/crypto/zkatdlognoghv1"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/topology"
-	dlogsetup "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/setup"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509"
@@ -50,20 +46,10 @@ func (d *ZkatsnarkPublicParamsGenerator) Generate(tms *topology.TMS, wallets *to
 	if len(args) != 2 {
 		return nil, errors.Errorf("invalid number of arguments, expected 2, got %d", len(args))
 	}
-	// first argument is the idemix root path
+	// first argument is the idemix root path (used to locate the sibling pqidemix CA directory)
 	idemixRootPath, ok := args[0].(string)
 	if !ok {
 		return nil, errors.Errorf("invalid argument type, expected string, got %T", args[0])
-	}
-	path := filepath.Join(idemixRootPath, msp.IdemixConfigDirMsp, msp.IdemixConfigFileIssuerPublicKey)
-	ipkBytes, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-
-	curveID := math3.BN254
-	if zkatsnarkcrypto.IsAries(tms) {
-		curveID = math3.BLS12_381_BBS_GURVY
 	}
 
 	// second argument is the max bit length of token values
@@ -127,21 +113,11 @@ func (d *ZkatsnarkPublicParamsGenerator) Generate(tms *topology.TMS, wallets *to
 		}
 	}
 
-	var pqidemixKeys []*pp.PQIdemixIssuerPublicKey
-	if zkatsnarkcrypto.IsPQIdemixOwners(tms) {
-		_, pqidemixIPK, err := pqidemix.ReadIssuerKeys(zkatsnarkcrypto.PQIdemixCADir(idemixRootPath))
-		if err != nil {
-			return nil, errors.Wrapf(err, "failed to read the pqidemix issuer keys")
-		}
-		pqidemixKeys = append(pqidemixKeys, &pp.PQIdemixIssuerPublicKey{PublicKey: pqidemixIPK})
+	_, pqidemixIPK, err := pqidemix.ReadIssuerKeys(zkatsnarkcrypto.PQIdemixCADir(idemixRootPath))
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to read the pqidemix issuer keys")
 	}
-
-	idemixKeys := []*pp.IdemixIssuerPublicKey{
-		{
-			PublicKey: ipkBytes,
-			Curve:     curveID,
-		},
-	}
+	pqidemixKeys := []*pp.PQIdemixIssuerPublicKey{{PublicKey: pqidemixIPK}}
 
 	var legacyDLogRaw []byte
 	if zkatsnarkcrypto.IsLegacyDLog(tms) {
@@ -164,27 +140,12 @@ func (d *ZkatsnarkPublicParamsGenerator) Generate(tms *topology.TMS, wallets *to
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed reading legacy ZKAT-DLOG public parameters for TMS [%s]", dlogTMS.ID())
 		}
-		legacyPP, err := dlogsetup.NewPublicParamsFromBytes(legacyDLogRaw, dlogsetup.DLogNoGHDriverName, dlogsetup.ProtocolV1)
-		if err != nil {
-			return nil, errors.Wrap(err, "failed deserializing legacy ZKAT-DLOG public parameters")
-		}
-		// Include the legacy ZKAT-DLOG idemix issuer keys first so existing
-		// ZKAT-DLOG owner credentials continue to verify and sign after the switch.
-		legacyIdemix := make([]*pp.IdemixIssuerPublicKey, 0, len(legacyPP.IdemixIssuerPublicKeys)+len(idemixKeys))
-		for _, k := range legacyPP.IdemixIssuerPublicKeys {
-			legacyIdemix = append(legacyIdemix, &pp.IdemixIssuerPublicKey{
-				PublicKey: k.PublicKey,
-				Curve:     k.Curve,
-			})
-		}
-		idemixKeys = append(legacyIdemix, idemixKeys...)
 	}
 
 	// Build, validate and set up the public parameters (circuit keys included).
 	params, err := setup.GeneratePublicParams(setup.GenerateOptions{
 		Version:                  d.DriverVersion,
 		MaxBits:                  int(bits),
-		IdemixIssuerPublicKeys:   idemixKeys,
 		PQIdemixIssuerPublicKeys: pqidemixKeys,
 		Issuers:                  issuers,
 		Auditors:                 auditors,

@@ -28,7 +28,6 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	"github.com/LFDT-Panurus/panurus/token/driver/mock"
 	benchmark2 "github.com/LFDT-Panurus/panurus/token/services/benchmark"
-	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/LFDT-Panurus/panurus/token/token"
 )
@@ -130,15 +129,13 @@ func transferBenchmarkConfigurations(cases []benchmark2.TestCase) (map[uint64]*t
 	configs := make(map[uint64]*testutils.SetupConfigurations, len(curvesByBits))
 	for bits, curves := range curvesByBits {
 		cfg, err := testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
-			IdemixTestdataPath: idemixTestdataPath,
-			CurveIDs:           curves,
-			OwnerIdentityType:  idemixnym.IdentityType,
-			ProofSystem:        proofSystem,
-			CommitmentScheme:   hashFunction,
-			UseLookups:         *benchUseLookups,
-			NativeLookups:      *benchNativeLookups,
-			WHIRLogInvRate:     *benchWHIRLogInvRate,
-			MaxBits:            int(bits), // #nosec G115 -- bounded to 1..64 above
+			CurveIDs:         curves,
+			ProofSystem:      proofSystem,
+			CommitmentScheme: hashFunction,
+			UseLookups:       *benchUseLookups,
+			NativeLookups:    *benchNativeLookups,
+			WHIRLogInvRate:   *benchWHIRLogInvRate,
+			MaxBits:          int(bits), // #nosec G115 -- bounded to 1..64 above
 		})
 		if err != nil {
 			return nil, err

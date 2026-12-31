@@ -41,7 +41,6 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/driver"
-	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 )
 
 //go:generate go run .
@@ -74,13 +73,7 @@ var configs = []config{
 func main() {
 	out := flag.String("out", "..", "directory the configuration directories are written to")
 	only := flag.String("configs", "", "comma-separated configuration names to regenerate (default: all)")
-	// from regression/testdata/generator, the repository root is 9 levels up
-	idemix := flag.String("idemix", "../../../testutils/testdata", "idemix testdata directory")
 	flag.Parse()
-
-	if fi, err := os.Stat(*idemix); err != nil || !fi.IsDir() {
-		log.Fatalf("idemix testdata directory [%s] not found, run from regression/testdata/generator or pass -idemix: %v", *idemix, err)
-	}
 
 	var selected []string
 	if *only != "" {
@@ -90,20 +83,18 @@ func main() {
 		if selected != nil && !slices.Contains(selected, c.Name()) {
 			continue
 		}
-		if err := generate(c, *idemix, filepath.Join(*out, c.Name())); err != nil {
+		if err := generate(c, filepath.Join(*out, c.Name())); err != nil {
 			log.Fatalf("generating [%s]: %v", c.Name(), err)
 		}
 	}
 }
 
-func generate(c config, idemixPath, dir string) error {
+func generate(c config, dir string) error {
 	log.Printf("generating [%s]...", c.Name())
 	configurations, err := testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
-		IdemixTestdataPath: idemixPath,
-		CurveIDs:           []ecc.ID{c.Curve},
-		OwnerIdentityType:  idemixnym.IdentityType,
-		ProofSystem:        c.ProofSystem,
-		MaxBits:            c.MaxBits,
+		CurveIDs:    []ecc.ID{c.Curve},
+		ProofSystem: c.ProofSystem,
+		MaxBits:     c.MaxBits,
 	})
 	if err != nil {
 		return errors.Wrap(err, "setup")

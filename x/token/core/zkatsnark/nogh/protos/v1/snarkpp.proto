@@ -12,15 +12,6 @@ import "common.proto";
 
 option go_package = "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/protos-go/v1/pp";
 
-// IdemixIssuerPublicKey contains the public key and curve of an Idemix issuer.
-// This is used for pseudonymous owner identities in the wallet service.
-message IdemixIssuerPublicKey {
-  // public_key is the serialized Idemix issuer public key
-  bytes public_key = 1;
-  // curve_id is the mathlib curve identifier (e.g., BN254)
-  uint64 curve_id = 2;
-}
-
 // PQIdemixIssuerPublicKey contains the public key of a post-quantum pqidemix issuer.
 // This is used for pseudonymous owner identities in the wallet service.
 message PQIdemixIssuerPublicKey {
@@ -59,9 +50,8 @@ message PublicParameters {
   bytes vk_migration = 11;
   // max_bits bounds the token value field inside ActionCircuit's range check
   uint32 max_bits = 12;
-  // idemix_issuer_public_keys lists Idemix issuer public keys for anonymous credentials.
-  // Wallets should prefer keys with lower array indices.
-  repeated IdemixIssuerPublicKey idemix_issuer_public_keys = 13;
+  reserved 13;
+  reserved "idemix_issuer_public_keys";
   // extra_params carries any additional parameters not covered by the named accessors
   map<string, bytes> extra_params = 14;
   // legacy_dlog_public_params are the serialized ZKAT-DLOG (zkatdlognogh v1)

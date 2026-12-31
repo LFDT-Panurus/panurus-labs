@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"math"
 
-	mathlib "github.com/IBM/mathlib"
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/proto"
@@ -40,13 +39,6 @@ import (
 // thing that mechanically guarantees this struct stays a valid
 // driver.PublicParameters as the interface or this struct evolves.
 var _ driver.PublicParameters = (*PublicParams)(nil)
-
-// IdemixIssuerPublicKey contains the public key and curve of an Idemix issuer.
-// This is used for pseudonymous owner identities in the wallet service.
-type IdemixIssuerPublicKey struct {
-	PublicKey []byte
-	Curve     mathlib.CurveID
-}
 
 // PQIdemixIssuerPublicKey contains the public key of a post-quantum pqidemix issuer.
 // This is used for pseudonymous owner identities in the wallet service.
@@ -142,16 +134,11 @@ type PublicParams struct {
 	// fresh setup and new keys. Defaults to 64.
 	MaxBits int
 
-	// ── Idemix identity keys ──────────────────────────────────────────────
-
-	// IdemixIssuerPublicKeys lists the Idemix issuer public keys used for
-	// pseudonymous owner identities. Wallets prefer keys earlier in the
-	// slice.
-	IdemixIssuerPublicKeys []*IdemixIssuerPublicKey
+	// ── PQIdemix identity keys ────────────────────────────────────────────
 
 	// PQIdemixIssuerPublicKeys lists the pqidemix (post-quantum) issuer public keys
-	// used for pseudonymous owner identities. Optional. Wallets prefer keys
-	// earlier in the slice.
+	// used for pseudonymous owner identities. At least one is required. Wallets
+	// prefer keys earlier in the slice.
 	PQIdemixIssuerPublicKeys []*PQIdemixIssuerPublicKey
 
 	// ── Driver-specific extras ─────────────────────────────────────────────
@@ -280,16 +267,6 @@ func (pp *PublicParams) Serialize() ([]byte, error) {
 		issuers[i] = &protosv1.Identity{Raw: id}
 	}
 
-	idemixKeys := make([]*snarkpp.IdemixIssuerPublicKey, len(pp.IdemixIssuerPublicKeys))
-	for i, key := range pp.IdemixIssuerPublicKeys {
-		if key != nil {
-			idemixKeys[i] = &snarkpp.IdemixIssuerPublicKey{
-				PublicKey: key.PublicKey,
-				CurveId:   uint64(key.Curve), // #nosec G115
-			}
-		}
-	}
-
 	pqidemixKeys := make([]*snarkpp.PQIdemixIssuerPublicKey, len(pp.PQIdemixIssuerPublicKeys))
 	for i, key := range pp.PQIdemixIssuerPublicKeys {
 		if key != nil {
@@ -331,7 +308,6 @@ func (pp *PublicParams) Serialize() ([]byte, error) {
 		VkMigration:              pp.VKMigration,
 		PlonkSrs:                 pp.PlonkSRS,
 		MaxBits:                  uint32(pp.MaxBits), // #nosec G115
-		IdemixIssuerPublicKeys:   idemixKeys,
 		ExtraParams:              pp.ExtraParams,
 		LegacyDlogPublicParams:   pp.LegacyDLogPublicParams,
 		PqidemixIssuerPublicKeys: pqidemixKeys,
@@ -384,19 +360,6 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 		return nil, errors.New("pp: non-canonical wire encoding: default WHIRLogInvRate 3 must be omitted (0) on the wire")
 	}
 
-	idemixKeys := make([]*IdemixIssuerPublicKey, len(pb.IdemixIssuerPublicKeys))
-	for i, key := range pb.IdemixIssuerPublicKeys {
-		if key != nil {
-			if key.CurveId >= uint64(len(mathlib.Curves)) {
-				return nil, errors.Errorf("pp: idemix issuer public key at index %d has unsupported curve id %d", i, key.CurveId)
-			}
-			idemixKeys[i] = &IdemixIssuerPublicKey{
-				PublicKey: key.PublicKey,
-				Curve:     mathlib.CurveID(key.CurveId), // #nosec G115 -- bounds-checked above against len(mathlib.Curves)
-			}
-		}
-	}
-
 	pqidemixKeys := make([]*PQIdemixIssuerPublicKey, len(pb.PqidemixIssuerPublicKeys))
 	for i, key := range pb.PqidemixIssuerPublicKeys {
 		if key != nil {
@@ -427,7 +390,6 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 		VKMigration:              pb.VkMigration,
 		PlonkSRS:                 pb.PlonkSrs,
 		MaxBits:                  int(pb.MaxBits), // #nosec G115
-		IdemixIssuerPublicKeys:   idemixKeys,
 		PQIdemixIssuerPublicKeys: pqidemixKeys,
 		ExtraParams:              pb.ExtraParams,
 		LegacyDLogPublicParams:   pb.LegacyDlogPublicParams,
@@ -506,21 +468,9 @@ func (pp *PublicParams) Validate() error {
 	if pp.MaxBits > params.MaxAllowedBits {
 		return errors.Errorf("pp: MaxBits must be at most %d, got %d", params.MaxAllowedBits, pp.MaxBits)
 	}
-	if len(pp.IdemixIssuerPublicKeys) == 0 {
-		return errors.New("pp: expected at least one idemix issuer public key")
+	if len(pp.PQIdemixIssuerPublicKeys) == 0 {
+		return errors.New("pp: expected at least one pqidemix issuer public key")
 	}
-	for i, key := range pp.IdemixIssuerPublicKeys {
-		if key == nil {
-			return errors.Errorf("pp: idemix issuer public key at index %d is nil", i)
-		}
-		if len(key.PublicKey) == 0 {
-			return errors.Errorf("pp: idemix issuer public key at index %d has empty public key", i)
-		}
-		if key.Curve < 0 || int(key.Curve) >= len(mathlib.Curves) {
-			return errors.Errorf("pp: idemix issuer public key at index %d has unsupported curve %d", i, key.Curve)
-		}
-	}
-
 	for i, key := range pp.PQIdemixIssuerPublicKeys {
 		if key == nil {
 			return errors.Errorf("pp: pqidemix issuer public key at index %d is nil", i)
@@ -568,10 +518,9 @@ func DefaultPublicParams() *PublicParams {
 		GraphHidingEnabled: false,
 		CertifierID:        "",
 		PrecisionValue:     64,
-		IdemixIssuerPublicKeys: []*IdemixIssuerPublicKey{
+		PQIdemixIssuerPublicKeys: []*PQIdemixIssuerPublicKey{
 			{
-				PublicKey: []byte("dummy-idemix-pk"),
-				Curve:     mathlib.BN254,
+				PublicKey: []byte("dummy-pqidemix-pk"),
 			},
 		},
 	}

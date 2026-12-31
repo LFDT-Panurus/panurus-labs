@@ -21,7 +21,6 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	"github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/issue"
 	drivermock "github.com/LFDT-Panurus/panurus/token/driver/mock"
-	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
 )
 
@@ -41,10 +40,8 @@ func upgradeConfiguration(t *testing.T, curve ecc.ID, maxBits int) *testutils.Se
 		return c
 	}
 	configurations, err := testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
-		IdemixTestdataPath: idemixTestdataPath,
-		CurveIDs:           []ecc.ID{curve},
-		OwnerIdentityType:  idemixnym.IdentityType,
-		MaxBits:            maxBits,
+		CurveIDs: []ecc.ID{curve},
+		MaxBits:  maxBits,
 	})
 	require.NoError(t, err)
 	configuration, err := configurations.GetSetupConfiguration(curve)
@@ -227,9 +224,7 @@ func TestIssueUpgrade_Rejections(t *testing.T) {
 // it could burn other owners' tokens and re-mint their value to itself.
 func TestIssueUpgrade_OpenPolicy(t *testing.T) {
 	configurations, err := testutils.NewOpenIssuerPolicySetupConfigurations(testutils.SetupParams{
-		IdemixTestdataPath: idemixTestdataPath,
-		CurveIDs:           []ecc.ID{ecc.BN254},
-		OwnerIdentityType:  idemixnym.IdentityType,
+		CurveIDs: []ecc.ID{ecc.BN254},
 	})
 	require.NoError(t, err)
 	configuration, err := configurations.GetSetupConfiguration(ecc.BN254)

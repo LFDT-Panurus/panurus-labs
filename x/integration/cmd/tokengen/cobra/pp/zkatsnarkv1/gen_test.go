@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	math3 "github.com/IBM/mathlib"
 	zkatsnark "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/driver"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus/cmd/tokengen/cobra/pp/common"
@@ -39,7 +38,7 @@ func TestCmd(t *testing.T) {
 	})
 
 	t.Run("invalid_proof_system", func(t *testing.T) {
-		cmd.SetArgs([]string{"--idemix", idemixDir, "--proof-system", "foo", "--output", t.TempDir()})
+		cmd.SetArgs([]string{"--pqidemix", pqidemixDir, "--proof-system", "foo", "--output", t.TempDir()})
 		err := cmd.Execute()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported proof system")
@@ -48,7 +47,7 @@ func TestCmd(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		out := t.TempDir()
 		cmd.SetArgs([]string{
-			"--idemix", idemixDir, "--issuers", issuerDir, "--auditors", auditorDir,
+			"--pqidemix", pqidemixDir, "--issuers", issuerDir, "--auditors", auditorDir,
 			"--proof-system", "plonk", "--curve", "bn254", "--bits", "8", "--output", out,
 		})
 		require.NoError(t, cmd.Execute())
@@ -66,8 +65,6 @@ func TestGen(t *testing.T) {
 	issuerID, err := common.GetX509Identity(issuerDir)
 	require.NoError(t, err)
 	auditorID, err := common.GetX509Identity(auditorDir)
-	require.NoError(t, err)
-	ipk, err := os.ReadFile(filepath.Join(idemixDir, "msp", "IssuerPublicKey"))
 	require.NoError(t, err)
 
 	for _, ps := range []string{"plonk", "plonkfri", "hyperplonk"} {
@@ -96,9 +93,8 @@ func TestGen(t *testing.T) {
 			assert.Equal(t, uint64(8), p.PrecisionValue)
 			assert.Equal(t, []driver.Identity{issuerID}, p.Issuers())
 			assert.Equal(t, []driver.Identity{auditorID}, p.Auditors())
-			require.Len(t, p.IdemixIssuerPublicKeys, 1)
-			assert.Equal(t, ipk, p.IdemixIssuerPublicKeys[0].PublicKey)
-			assert.Equal(t, math3.BN254, p.IdemixIssuerPublicKeys[0].Curve)
+			require.Len(t, p.PQIdemixIssuerPublicKeys, 1)
+			assert.Equal(t, pqidemixPK, p.PQIdemixIssuerPublicKeys[0].PublicKey)
 			if ps == "plonk" {
 				assert.NotEmpty(t, p.PlonkSRS)
 			} else {
@@ -107,12 +103,11 @@ func TestGen(t *testing.T) {
 		})
 	}
 
-	t.Run("success_aries_multi_idemix_version_extras_precision", func(t *testing.T) {
+	t.Run("success_multi_pqidemix_version_extras_precision", func(t *testing.T) {
 		out := t.TempDir()
 		args := fastArgs(out)
-		args.Aries = true
 		args.CommitmentScheme = "mimc"
-		args.IdemixMSPDirs = []string{idemixDir, idemixDir}
+		args.PQIdemixMSPDirs = []string{pqidemixDir, pqidemixDir}
 		args.Version = 2
 		args.Precision = 6
 		args.Extras = []string{"f1=" + filepath.Join(extrasDir, "f1.txt")}
@@ -124,9 +119,9 @@ func TestGen(t *testing.T) {
 		assert.Equal(t, driver.TokenDriverVersion(2), p.SchemeVersion)
 		assert.Equal(t, "mimc", p.CommitmentScheme)
 		assert.Equal(t, uint64(6), p.PrecisionValue)
-		require.Len(t, p.IdemixIssuerPublicKeys, 2)
-		for _, k := range p.IdemixIssuerPublicKeys {
-			assert.Equal(t, math3.BLS12_381_BBS_GURVY, k.Curve)
+		require.Len(t, p.PQIdemixIssuerPublicKeys, 2)
+		for _, k := range p.PQIdemixIssuerPublicKeys {
+			assert.Equal(t, pqidemixPK, k.PublicKey)
 		}
 		f1, err := os.ReadFile(filepath.Join(extrasDir, "f1.txt"))
 		require.NoError(t, err)
@@ -158,8 +153,8 @@ func TestGen(t *testing.T) {
 		mutate func(*GeneratorArgs)
 		msg    string
 	}{
-		{"nil_idemix", func(a *GeneratorArgs) { a.IdemixMSPDirs = nil }, "at least one idemix msp dir"},
-		{"missing_idemix", func(a *GeneratorArgs) { a.IdemixMSPDirs = []string{"/nonexistent"} }, "failed to load issuer public key"},
+		{"nil_pqidemix", func(a *GeneratorArgs) { a.PQIdemixMSPDirs = nil }, "at least one pqidemix issuer dir"},
+		{"missing_pqidemix", func(a *GeneratorArgs) { a.PQIdemixMSPDirs = []string{"/nonexistent"} }, "failed to read pqidemix issuer public key"},
 		{"bad_issuer", func(a *GeneratorArgs) { a.Issuers = []string{"/nonexistent"} }, "failed to load issuer identities"},
 		{"bad_auditor", func(a *GeneratorArgs) { a.Auditors = []string{"/nonexistent"} }, "failed to load auditor identities"},
 		{"bad_extras", func(a *GeneratorArgs) { a.Extras = []string{"noequals"} }, "failed loading extras"},

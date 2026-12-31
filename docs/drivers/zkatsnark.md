@@ -23,7 +23,7 @@ Key architectural properties of the current implementation:
 2. **Pluggable Proof Systems:** A single `crypto/backend.ProofSystemBackend` abstraction supports pairing-based **`plonk`** (universal KZG SRS over BLS12-381 or BN254, ~520 B proofs) alongside four **transparent, post-quantum-friendly (hash-based) backends** over BN254: **`plonkfri`** (PLONK + FRI), **`hyperplonk`** (HyperPlonk + WHIR in the unique-decoding regime), **`hyperplonk-johnson`** (HyperPlonk + WHIR in the Johnson list-decoding regime), and **`hyperplonk-capacity`** (HyperPlonk + WHIR in the conjectured list-decoding capacity regime), with ARM64 assembly and opt-in Apple Silicon Metal GPU acceleration.
 3. **Configurable Commitments & Lookup Acceleration:** Setup-time selection across seven commitment schemes—algebraic (`poseidon2` default, `mimc`), embedded twisted Edwards (`pedersen` on Jubjub / Baby Jubjub), and bit-oriented (`sha256`, `sha256-compact`, `sha3`, `keccak256`)—with opt-in, mutually exclusive LogUp lookup modes (`UseLookups` via BSB22 `api.Commit`, or `NativeLookups` via protocol-level LogUp-GKR inside HyperPlonk).
 4. **Separation of Cryptographic Verification and Auditing:** On-chain validators verify zero-knowledge proofs and owner/issuer signatures without seeing cleartext amounts or types. Designated auditors hold cleartext note metadata and verify off-chain that metadata matches on-chain commitments, identities, and conservation rules before endorsing.
-5. **Post-Quantum Identities & Seamless Legacy Upgrades:** Owner wallets support X.509, Idemix, and lattice-based post-quantum [Lazer](../services/identity-lazer.md) credentials. Legacy `fabtoken` and BLS12-381 `zkatdlog` tokens can be upgraded either **in place** during an ordinary transfer or via **issuer burn-and-re-issue**, bridged by an optimized `MigrationCircuit` (~130.8k SCS constraints at 64 bits).
+5. **Post-Quantum Identities & Seamless Legacy Upgrades:** Owner wallets natively use pure-Go lattice-based post-quantum [PQIdemix](../services/identity-pqidemix-performance-design.md) credentials (type `7`, `CGO_ENABLED=0`) alongside X.509 and composite escrow identities. Legacy `fabtoken` and BLS12-381 `zkatdlog` tokens can be upgraded either **in place** during an ordinary transfer or via **issuer burn-and-re-issue**, bridged by an optimized `MigrationCircuit` (~130.8k SCS constraints at 64 bits), with legacy classical `idemix`/`idemixnym` support derived strictly from `LegacyDLogPublicParams`.
 
 ---
 
@@ -56,7 +56,7 @@ Key architectural properties of the current implementation:
 5. [Validation, Auditing & Driver Wiring](#validation-auditing-and-driver-wiring)
    - [Validator Pipeline](#validator-pipeline)
    - [Auditing (`AuditorService` & `audit`)](#auditing-auditorservice-and-audit)
-   - [Ownership Authorization & Lazer Post-Quantum Owners](#ownership-authorization-and-lazer-post-quantum-owners)
+   - [Ownership Authorization & PQIdemix Post-Quantum Owners](#ownership-authorization-and-pqidemix-post-quantum-owners)
    - [Driver Wiring & Resource Limits](#driver-wiring-and-resource-limits)
 6. [Legacy Token Upgrades](#legacy-token-upgrades)
    - [Upgrade Path Matrix](#upgrade-path-matrix)
@@ -78,7 +78,7 @@ Key architectural properties of the current implementation:
 
 A Panurus deployment running `zkatsnark.v1` involves four logical roles:
 
-- **Owner / Prover (Client Wallet):** Holds private token notes $\{v, t, r\}$ and signing keys (X.509, Idemix, Lazer, or composite escrow identities such as HTLC, multisig, and `boolpolicy`). Constructs actions, generates SNARK proofs via `prover.Orchestrator`, signs spend authorizations, and shares cleartext note metadata privately with recipients and auditors.
+- **Owner / Prover (Client Wallet):** Holds private token notes $\{v, t, r\}$ and signing keys (PQIdemix, X.509, or composite escrow identities such as HTLC, multisig, and `boolpolicy`; legacy Idemix only when upgrading embedded `LegacyDLogPublicParams`). Constructs actions, generates SNARK proofs via `prover.Orchestrator`, signs spend authorizations, and shares cleartext note metadata privately with recipients and auditors.
 - **Issuer:** Authorized by `PublicParams.IssuerIdentities` (or any identity in open-policy mode) to mint new tokens and co-sign redemptions. Also orchestrates off-chain consent verification for burn-and-re-issue legacy upgrades.
 - **Auditor:** Receives the full token request *plus* cleartext `TokenRequestMetadata` before endorsement. Verifies that cleartext notes open on-chain commitments, identities match their audit info, and values/types are conserved—without re-verifying SNARK proofs.
 - **Validator (Ledger / Endorser):** Sees only the public `TokenRequest` and ledger UTXO state. Enforces structural limits, owner/issuer signatures, HTLC/script rules, and zero-knowledge proofs. Never learns token values or (except on issuance and ZKAT-DLOG migration) token types.
@@ -831,9 +831,9 @@ The table below summarizes the current verification tier, classical/QROM bounds,
 | `hyperplonk-capacity`, BN254 | **Unproved / benchmark-only** | **Unproved / benchmark-only** | General capacity conjecture refuted (`2025/2010`, `2025/2046`). Do not use in production. |
 | `plonkfri`, BN254 | ~128-bit (no Merkle leaf/node prefixes) | ~62.7-bit query | In-tree FRI Merkle tree currently omits leaf/node prefixes and BCS leaf salting (`nativefri/{batch,fri}.go`). |
 | `plonk`, BLS12-381 / BN254, `pedersen` | ~128-bit (pairing + KZG SRS) | **Shor-broken** (pairing & Pedersen binding) | Classical-only; trusted SRS. |
-| Any backend + **Lazer** identity | **~78-bit** M-SIS audit binding (`A_com` $2 \times 11$) | **~71-bit** quantum core-SVP (`A_com`), Falcon-512 (Level 1) | Raise `CBDC_COM_ROWS` before production PQ claims; `nymRH` revocation list unchecked. |
+| Any backend + **PQIdemix** identity (`Profile128`, `k=3`, ML-DSA-65) | **~96-bit** ($2\beta$ diff) / **~120-bit** ($\text{NTRU-ISIS}^{\mathcal{O}}$); ~141-bit Ajtai `k=3` | **~87-bit** ($2\beta$ diff) / **~109-bit** ($\text{NTRU-ISIS}^{\mathcal{O}}$), Falcon-512 (Level 1) | Pure-Go (`CGO_ENABLED=0`); unproven classical-ROM weak SSE / open QROM SSE for `P2`; `nymRH` revocation list unchecked. |
 
-**TCB & Zeroization Boundaries:** TCB comprises `gnark`/`gnark-crypto`, in-tree PIOP/WHIR/`piop/packer.go`, 115 AMD64/ARM64 assembly kernels (guarded by `-tags purego` CI), optional Metal GPU kernels, and Lazer cgo. Secret `fr.Element` slabs in `whir/pool.go` (`putFrSlice`) and salts (`putSaltBuf`) are zeroized on release, whereas public pools (`putPublicFrSlice`, `putDigestSlab`) are not; `crypto/subtle` is not currently used in `zkatsnark`.
+**TCB & Zeroization Boundaries:** TCB comprises `gnark`/`gnark-crypto`, in-tree PIOP/WHIR/`piop/packer.go`, 115 AMD64/ARM64 assembly kernels (guarded by `-tags purego` CI), optional Metal GPU kernels, and pure-Go `pqidemix` (including its Go-Asm NTT/AES kernels). Secret `fr.Element` slabs in `whir/pool.go` (`putFrSlice`) and salts (`putSaltBuf`) are zeroized on release, whereas public pools (`putPublicFrSlice`, `putDigestSlab`) are not; `crypto/subtle` is not currently used in `zkatsnark`.
 
 ---
 
@@ -901,19 +901,24 @@ spent token via `QueryEngine.ListAuditTokens` (retrying on pending-transaction r
     does not compare sums).
   - A transfer carries an issuer only if it redeems, and a named redeem issuer must appear in `PP.Issuers()`.
 
-### Ownership Authorization and Lazer Post-Quantum Owners
+### Ownership Authorization and PQIdemix Post-Quantum Owners
 
 - **Authorization chain:** `common.NewStandardAuthorization` runs first-match-wins: type-gated `htlc`, `multisig`,
   and `boolpolicy` authorizations run first (recording escrow tokens under prefixed IDs `htlc.sender<wallet>`,
   `htlc.recipient<wallet>`, `escrow<wallet>`, `policy<wallet>`), and plain wallet authorization runs last as the
   catch-all. Running wallet authorization first would misclassify composite escrow identities bound to a wallet.
-- **Post-quantum Lazer owners:** Owner wallets support the lattice-based [Lazer](../services/identity-lazer.md)
-  identity (type `7`) alongside Idemix and X.509 whenever `PublicParams.LazerIssuerPublicKeys` (`snarkpp.proto`
-  field 16) is non-empty. Wallets prefer earlier keys; signatures and audit info are accepted under any listed key.
-  - Circuits never see owner identities, so enabling Lazer requires **no new circuit setup**.
-  - A Lazer signature is ~53 KiB, exceeding default `ResourceLimits` (`MaxSignatureBytes` 4 KiB, `MaxRequestBytes`
-    256 KiB); deployments must raise both on every validating peer (tests use 128 KiB and 4 MiB).
-  - Linking `lazer` requires cgo and `liblazer.a` (`make lazer-install`).
+- **Post-quantum PQIdemix owners (native):** Owner wallets natively use the 100% pure-Go lattice-based
+  [PQIdemix](../services/identity-pqidemix-performance-design.md) identity (type `7`, `CGO_ENABLED=0`) alongside
+  X.509. `PublicParams.PQIdemixIssuerPublicKeys` (`snarkpp.proto` field 16) requires at least one issuer public key.
+  Wallets prefer earlier keys; signatures and audit info are accepted under any listed key.
+  - Circuits never see owner identities, so rotating or adding PQIdemix issuer keys requires **no new circuit setup**.
+  - A PQIdemix signature is ~43.3 KiB (`44,346 B`), exceeding Panurus's default `ResourceLimits` (`MaxSignatureBytes`
+    4 KiB, `MaxRequestBytes` 256 KiB); **deployments MUST raise both on every validating peer** (tests and NWO
+    topologies use `128 KiB` and `4 MiB`).
+  - **Legacy ZKAT-DLOG upgrades:** Classical `idemix` / `idemixnym` keys are no longer stored on `zkatsnark`'s
+    `PublicParams` (proto field `13` is reserved). Instead, when `LegacyDLogPublicParams` is embedded, `NewDeserializer`
+    and `NewWalletService` derive legacy `idemix` / `idemixnym` verifiers and key managers directly from
+    `LegacyDLog().PP.IdemixIssuerPublicKeys` so existing ZKAT-DLOG owners can continue upgrading seamlessly.
 
 ### Driver Wiring and Resource Limits
 
@@ -1040,8 +1045,9 @@ Notable wire-encoding rules (`PublicParams.Serialize` / `DeserializePublicParams
 - **Key storage:** `plonk_srs` (field 17) holds the universal KZG SRS for `plonk` (empty for transparent backends);
   `pk_migration` (10), `vk_migration` (11), and `legacy_dlog_public_params` (15) are populated only when ZKAT-DLOG
   migration is configured.
-- **Identities:** At least one `IdemixIssuerPublicKey` (field 13) is required; `LazerIssuerPublicKeys` (16),
-  `IssuerIdentities` (6), and `AuditorIdentities` (5) are optional.
+- **Identities:** At least one `PQIdemixIssuerPublicKey` (field 16) is required; field 13 (`idemix_issuer_public_keys`)
+  is reserved; `IssuerIdentities` (6) and `AuditorIdentities` (5) are optional. Legacy classical Idemix keys for
+  ZKAT-DLOG upgrades are derived automatically from `legacy_dlog_public_params` (field 15).
 
 ### Generating and Updating Parameters
 
@@ -1050,7 +1056,7 @@ delegate to `setup.GeneratePublicParams(setup.GenerateOptions{...})`:
 
 ```bash
 tokengen gen zkatsnark.v1 \
-  --idemix ./msp/idemix \
+  --pqidemix ./msp/pqidemix \
   --issuers ./msp/issuer --auditors ./msp/auditor \
   --proof-system plonk --curve bls12_381 --commitment-scheme poseidon2 --bits 64 \
   --output ./params
@@ -1058,7 +1064,7 @@ tokengen gen zkatsnark.v1 \
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-i`, `--idemix` | *(required)* | Idemix MSP directories (one or more; earlier entries preferred by wallets) |
+| `--pqidemix` | *(required)* | PQIdemix issuer directories (`msp/IssuerPublicKey` or `IssuerPublicKey`; one or more, earlier keys preferred) |
 | `-s`, `--issuers` | none | Issuer MSP directories (X.509) |
 | `-a`, `--auditors` | none | Auditor MSP directories (X.509) |
 | `-p`, `--proof-system` | `plonk` | `plonk`, `plonkfri`, `hyperplonk`, `hyperplonk-johnson`, or `hyperplonk-capacity` |
@@ -1066,9 +1072,7 @@ tokengen gen zkatsnark.v1 \
 | `--commitment-scheme` | `poseidon2` | `poseidon2`, `mimc`, `pedersen`, `sha256`, `sha256-compact`, `sha3`, or `keccak256` |
 | `-b`, `--bits` | `64` | `MaxBits` (`1..64`), circuit value bit-width |
 | `--precision` | `0` (`= --bits`) | Token quantity precision, at most `--bits` |
-| `--pqidemix` | none | PQIdemix issuer directories (`msp/IssuerPublicKey` or `IssuerPublicKey`); optional, earlier keys preferred |
 | `--legacy-dlog` | none | Path to serialized BLS12-381 ZKAT-DLOG public parameters (triggers `SetupMigration`) |
-| `-r`, `--aries` | `false` | Use Aries Idemix backend (`BLS12_381_BBS_GURVY`) |
 | `-v`, `--version` | `0` (`= 1`) | Scheme version written to `zkatsnarkv<version>_pp.json` |
 | `-x`, `--extra` | none | Extra data entries in `key=path` format (repeatable) |
 | `-o`, `--output` | `.` | Output directory |
@@ -1126,7 +1130,8 @@ go run . -configs=plonk-bn254-16      # single configuration
   audit. `hyperplonk-johnson` additionally depends on unreviewed 2025 preprints, and `hyperplonk-capacity` depends on
   the unproven list-decoding capacity conjecture ([BCIKS20](#bibliography) Conj. 8.4).
 - **Dependencies:** Separate Go module `github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark` depending on a
-  Panurus `main` pseudo-version (no `replace` directive). Requires cgo and `liblazer.a` (`make lazer-install`).
+  Panurus `main` pseudo-version (no `replace` directive). Links pure-Go `pqidemix` (`CGO_ENABLED=0`); no C compiler or
+  native libraries are required.
 - **Session timeout:** Panurus's default `session.DefaultReceiveTimeout` is 10 s; slow proving on constrained machines
   can exceed it.
 - **Chaincode:** The Fabric token chaincode does not register `zkatsnark`; only the in-process SDK does.
@@ -1168,7 +1173,7 @@ make integration-tests-chaguar-zkatsnark TEST_FILTER="T1"
 - **[GWC19]** Ariel Gabizon, Zachary J. Williamson, and Oana Ciobotaru. *PLONK: Permutations over Lagrange-bases for Oecumenical Noninteractive arguments of Knowledge.* [IACR ePrint 2019/953](https://eprint.iacr.org/2019/953).
 - **[HBHW]** Daira Hopwood, Sean Bowe, Taylor Hornby, and Nathan Wilcox. *Zcash Protocol Specification* (Sapling note commitment model & Jubjub embedded twisted Edwards curve). [zips.z.cash/protocol/protocol.pdf](https://zips.z.cash/protocol/protocol.pdf).
 - **[KZG10]** Aniket Kate, Gregory M. Zaverucha, and Ian Goldberg. *Constant-Size Commitments to Polynomials and Their Applications.* ASIACRYPT 2010.
-- **[Lazer]** Vadim Lyubashevsky et al. *LaZer: A C Library for Lattice-Based Zero-Knowledge Proofs* (post-quantum anonymous credentials integrated in [Lazer Identity](../services/identity-lazer.md)).
+- **[PQIdemix]** Pure-Go lattice-based post-quantum anonymous credentials based on Falcon-512, LNP, and FIPS 204 ML-DSA-65 ([PQIdemix Performance Design](../services/identity-pqidemix-performance-design.md)).
 - **[Pap23]** Shahar Papini and Ulrich Haböck. *Improving Logarithmic Derivative Lookups using GKR (LogUp-GKR).* [IACR ePrint 2023/1284](https://eprint.iacr.org/2023/1284).
 - **[Ped91]** Torben Pryds Pedersen. *Non-Interactive and Information-Theoretic Secure Verifiable Secret Sharing.* CRYPTO 1991.
 - **[gnark]** ConsenSys. *gnark: Fast zk-SNARK Library in Go.* [github.com/consensys/gnark](https://github.com/consensys/gnark).

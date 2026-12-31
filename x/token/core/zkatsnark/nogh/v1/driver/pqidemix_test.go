@@ -15,9 +15,12 @@ import (
 
 	zdriver "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/driver"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils/dlogpp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ca"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
+	"github.com/LFDT-Panurus/panurus/token/services/identity/idemix"
+	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 )
 
 type pqidemixKeystore struct {
@@ -91,16 +94,16 @@ func newPQIdemixOwner(t *testing.T, eid string) ([]byte, *pqidemix.KeyManager) {
 	return ipk, km
 }
 
-// noIdemixPP returns default parameters without the placeholder idemix key, which is not a valid key.
-func noIdemixPP() *pp.PublicParams {
+// emptyPQIdemixPP returns default parameters without the placeholder pqidemix key.
+func emptyPQIdemixPP() *pp.PublicParams {
 	p := pp.DefaultPublicParams()
-	p.IdemixIssuerPublicKeys = nil
+	p.PQIdemixIssuerPublicKeys = nil
 
 	return p
 }
 
 func pqidemixPP(ipks ...[]byte) *pp.PublicParams {
-	p := noIdemixPP()
+	p := emptyPQIdemixPP()
 	for _, ipk := range ipks {
 		p.PQIdemixIssuerPublicKeys = append(p.PQIdemixIssuerPublicKeys, &pp.PQIdemixIssuerPublicKey{PublicKey: ipk})
 	}
@@ -149,7 +152,7 @@ func TestNewDeserializer_PQIdemix(t *testing.T) {
 		require.NoError(t, des.MatchIdentity(ctx, owner, desc.AuditInfo))
 	})
 	t.Run("without the pqidemix issuer key the owner is rejected", func(t *testing.T) {
-		des, err := zdriver.NewDeserializer(noIdemixPP())
+		des, err := zdriver.NewDeserializer(emptyPQIdemixPP())
 		require.NoError(t, err)
 		_, err = des.GetOwnerVerifier(ctx, owner)
 		require.Error(t, err)
@@ -169,7 +172,7 @@ func TestNewDeserializer_PQIdemix(t *testing.T) {
 		require.Error(t, err)
 	})
 	t.Run("nil issuer public key", func(t *testing.T) {
-		p := noIdemixPP()
+		p := emptyPQIdemixPP()
 		p.PQIdemixIssuerPublicKeys = []*pp.PQIdemixIssuerPublicKey{nil}
 		_, err := zdriver.NewDeserializer(p)
 		require.Error(t, err)
@@ -188,4 +191,47 @@ func TestNewEIDRHDeserializer_PQIdemix(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "bob", eid)
 	require.Equal(t, "rh-bob", rh)
+}
+
+func TestNewDeserializer_LegacyDLogIdemix(t *testing.T) {
+	ctx := context.Background()
+	_, ipk, err := ca.NewIssuerKey()
+	require.NoError(t, err)
+
+	fakeIdemix, err := identity.WrapWithType(idemix.IdentityType, []byte("not-a-valid-idemix-id"))
+	require.NoError(t, err)
+	fakeIdemixNym, err := identity.WrapWithType(idemixnym.IdentityType, []byte("not-a-valid-idemixnym-id"))
+	require.NoError(t, err)
+
+	t.Run("without LegacyDLogPublicParams classical idemix types are not registered", func(t *testing.T) {
+		des, err := zdriver.NewDeserializer(pqidemixPP(ipk))
+		require.NoError(t, err)
+		_, err = des.GetOwnerVerifier(ctx, fakeIdemix)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "no deserializer found")
+		_, err = des.GetOwnerVerifier(ctx, fakeIdemixNym)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "no deserializer found")
+	})
+
+	t.Run("with LegacyDLogPublicParams classical idemix types are registered from legacy PP", func(t *testing.T) {
+		p := pqidemixPP(ipk)
+		_, err := dlogpp.Embed(p, dlogpp.DefaultCurve)
+		require.NoError(t, err)
+		des, err := zdriver.NewDeserializer(p)
+		require.NoError(t, err)
+		// The deserializer is now registered, so deserializing malformed idemix
+		// bytes fails inside the idemix deserializer rather than "no deserializer found".
+		_, err = des.GetOwnerVerifier(ctx, fakeIdemix)
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "no deserializer found")
+	})
+
+	t.Run("malformed LegacyDLogPublicParams fails constructor", func(t *testing.T) {
+		p := pqidemixPP(ipk)
+		p.LegacyDLogPublicParams = []byte("corrupt-dlog-pp")
+		_, err := zdriver.NewDeserializer(p)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "failed parsing legacy ZKAT-DLOG public parameters")
+	})
 }

@@ -55,7 +55,7 @@ func assertCircuitPreserved(t *testing.T, want, got *pp.PublicParams) {
 	assert.Equal(t, want.ProofSystem, got.ProofSystem)
 	assert.Equal(t, want.MaxBits, got.MaxBits)
 	assert.Equal(t, want.PrecisionValue, got.PrecisionValue)
-	assert.Equal(t, want.IdemixIssuerPublicKeys, got.IdemixIssuerPublicKeys)
+	assert.Equal(t, want.PQIdemixIssuerPublicKeys, got.PQIdemixIssuerPublicKeys)
 }
 
 // TestUpdateCmd tests the UpdateCmd function.
