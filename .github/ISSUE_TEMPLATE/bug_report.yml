@@ -55,7 +55,7 @@ body:
     attributes:
       label: 🧪 Extension
       description: Which extension (module path under `x/`) is affected?
-      placeholder: e.g. x/token/services/identity/lazer
+      placeholder: e.g. x/token/services/identity/pqidemix
     validations:
       required: true
 

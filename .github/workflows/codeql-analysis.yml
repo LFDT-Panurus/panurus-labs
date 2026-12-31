@@ -21,7 +21,7 @@ jobs:
       actions: read
       contents: read
     # One entry per language. `actions` scans the workflows and needs no build.
-    # `go` builds the lazer module manually; add a build line for each new module.
+    # `go` builds the modules manually; add a build line for each new module.
     # Keep .mergify.yml in sync.
     strategy:
       fail-fast: false
@@ -41,7 +41,7 @@ jobs:
         if: matrix.language == 'go'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: "x/token/services/identity/lazer/go.mod"
+          go-version-file: "x/token/services/identity/pqidemix/go.mod"
           cache: false
 
       - name: Initialize CodeQL
@@ -50,20 +50,11 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
 
-      # the lazer module links liblazer.a through cgo: build lazer first
-      - name: Install lazer build dependencies
-        if: matrix.language == 'go'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake unzip patch git libgmp-dev libmpfr-dev
-
       - name: Build manually
         if: matrix.language == 'go'
         shell: bash
         run: |
-          make lazer-install
-          cd x/token/services/identity/lazer && go build -o /dev/null ./...
+          (cd x/token/services/identity/pqidemix && CGO_ENABLED=0 go build -o /dev/null ./...)
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7

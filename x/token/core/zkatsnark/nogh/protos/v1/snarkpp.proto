@@ -21,10 +21,10 @@ message IdemixIssuerPublicKey {
   uint64 curve_id = 2;
 }
 
-// LazerIssuerPublicKey contains the public key of a post-quantum lazer issuer.
+// PQIdemixIssuerPublicKey contains the public key of a post-quantum pqidemix issuer.
 // This is used for pseudonymous owner identities in the wallet service.
-message LazerIssuerPublicKey {
-  // public_key is the serialized lazer issuer public key
+message PQIdemixIssuerPublicKey {
+  // public_key is the serialized pqidemix issuer public key
   bytes public_key = 1;
 }
 
@@ -68,9 +68,9 @@ message PublicParameters {
   // public parameters whose outputs can be upgraded to zkatsnark; empty when
   // ZKAT-DLOG upgrades are not supported
   bytes legacy_dlog_public_params = 15;
-  // lazer_issuer_public_keys lists lazer issuer public keys for post-quantum owner identities.
+  // pqidemix_issuer_public_keys lists pqidemix issuer public keys for post-quantum owner identities.
   // Wallets should prefer keys with lower array indices.
-  repeated LazerIssuerPublicKey lazer_issuer_public_keys = 16;
+  repeated PQIdemixIssuerPublicKey pqidemix_issuer_public_keys = 16;
   // plonk_srs is the serialized canonical universal KZG SRS used by PLONK to
   // compile and index variable-arity action circuits on demand
   bytes plonk_srs = 17;

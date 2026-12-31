@@ -20,7 +20,7 @@ import (
 
 const (
 	// CommittedEIDIdentityType is the typed-identity type of committed-EID identities.
-	// Panurus uses 1-6 and the lazer identity uses 7.
+	// Panurus uses 1-6 and the pqidemix identity uses 7.
 	CommittedEIDIdentityType int32 = 8
 	// IdentityType is an alias of CommittedEIDIdentityType.
 	IdentityType = CommittedEIDIdentityType

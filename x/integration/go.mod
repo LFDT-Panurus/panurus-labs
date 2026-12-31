@@ -8,7 +8,7 @@ require (
 	github.com/LFDT-Panurus/panurus v0.28.1-0.20261204154123-22ea89e5bc8c
 	github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken v0.0.0
 	github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark v0.0.0
-	github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer v0.0.0
+	github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix v0.0.0
 	github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm v0.0.0
 	github.com/LFDT-Panurus/panurus/cmd/tokengen v0.27.1-0.20261204154123-22ea89e5bc8c
 	github.com/LFDT-Panurus/panurus/integration v0.27.1-0.20261204154123-22ea89e5bc8c
@@ -44,6 +44,7 @@ require (
 	github.com/bytedance/sonic/loader v0.5.0 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+	github.com/cloudflare/circl v1.6.5 // indirect
 	github.com/cloudwego/base64x v0.1.6 // indirect
 	github.com/cockroachdb/errors v1.14.0 // indirect
 	github.com/cockroachdb/logtags v0.0.0-20241215232642-bb51bb14a506 // indirect
@@ -248,6 +249,6 @@ replace github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken => ../token/
 
 replace github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark => ../token/core/zkatsnark
 
-replace github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer => ../token/services/identity/lazer
+replace github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix => ../token/services/identity/pqidemix
 
 replace github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm => ../token/services/tokens/core/hashcomm

@@ -70,9 +70,10 @@ extra_javascript:
 nav:
   - Home: README.md
   - Extensions:
-      - Identity (Lazer, post-quantum): services/identity-lazer.md
-      - Lazer Anonymous Credentials: services/identity-lazer-anoncreds.md
-      - Lazer Local Patches: services/identity-lazer-patches.md
+      - PQIdemix Performance & Architecture Design: services/identity-pqidemix-performance-design.md
+      - PQIdemix Performance Evaluation: services/identity-pqidemix-performance-evaluation.md
+      - PQIdemix Kestrel Feasibility: services/identity-pqidemix-kestrel-feasibility.md
+      - PQIdemix Same-Owner Signature Feasibility: services/identity-pqidemix-same-owner-feasibility.md
       - ZKAT-SNARK Driver: drivers/zkatsnark.md
       - cfabtoken Driver: drivers/cfabtoken.md
       - hashcomm Token Type: services/tokens-hashcomm.md

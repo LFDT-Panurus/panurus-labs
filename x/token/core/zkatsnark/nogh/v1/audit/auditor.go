@@ -255,7 +255,7 @@ func validateIssueOutputs(ctx context.Context, infoMatcher InfoMatcher, p *pp.Pu
 		if err := InspectIdentity(ctx, infoMatcher, &owner, i); err != nil {
 			return errors.Wrapf(err, "failed inspecting owner of output [%d]", i)
 		}
-		if err := validateOutputReceivers(ctx, infoMatcher, out.Recipient, md.Receivers, i, true); err != nil {
+		if err := validateOutputReceivers(ctx, infoMatcher, out.Recipient, md.OutputAuditInfo, md.Receivers, i, true); err != nil {
 			return err
 		}
 	}
@@ -419,7 +419,7 @@ func validateTransferOutputs(
 			if err := InspectIdentity(ctx, infoMatcher, &owner, i); err != nil {
 				return nil, false, errors.Wrapf(err, "failed inspecting owner of output [%d]", i)
 			}
-			if err := validateOutputReceivers(ctx, infoMatcher, out.Recipient, md.Receivers, i, false); err != nil {
+			if err := validateOutputReceivers(ctx, infoMatcher, out.Recipient, md.OutputAuditInfo, md.Receivers, i, false); err != nil {
 				return nil, false, err
 			}
 		}
@@ -513,6 +513,7 @@ func validateOutputReceivers(
 	ctx context.Context,
 	infoMatcher InfoMatcher,
 	owner driver.Identity,
+	ownerAuditInfo []byte,
 	receivers []*driver.AuditableIdentity,
 	outputIndex int,
 	requireNonEmpty bool,
@@ -533,6 +534,11 @@ func validateOutputReceivers(
 		}
 		if (requireNonEmpty || len(receiver.Identity) != 0) && !recipients[j].Equal(receiver.Identity) {
 			return errors.Errorf("recipient [%d] of output [%d] does not match the receiver identity in metadata", j, outputIndex)
+		}
+		// Avoid re-running MatchIdentity when this receiver is identical to the
+		// output owner whose (owner, ownerAuditInfo) pair was just inspected.
+		if !owner.IsNone() && len(ownerAuditInfo) != 0 && owner.Equal(receiver.Identity) && bytes.Equal(ownerAuditInfo, receiver.AuditInfo) {
+			continue
 		}
 		id := InspectableIdentity{Identity: receiver.Identity, AuditInfo: receiver.AuditInfo}
 		if err := InspectIdentity(ctx, infoMatcher, &id, outputIndex); err != nil {

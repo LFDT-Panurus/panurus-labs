@@ -25,7 +25,7 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	"github.com/LFDT-Panurus/panurus/token/token"
 
-	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix"
 )
 
 // idemixTestdataPath points at the idemix MSP material shared with
@@ -146,14 +146,14 @@ func TestSaveTransferToFile(t *testing.T) {
 	require.Equal(t, inputs, payload.Inputs.Inputs)
 }
 
-// TestNewEnv_LazerOwners runs the issue, transfer, redeem and swap fixtures with lazer
-// owners through the real validator: owner signatures are lazer signatures.
-func TestNewEnv_LazerOwners(t *testing.T) {
-	configurations, err := NewSetupConfigurations(idemixTestdataPath, []ecc.ID{ecc.BN254}, lazer.IdentityType)
+// TestNewEnv_PQIdemixOwners runs the issue, transfer, redeem and swap fixtures with pqidemix
+// owners through the real validator: owner signatures are pqidemix signatures.
+func TestNewEnv_PQIdemixOwners(t *testing.T) {
+	configurations, err := NewSetupConfigurations(idemixTestdataPath, []ecc.ID{ecc.BN254}, pqidemix.IdentityType)
 	require.NoError(t, err)
 	configuration, err := configurations.GetSetupConfiguration(ecc.BN254)
 	require.NoError(t, err)
-	require.NotEmpty(t, configuration.PP.LazerIssuerPublicKeys)
+	require.NotEmpty(t, configuration.PP.PQIdemixIssuerPublicKeys)
 
 	env, err := NewEnv(configuration)
 	require.NoError(t, err)
@@ -167,17 +167,17 @@ func TestNewEnv_LazerOwners(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestLazerSignatureSizeVsLimits pins why lazer deployments must raise the resource limits:
-// a lazer signature does not fit the default limit, but fits the raised one.
-func TestLazerSignatureSizeVsLimits(t *testing.T) {
-	owner, _, err := LoadLazerOwnerIdentity(t.Context())
+// TestPQIdemixSignatureSizeVsLimits pins why pqidemix deployments must raise the resource limits:
+// a pqidemix signature does not fit the default limit, but fits the raised one.
+func TestPQIdemixSignatureSizeVsLimits(t *testing.T) {
+	owner, _, err := LoadPQIdemixOwnerIdentity(t.Context())
 	require.NoError(t, err)
 	sig, err := owner.Signer.Sign([]byte("message"))
 	require.NoError(t, err)
 
 	require.Greater(t, len(sig), putils.DefaultResourceLimits().MaxSignatureBytes)
-	require.LessOrEqual(t, len(sig), LazerMaxSignatureBytes)
-	require.LessOrEqual(t, 4*len(sig), LazerMaxRequestBytes)
+	require.LessOrEqual(t, len(sig), PQIdemixMaxSignatureBytes)
+	require.LessOrEqual(t, 4*len(sig), PQIdemixMaxRequestBytes)
 }
 
 func TestNewTransferEnv(t *testing.T) {

@@ -1181,20 +1181,20 @@ func auditorEndorse(signer *Signer, tokenRequest *driver.TokenRequest, txID stri
 // proof limits.
 func resourceLimitsFor(configuration *SetupConfiguration) putils.ResourceLimits {
 	l := ResourceLimitsFor(configuration.ProofSystem)
-	if len(configuration.PP.LazerIssuerPublicKeys) != 0 {
-		// a lazer signature is about 53 KiB, far over the default 4 KiB, and a request carries one per input
-		l.MaxSignatureBytes = LazerMaxSignatureBytes
-		l.MaxRequestBytes = max(l.MaxRequestBytes, LazerMaxRequestBytes)
+	if len(configuration.PP.PQIdemixIssuerPublicKeys) != 0 {
+		// a pqidemix signature is about 43 KiB, far over the default 4 KiB, and a request carries one per input
+		l.MaxSignatureBytes = PQIdemixMaxSignatureBytes
+		l.MaxRequestBytes = max(l.MaxRequestBytes, PQIdemixMaxRequestBytes)
 	}
 
 	return l
 }
 
-// Resource limits that fit lazer owners: a lazer signature is about 53 KiB, and a request carries
+// Resource limits that fit pqidemix owners: a pqidemix signature is about 43 KiB, and a request carries
 // one signature per input. The limits are consensus-relevant, so every validating peer must use them.
 const (
-	LazerMaxSignatureBytes = 128 << 10
-	LazerMaxRequestBytes   = 4 << 20
+	PQIdemixMaxSignatureBytes = 128 << 10
+	PQIdemixMaxRequestBytes   = 4 << 20
 )
 
 // ResourceLimitsFor returns the validator resource limits used by the fixtures

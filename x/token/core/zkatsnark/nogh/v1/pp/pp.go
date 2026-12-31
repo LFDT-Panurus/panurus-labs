@@ -48,9 +48,9 @@ type IdemixIssuerPublicKey struct {
 	Curve     mathlib.CurveID
 }
 
-// LazerIssuerPublicKey contains the public key of a post-quantum lazer issuer.
+// PQIdemixIssuerPublicKey contains the public key of a post-quantum pqidemix issuer.
 // This is used for pseudonymous owner identities in the wallet service.
-type LazerIssuerPublicKey struct {
+type PQIdemixIssuerPublicKey struct {
 	PublicKey []byte
 }
 
@@ -130,10 +130,10 @@ type PublicParams struct {
 	// slice.
 	IdemixIssuerPublicKeys []*IdemixIssuerPublicKey
 
-	// LazerIssuerPublicKeys lists the lazer (post-quantum) issuer public keys
+	// PQIdemixIssuerPublicKeys lists the pqidemix (post-quantum) issuer public keys
 	// used for pseudonymous owner identities. Optional. Wallets prefer keys
 	// earlier in the slice.
-	LazerIssuerPublicKeys []*LazerIssuerPublicKey
+	PQIdemixIssuerPublicKeys []*PQIdemixIssuerPublicKey
 
 	// ── Driver-specific extras ─────────────────────────────────────────────
 
@@ -271,10 +271,10 @@ func (pp *PublicParams) Serialize() ([]byte, error) {
 		}
 	}
 
-	lazerKeys := make([]*snarkpp.LazerIssuerPublicKey, len(pp.LazerIssuerPublicKeys))
-	for i, key := range pp.LazerIssuerPublicKeys {
+	pqidemixKeys := make([]*snarkpp.PQIdemixIssuerPublicKey, len(pp.PQIdemixIssuerPublicKeys))
+	for i, key := range pp.PQIdemixIssuerPublicKeys {
 		if key != nil {
-			lazerKeys[i] = &snarkpp.LazerIssuerPublicKey{PublicKey: key.PublicKey}
+			pqidemixKeys[i] = &snarkpp.PQIdemixIssuerPublicKey{PublicKey: key.PublicKey}
 		}
 	}
 
@@ -286,24 +286,24 @@ func (pp *PublicParams) Serialize() ([]byte, error) {
 	}
 
 	raw, err := proto.Marshal(&snarkpp.PublicParameters{
-		Label:                  pp.Label,
-		SchemeVersion:          uint32(pp.SchemeVersion), // #nosec G115
-		GraphHidingEnabled:     pp.GraphHidingEnabled,
-		CertifierId:            pp.CertifierID,
-		AuditorIdentities:      auditors,
-		IssuerIdentities:       issuers,
-		PrecisionValue:         pp.PrecisionValue,
-		ProofSystem:            pp.ProofSystem,
-		Curve:                  uint64(pp.Curve), // #nosec G115
-		CommitmentScheme:       scheme,
-		PkMigration:            pp.PKMigration,
-		VkMigration:            pp.VKMigration,
-		PlonkSrs:               pp.PlonkSRS,
-		MaxBits:                uint32(pp.MaxBits), // #nosec G115
-		IdemixIssuerPublicKeys: idemixKeys,
-		ExtraParams:            pp.ExtraParams,
-		LegacyDlogPublicParams: pp.LegacyDLogPublicParams,
-		LazerIssuerPublicKeys:  lazerKeys,
+		Label:                    pp.Label,
+		SchemeVersion:            uint32(pp.SchemeVersion), // #nosec G115
+		GraphHidingEnabled:       pp.GraphHidingEnabled,
+		CertifierId:              pp.CertifierID,
+		AuditorIdentities:        auditors,
+		IssuerIdentities:         issuers,
+		PrecisionValue:           pp.PrecisionValue,
+		ProofSystem:              pp.ProofSystem,
+		Curve:                    uint64(pp.Curve), // #nosec G115
+		CommitmentScheme:         scheme,
+		PkMigration:              pp.PKMigration,
+		VkMigration:              pp.VKMigration,
+		PlonkSrs:                 pp.PlonkSRS,
+		MaxBits:                  uint32(pp.MaxBits), // #nosec G115
+		IdemixIssuerPublicKeys:   idemixKeys,
+		ExtraParams:              pp.ExtraParams,
+		LegacyDlogPublicParams:   pp.LegacyDLogPublicParams,
+		PqidemixIssuerPublicKeys: pqidemixKeys,
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "pp: serialize failed")
@@ -360,10 +360,10 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 		}
 	}
 
-	lazerKeys := make([]*LazerIssuerPublicKey, len(pb.LazerIssuerPublicKeys))
-	for i, key := range pb.LazerIssuerPublicKeys {
+	pqidemixKeys := make([]*PQIdemixIssuerPublicKey, len(pb.PqidemixIssuerPublicKeys))
+	for i, key := range pb.PqidemixIssuerPublicKeys {
 		if key != nil {
-			lazerKeys[i] = &LazerIssuerPublicKey{PublicKey: key.PublicKey}
+			pqidemixKeys[i] = &PQIdemixIssuerPublicKey{PublicKey: key.PublicKey}
 		}
 	}
 
@@ -373,24 +373,24 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 	}
 
 	p := &PublicParams{
-		Label:                  pb.Label,
-		SchemeVersion:          driver.TokenDriverVersion(pb.SchemeVersion),
-		GraphHidingEnabled:     pb.GraphHidingEnabled,
-		CertifierID:            pb.CertifierId,
-		AuditorIdentities:      auditors,
-		IssuerIdentities:       issuers,
-		PrecisionValue:         pb.PrecisionValue,
-		ProofSystem:            pb.ProofSystem,
-		Curve:                  ecc.ID(pb.Curve), // #nosec G115
-		CommitmentScheme:       scheme,
-		PKMigration:            pb.PkMigration,
-		VKMigration:            pb.VkMigration,
-		PlonkSRS:               pb.PlonkSrs,
-		MaxBits:                int(pb.MaxBits), // #nosec G115
-		IdemixIssuerPublicKeys: idemixKeys,
-		LazerIssuerPublicKeys:  lazerKeys,
-		ExtraParams:            pb.ExtraParams,
-		LegacyDLogPublicParams: pb.LegacyDlogPublicParams,
+		Label:                    pb.Label,
+		SchemeVersion:            driver.TokenDriverVersion(pb.SchemeVersion),
+		GraphHidingEnabled:       pb.GraphHidingEnabled,
+		CertifierID:              pb.CertifierId,
+		AuditorIdentities:        auditors,
+		IssuerIdentities:         issuers,
+		PrecisionValue:           pb.PrecisionValue,
+		ProofSystem:              pb.ProofSystem,
+		Curve:                    ecc.ID(pb.Curve), // #nosec G115
+		CommitmentScheme:         scheme,
+		PKMigration:              pb.PkMigration,
+		VKMigration:              pb.VkMigration,
+		PlonkSRS:                 pb.PlonkSrs,
+		MaxBits:                  int(pb.MaxBits), // #nosec G115
+		IdemixIssuerPublicKeys:   idemixKeys,
+		PQIdemixIssuerPublicKeys: pqidemixKeys,
+		ExtraParams:              pb.ExtraParams,
+		LegacyDLogPublicParams:   pb.LegacyDlogPublicParams,
 	}
 
 	if p.ExtraParams == nil {
@@ -462,12 +462,12 @@ func (pp *PublicParams) Validate() error {
 		}
 	}
 
-	for i, key := range pp.LazerIssuerPublicKeys {
+	for i, key := range pp.PQIdemixIssuerPublicKeys {
 		if key == nil {
-			return errors.Errorf("pp: lazer issuer public key at index %d is nil", i)
+			return errors.Errorf("pp: pqidemix issuer public key at index %d is nil", i)
 		}
 		if len(key.PublicKey) == 0 {
-			return errors.Errorf("pp: lazer issuer public key at index %d has empty public key", i)
+			return errors.Errorf("pp: pqidemix issuer public key at index %d has empty public key", i)
 		}
 	}
 

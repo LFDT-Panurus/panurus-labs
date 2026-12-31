@@ -1,0 +1,57 @@
+name: PQIdemix Tests
+
+# Multi-architecture (amd64 + arm64) pure-Go (CGO_ENABLED=0) and race-detector
+# unit tests for x/token/services/identity/pqidemix (runtime, prover, verifier,
+# offline Falcon-512 CA, and pqidemixgen CLI). Enforces that no cgo dependency
+# can silently creep back into pqidemix while exercising amd64 and arm64 Go-Asm.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  GOFLAGS: -mod=mod
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pqidemix-unit-tests:
+    name: pqidemix-unit-tests (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "x/token/services/identity/pqidemix/go.mod"
+          cache-dependency-path: "x/token/services/identity/pqidemix/go.sum"
+
+      - name: Enforce CGO_ENABLED=0 build and unit tests
+        working-directory: x/token/services/identity/pqidemix
+        run: |
+          CGO_ENABLED=0 go build -o /dev/null ./...
+          CGO_ENABLED=0 go test -count=1 ./...
+
+      - name: Run unit tests with race detector
+        working-directory: x/token/services/identity/pqidemix
+        run: go test -race -count=1 ./...

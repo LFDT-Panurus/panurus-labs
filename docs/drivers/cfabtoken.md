@@ -131,7 +131,7 @@ Five layers, from the x509 wallet to the validator.
 | x509 | Issuers, auditors, certifiers | PEM certificate |
 
 The membership layer wraps the payload in a typed identity. On the ledger, the owner of a token is `TypedIdentity{Type: 8, Identity: E}`.
-Panurus uses types `1` to `6` and lazer uses `7`. A future collision with `8` is possible.
+Panurus uses types `1` to `6` and pqidemix uses `7`. A future collision with `8` is possible.
 
 ### x509 wallet
 

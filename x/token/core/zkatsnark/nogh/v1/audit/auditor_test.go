@@ -364,6 +364,10 @@ func TestIssueAuditValidate(t *testing.T) {
 					t.Helper()
 					f.issueMD.Outputs[0].Receivers[0].Identity = nil
 				}, "recipient [0] of output [0] does not match the receiver identity in metadata"},
+				{"misreported single-owner receiver audit info", func(t *testing.T, f *fixture) {
+					t.Helper()
+					f.issueMD.Outputs[0].Receivers[0].AuditInfo = ai(bob)
+				}, "failed inspecting receiver [0] of output [0]"},
 				{"misreported receiver audit info", func(t *testing.T, f *fixture) {
 					t.Helper()
 					f.issueMD.Outputs[1].Receivers[1].AuditInfo = ai(alice)

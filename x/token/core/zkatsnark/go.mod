@@ -6,7 +6,7 @@ require (
 	github.com/IBM/idemix v0.4.0
 	github.com/IBM/mathlib v0.4.0
 	github.com/LFDT-Panurus/panurus v0.28.1-0.20261204154123-22ea89e5bc8c
-	github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer v0.0.0
+	github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix v0.0.0
 	github.com/consensys/gnark v0.16.4
 	github.com/consensys/gnark-crypto v0.22.0
 	github.com/hyperledger-labs/fabric-smart-client v0.31.0
@@ -25,6 +25,7 @@ require (
 	github.com/blang/semver/v4 v4.0.0 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+	github.com/cloudflare/circl v1.6.5 // indirect
 	github.com/cockroachdb/errors v1.14.0 // indirect
 	github.com/cockroachdb/logtags v0.0.0-20241215232642-bb51bb14a506 // indirect
 	github.com/cockroachdb/redact v1.1.8 // indirect
@@ -117,4 +118,4 @@ require (
 	modernc.org/sqlite v1.63.0 // indirect
 )
 
-replace github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/lazer => ../../services/identity/lazer
+replace github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix => ../../services/identity/pqidemix
