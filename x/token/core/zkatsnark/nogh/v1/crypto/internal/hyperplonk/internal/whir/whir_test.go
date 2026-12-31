@@ -171,10 +171,13 @@ func TestComplete(t *testing.T) {
 
 func cloneProof(p *Proof) *Proof {
 	q := &Proof{
-		Final:      p.Final.Clone(),
-		MaskRoot:   p.MaskRoot,
-		MaskValues: append([]fr.Element(nil), p.MaskValues...),
-		MaskOOD:    append([]fr.Element(nil), p.MaskOOD...),
+		Final:            p.Final.Clone(),
+		MaskRoot:         p.MaskRoot,
+		MaskValues:       append([]fr.Element(nil), p.MaskValues...),
+		MaskOOD:          append([]fr.Element(nil), p.MaskOOD...),
+		Round0PoWNonce:   p.Round0PoWNonce,
+		BatchedStatement: p.BatchedStatement,
+		OmitTree0:        p.OmitTree0,
 	}
 	cp := func(r [][]fr.Element) [][]fr.Element {
 		out := make([][]fr.Element, len(r))
@@ -386,7 +389,13 @@ func TestCheaters(t *testing.T) {
 			"missing query":          func(q *Proof) { q.Rounds[0].Queries = q.Rounds[0].Queries[1:] },
 			"missing final query":    func(q *Proof) { q.FinalQueries = q.FinalQueries[1:] },
 			"short leaf":             func(q *Proof) { q.FinalQueries[0].Leaves[0] = q.FinalQueries[0].Leaves[0][:1] },
-			"missing path":           func(q *Proof) { q.FinalQueries[0].Paths = nil },
+			"missing path": func(q *Proof) {
+				if q.FinalOctopusPaths != nil {
+					q.FinalOctopusPaths = nil
+				} else {
+					q.FinalQueries[0].Paths = nil
+				}
+			},
 		} {
 			q := cloneProof(honest)
 			f(q)
@@ -478,6 +487,10 @@ func expectedSize(p Params, nbForms int) int {
 }
 
 func TestProofSize(t *testing.T) {
+	prevOcto := OctopusProofs()
+	SetOctopusProofs(false)
+	defer SetOctopusProofs(prevOcto)
+
 	for _, regime := range []Regime{UniqueDecoding, Johnson} {
 		for _, m := range []int{10, 14} {
 			p := mustParams(t, m, regime)
@@ -1120,6 +1133,9 @@ func TestVerifierAccelerationModesAndTampering(t *testing.T) {
 		SetBatchVerifySHA256(origBatch)
 		SetParallelVerify(origParallel)
 	}()
+	prevOcto := OctopusProofs()
+	SetOctopusProofs(false)
+	defer SetOctopusProofs(prevOcto)
 
 	// m=12 with fold=4, rate=1/8 gives nbLeaves = 2^11 = 2048 (depth=11):
 	// merkleCache caches top 8 levels (lvl 3..10), leaving lvl 0..2 uncached,
@@ -1349,7 +1365,11 @@ func TestConcurrentVerifyWithSharedRootCache(t *testing.T) {
 	defer honest.Release()
 
 	bad := cloneProof(honest)
-	bad.Rounds[0].Queries[0].Paths[0][len(bad.Rounds[0].Queries[0].Paths[0])-1][0] ^= 0x01
+	if len(bad.Rounds[0].OctopusPaths) > 0 && len(bad.Rounds[0].OctopusPaths[0]) > 0 {
+		bad.Rounds[0].OctopusPaths[0][len(bad.Rounds[0].OctopusPaths[0])-1][0] ^= 0x01
+	} else {
+		bad.Rounds[0].Queries[0].Paths[0][len(bad.Rounds[0].Queries[0].Paths[0])-1][0] ^= 0x01
+	}
 
 	for _, parallel := range []bool{false, true} {
 		SetBatchVerifySHA256(true)
@@ -1393,8 +1413,8 @@ func TestOctopusRoundTripAndRegimes(t *testing.T) {
 		SetOctopusProofs(origOcto)
 		SetBatchVerifySHA256(origBatch)
 	}()
-	if origOcto {
-		t.Fatal("OctopusProofs should default to false")
+	if !origOcto {
+		t.Fatal("OctopusProofs should default to true")
 	}
 
 	SetOctopusProofs(true)

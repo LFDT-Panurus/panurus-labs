@@ -95,7 +95,11 @@ func TestDecodeForVerifyAndRootCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.Opening.Rounds[0].Queries[0].Paths[0][0][0] ^= 0xff
+	if len(p.Opening.Rounds[0].OctopusPaths) > 0 && len(p.Opening.Rounds[0].OctopusPaths[0]) > 0 {
+		p.Opening.Rounds[0].OctopusPaths[0][0][0] ^= 0xff
+	} else {
+		p.Opening.Rounds[0].Queries[0].Paths[0][0][0] ^= 0xff
+	}
 	if err := Verify(p, f.vk, f.public); err == nil {
 		t.Fatal("tampered Merkle sibling was accepted on warm RootCache")
 	}
@@ -378,6 +382,15 @@ func (s *stream) Read(p []byte) (int, error) {
 }
 
 func TestBSB22MarshalRoundTrip(t *testing.T) {
+	prevOcto := OctopusProofs()
+	prevBatch := BatchedStatement()
+	SetOctopusProofs(false)
+	SetBatchedStatement(false)
+	defer func() {
+		SetOctopusProofs(prevOcto)
+		SetBatchedStatement(prevBatch)
+	}()
+
 	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, &logDerivLookupCircuit{})
 	if err != nil {
 		t.Fatal(err)
@@ -563,6 +576,15 @@ func TestBSB22MarshalRoundTrip(t *testing.T) {
 }
 
 func TestNativeLookupV7Marshal(t *testing.T) {
+	prevOcto := OctopusProofs()
+	prevBatch := BatchedStatement()
+	SetOctopusProofs(false)
+	SetBatchedStatement(false)
+	defer func() {
+		SetOctopusProofs(prevOcto)
+		SetBatchedStatement(prevBatch)
+	}()
+
 	spr, spec := compileNativeLookupCircuit(t)
 	w, err := frontend.NewWitness(&nativeLookupCircuit{K1: 5, K2: 5, K3: 3, Sum: 56, KeySum: 13}, ecc.BN254.ScalarField())
 	if err != nil {
@@ -806,6 +828,15 @@ func TestTamperedProvingKeyLookupSrcRejected(t *testing.T) {
 }
 
 func TestMaxFinalVarsV9MarshalRejects(t *testing.T) {
+	prevOcto := OctopusProofs()
+	prevBatch := BatchedStatement()
+	SetOctopusProofs(false)
+	SetBatchedStatement(false)
+	defer func() {
+		SetOctopusProofs(prevOcto)
+		SetBatchedStatement(prevBatch)
+	}()
+
 	spr, spec := compileNativeLookupCircuit(t)
 	_, vk, err := SetupWithOptions(spr, spec, SetupOptions{Regime: Johnson, LogInvRate: 2, MaxFinalVars: 6})
 	if err != nil {
@@ -845,7 +876,12 @@ func TestMaxFinalVarsV9MarshalRejects(t *testing.T) {
 
 func TestOctopusV9MarshalRoundTrip(t *testing.T) {
 	origOcto := whir.OctopusProofs()
-	defer whir.SetOctopusProofs(origOcto)
+	origBatch := BatchedStatement()
+	SetBatchedStatement(false)
+	defer func() {
+		whir.SetOctopusProofs(origOcto)
+		SetBatchedStatement(origBatch)
+	}()
 
 	// 1. Plain proofs across all 3 regimes.
 	for _, regime := range []Regime{UniqueDecoding, Johnson, Capacity} {
@@ -1195,6 +1231,181 @@ func TestVersionV12_RoundTripFlagsAndDecoderReuse(t *testing.T) {
 			t.Fatalf("%s: expected ErrInvalidProof, got %v", bc.name, err)
 		}
 		if _, _, err := dec.Decode(raw); !errors.Is(err, ErrInvalidProof) {
+			t.Fatalf("%s (decoder): expected ErrInvalidProof, got %v", bc.name, err)
+		}
+	}
+}
+
+func TestProofV13LocalVK(t *testing.T) {
+	prevOcto := OctopusProofs()
+	prevBatched := BatchedStatement()
+	prevLocal := LocalVKProofs()
+	defer func() {
+		SetOctopusProofs(prevOcto)
+		SetBatchedStatement(prevBatched)
+		SetLocalVKProofs(prevLocal)
+	}()
+
+	SetOctopusProofs(true)
+	SetBatchedStatement(true)
+
+	f := newLargerFixture(t, UniqueDecoding)
+
+	// 1. Non-pinned proving key emits v12 even when LocalVKProofs is true.
+	SetLocalVKProofs(true)
+	pUnpinned, err := proveWires(f.pk, f.public, f.w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encV12 := encodeProof(t, pUnpinned)
+	if encV12[4] != versionV12 {
+		t.Fatalf("unpinned pk emitted version %d, want %d", encV12[4], versionV12)
+	}
+
+	// 2. Pinned proving key emits v13 (significantly smaller than v12).
+	f.pk.SetPinnedLocalVK(true)
+	defer f.pk.SetPinnedLocalVK(false)
+	pV13, err := proveWires(f.pk, f.public, f.w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encV13 := encodeProof(t, pV13)
+	if encV13[4] != versionV13 {
+		t.Fatalf("pinned pk emitted version %d, want %d", encV13[4], versionV13)
+	}
+	if len(encV13) >= len(encV12) {
+		t.Fatalf("v13 proof (%d B) should be smaller than v12 proof (%d B)", len(encV13), len(encV12))
+	}
+	t.Logf("v12=%d B, v13=%d B (saved %.1f%%)", len(encV12), len(encV13), 100*float64(len(encV12)-len(encV13))/float64(len(encV12)))
+
+	// 3. Verifier WITHOUT LocalTree0 must reject v13.
+	if err := Verify(pV13, f.vk, f.public); err == nil {
+		t.Fatal("v13 proof was accepted by vk without LocalTree0")
+	}
+
+	// 4. Attach LocalTree0 and verify via BOTH ReadFrom (Montgomery) and DecodeForVerify (StdLeaves).
+	if err := AttachLocalTree0(f.pk, f.vk); err != nil {
+		t.Fatalf("AttachLocalTree0: %v", err)
+	}
+	if !f.vk.HasLocalTree0() {
+		t.Fatal("HasLocalTree0 should be true after AttachLocalTree0")
+	}
+	var gotMont Proof
+	if _, err := gotMont.ReadFromBytes(encV13); err != nil {
+		t.Fatalf("ReadFromBytes v13: %v", err)
+	}
+	if err := Verify(&gotMont, f.vk, f.public); err != nil {
+		t.Fatalf("Verify v13 (ReadFromBytes/Montgomery): %v", err)
+	}
+	var dec ProofDecoder
+	gotStd, n, err := dec.DecodeForVerify(encV13)
+	if err != nil || n != int64(len(encV13)) {
+		t.Fatalf("DecodeForVerify v13: n=%d len=%d err=%v", n, len(encV13), err)
+	}
+	if err := Verify(gotStd, f.vk, f.public); err != nil {
+		t.Fatalf("Verify v13 (DecodeForVerify/StdLeaves): %v", err)
+	}
+
+	// 5. v12 proof still verifies on a vk that has LocalTree0 attached, and
+	// alternating v13 -> v12 -> v13 on the same ProofDecoder without Reset() works.
+	gotV12, _, err := dec.DecodeForVerify(encV12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(gotV12, f.vk, f.public); err != nil {
+		t.Fatalf("Verify v12 with LocalTree0 attached: %v", err)
+	}
+	gotV13Again, _, err := dec.DecodeForVerify(encV13)
+	if err != nil {
+		t.Fatalf("DecodeForVerify v13 after v12: %v", err)
+	}
+	if err := Verify(gotV13Again, f.vk, f.public); err != nil {
+		t.Fatalf("Verify v13 after v12 on reused ProofDecoder: %v", err)
+	}
+
+	// 5b. v13 round-trip with NativeLookups + PairedGate (flags 32|16|8|4|2 = 62)
+	// and AttachLocalTree0 root-mismatch / nil-key error checks.
+	sprLu, specLu := compileNativeLookupCircuit(t)
+	pkLu, vkLu, err := SetupWithOptions(sprLu, specLu, SetupOptions{Regime: Johnson, LogInvRate: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AttachLocalTree0(nil, vkLu); err == nil {
+		t.Fatal("AttachLocalTree0(nil, vk) must fail")
+	}
+	if err := AttachLocalTree0(f.pk, vkLu); err == nil {
+		t.Fatal("AttachLocalTree0 with mismatched pk/vk root must fail")
+	}
+	if err := AttachLocalTree0(pkLu, vkLu); err != nil {
+		t.Fatalf("AttachLocalTree0 lookup: %v", err)
+	}
+	pkLu.SetPinnedLocalVK(true)
+	wLu, err := frontend.NewWitness(&nativeLookupCircuit{K1: 5, K2: 5, K3: 3, Sum: 56, KeySum: 13}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubLu, err := wLu.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pLuV13, err := Prove(sprLu, pkLu, wLu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encLuV13 := encodeProof(t, pLuV13)
+	if encLuV13[4] != versionV13 {
+		t.Fatalf("lookup v13 version = %d, want %d", encLuV13[4], versionV13)
+	}
+	gotLuV13, _, err := dec.DecodeForVerify(encLuV13)
+	if err != nil {
+		t.Fatalf("DecodeForVerify lookup v13: %v", err)
+	}
+	if err := Verify(gotLuV13, vkLu, pubLu.Vector().(fr.Vector)); err != nil {
+		t.Fatalf("Verify lookup v13: %v", err)
+	}
+
+	// 6. Proof-stripping / version malleability check: stripping tree 0 from a
+	// v12 proof and flipping OmitTree0=true must fail transcript verification.
+	var stripped Proof
+	if _, err := stripped.ReadFromBytes(encV12); err != nil {
+		t.Fatal(err)
+	}
+	stripped.Opening.OmitTree0 = true
+	if len(stripped.Opening.Rounds) > 0 {
+		for j := range stripped.Opening.Rounds[0].Queries {
+			stripped.Opening.Rounds[0].Queries[j].Leaves[0] = nil
+			stripped.Opening.Rounds[0].Queries[j].Salts[0] = nil
+		}
+		stripped.Opening.Rounds[0].OctopusPaths[0] = nil
+	} else {
+		for j := range stripped.Opening.FinalQueries {
+			stripped.Opening.FinalQueries[j].Leaves[0] = nil
+			stripped.Opening.FinalQueries[j].Salts[0] = nil
+		}
+		stripped.Opening.FinalOctopusPaths[0] = nil
+	}
+	if err := Verify(&stripped, f.vk, f.public); err == nil {
+		t.Fatal("stripped v12->v13 proof was accepted (malleability)")
+	}
+
+	// 7. Malformed v13 headers must be rejected with ErrInvalidProof.
+	badV13 := []struct {
+		name  string
+		flags byte
+	}{
+		{"missing_omit_bit", 16 | 4},
+		{"missing_octopus_bit", 32 | 16},
+		{"missing_batched_bit", 32 | 4},
+		{"invalid_mode_3", 32 | 16 | 4 | 3},
+		{"paired_without_lookup", 32 | 16 | 8 | 4},
+		{"unknown_flag_bit_6", 64 | 32 | 16 | 4},
+	}
+	for _, bc := range badV13 {
+		raw := append(append([]byte(nil), magicProof[:]...), versionV13, 0, 0, 0, bc.flags)
+		if _, err := new(Proof).ReadFromBytes(raw); !errors.Is(err, ErrInvalidProof) {
+			t.Fatalf("%s: expected ErrInvalidProof, got %v", bc.name, err)
+		}
+		if _, _, err := dec.DecodeForVerify(raw); !errors.Is(err, ErrInvalidProof) {
 			t.Fatalf("%s (decoder): expected ErrInvalidProof, got %v", bc.name, err)
 		}
 	}

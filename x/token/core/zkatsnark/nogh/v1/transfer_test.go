@@ -49,8 +49,9 @@ var (
 	benchNativeLookups    = flag.Bool("native_lookups", false, "enable native LogUp-GKR lookup tables for in-circuit SHA-256 (supported by hyperplonk, hyperplonk-johnson; mutually exclusive with -lookups)")
 	benchWHIRLogInvRate   = flag.Int("whir_log_inv_rate", 0, "override WHIR log2(1/ρ) for hyperplonk / hyperplonk-johnson (0 = default 3; supported: 1, 2, 3)")
 	benchMaskPool         = flag.Int("mask_pool", 0, "optional offline WHIR mask pool capacity for hyperplonk (0 = disabled)")
-	benchOctopus          = flag.Bool("octopus", false, "optional Octopus batched Merkle multi-proofs (versionV9/v11/v12 compact wire format) for hyperplonk")
-	benchBatchedStatement = flag.Bool("batched_statement", false, "optional single-absorb batched WHIR statement binding (versionV12 wire format) for hyperplonk")
+	benchOctopus          = flag.Bool("octopus", true, "Octopus batched Merkle multi-proofs (versionV9/v11/v12/v13 compact wire format) for hyperplonk")
+	benchBatchedStatement = flag.Bool("batched_statement", true, "single-absorb batched WHIR statement binding (versionV12/v13 wire format) for hyperplonk")
+	benchLocalVK          = flag.Bool("local_vk", false, "omit Round-0 tree-0 VK leaves/co-paths on pinned arities (versionV13 local-VK wire format) for hyperplonk")
 	benchMaxFinalVars     = flag.Int("max_final_vars", 0, "override WHIR MaxFinalVars early-stopping threshold for hyperplonk (0 = default 3)")
 	benchMaxProvers       = flag.Int("max_provers", 0, "optional proveSem admission cap for hyperplonk (0 = GOMAXPROCS)")
 )
@@ -91,6 +92,7 @@ func transferBenchmarkConfigurations(cases []benchmark2.TestCase) (map[uint64]*t
 	backend.SetHyperPlonkMaskPoolCapacity(*benchMaskPool)
 	backend.SetHyperPlonkOctopusProofs(*benchOctopus)
 	backend.SetHyperPlonkBatchedStatement(*benchBatchedStatement)
+	backend.SetHyperPlonkLocalVKProofs(*benchLocalVK)
 	if err := backend.SetHyperPlonkDefaultMaxFinalVars(*benchMaxFinalVars); err != nil {
 		return nil, err
 	}

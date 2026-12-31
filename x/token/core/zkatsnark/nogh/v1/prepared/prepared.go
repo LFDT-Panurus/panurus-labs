@@ -81,6 +81,31 @@ func NewParams(p *pp.PublicParams) (*Params, error) {
 	}, nil
 }
 
+const defaultMaxActionVerifierCacheEntries = 64
+
+// IsPinnedLocalVKArity reports whether (snarkIn, migIn, out) belongs to the
+// deterministic pinned hot-arity set eligible for versionV13 local-VK proofs.
+// Pinned entries retain the precomputed tree-0 RS codeword and are never
+// evicted from the verifier arity cache, preventing eviction CPU-DoS and
+// validator consensus splits.
+func IsPinnedLocalVKArity(snarkIn, migIn, out int) bool {
+	if migIn != 0 {
+		return false
+	}
+	switch {
+	case snarkIn == 1 && (out == 1 || out == 2):
+		return true
+	case snarkIn == 2 && (out == 1 || out == 2 || out == 3):
+		return true
+	case snarkIn == 0 && (out == 1 || out == 2):
+		return true
+	case snarkIn == 3 && out == 2:
+		return true
+	default:
+		return false
+	}
+}
+
 type actionArityKey struct {
 	snarkIn int
 	migIn   int
@@ -95,12 +120,17 @@ type actionVerifierEntry struct {
 }
 
 type actionVerifierCache struct {
-	mu      sync.RWMutex
-	entries map[actionArityKey]*actionVerifierEntry
+	mu             sync.RWMutex
+	maxNonPinned   int
+	entries        map[actionArityKey]*actionVerifierEntry
+	nonPinnedOrder []actionArityKey
 }
 
 func newActionVerifierCache() *actionVerifierCache {
-	return &actionVerifierCache{entries: make(map[actionArityKey]*actionVerifierEntry)}
+	return &actionVerifierCache{
+		maxNonPinned: defaultMaxActionVerifierCacheEntries,
+		entries:      make(map[actionArityKey]*actionVerifierEntry),
+	}
 }
 
 type actionProverEntry struct {
@@ -139,9 +169,12 @@ func (v *Verifier) HasActionVerifyingKey(snarkIn, migIn, out int) bool {
 
 // ActionVerifyingKey returns the verifying key for
 // ActionCircuit(snarkIn, migIn, out). The circuit is compiled and indexed on
-// demand and cached per arity tuple.
+// demand and cached per arity tuple. Pinned hot arities retain their
+// precomputed tree-0 codeword (for versionV13) and are never evicted; non-pinned
+// arities are bounded by an admission cap to prevent multi-arity OOM DoS.
 func (v *Verifier) ActionVerifyingKey(snarkIn, migIn, out int) (*backend.VerifyingKey, error) {
 	key := actionArityKey{snarkIn: snarkIn, migIn: migIn, out: out}
+	pinned := IsPinnedLocalVKArity(snarkIn, migIn, out)
 	v.actionCache.mu.RLock()
 	entry, ok := v.actionCache.entries[key]
 	v.actionCache.mu.RUnlock()
@@ -149,24 +182,61 @@ func (v *Verifier) ActionVerifyingKey(snarkIn, migIn, out int) (*backend.Verifyi
 		v.actionCache.mu.Lock()
 		entry, ok = v.actionCache.entries[key]
 		if !ok {
+			if !pinned && v.actionCache.maxNonPinned > 0 && len(v.actionCache.nonPinnedOrder) >= v.actionCache.maxNonPinned {
+				evict := v.actionCache.nonPinnedOrder[0]
+				copy(v.actionCache.nonPinnedOrder, v.actionCache.nonPinnedOrder[1:])
+				v.actionCache.nonPinnedOrder = v.actionCache.nonPinnedOrder[:len(v.actionCache.nonPinnedOrder)-1]
+				delete(v.actionCache.entries, evict)
+			}
 			entry = &actionVerifierEntry{}
 			v.actionCache.entries[key] = entry
+			if !pinned {
+				v.actionCache.nonPinnedOrder = append(v.actionCache.nonPinnedOrder, key)
+			}
 		}
 		v.actionCache.mu.Unlock()
 	}
 
 	entry.once.Do(func() {
+		defer func() {
+			if entry.err != nil {
+				v.actionCache.mu.Lock()
+				if cur, ok := v.actionCache.entries[key]; ok && cur == entry {
+					delete(v.actionCache.entries, key)
+					if !pinned {
+						for i, k := range v.actionCache.nonPinnedOrder {
+							if k == key {
+								copy(v.actionCache.nonPinnedOrder[i:], v.actionCache.nonPinnedOrder[i+1:])
+								v.actionCache.nonPinnedOrder = v.actionCache.nonPinnedOrder[:len(v.actionCache.nonPinnedOrder)-1]
+
+								break
+							}
+						}
+					}
+				}
+				v.actionCache.mu.Unlock()
+			}
+		}()
+
 		cs, err := setup.CompileActionCircuit(v.pp, snarkIn, migIn, out)
 		if err != nil {
 			entry.err = errors.Wrapf(err, "prepared: compiling variable-arity action circuit (%d, %d, %d)", snarkIn, migIn, out)
 
 			return
 		}
-		_, vk, err := backend.SetupWithSRS(v.backend, cs, v.plonkSRS)
+		pk, vk, err := backend.SetupWithSRS(v.backend, cs, v.plonkSRS)
 		if err != nil {
 			entry.err = errors.Wrapf(err, "prepared: deriving action verifying key (%d, %d, %d)", snarkIn, migIn, out)
 
 			return
+		}
+		defer backend.DisableMaskPool(pk)
+		if pinned {
+			if err := backend.AttachLocalTree0(pk, vk); err != nil {
+				entry.err = errors.Wrapf(err, "prepared: attaching local tree0 (%d, %d, %d)", snarkIn, migIn, out)
+
+				return
+			}
 		}
 		entry.vk = vk
 		entry.ready.Store(true)
@@ -265,6 +335,9 @@ func (p *Prover) ActionCircuitAndKey(snarkIn, migIn, out int) (constraint.Constr
 			entry.err = errors.Wrapf(err, "prepared: deriving action proving key (%d, %d, %d)", snarkIn, migIn, out)
 
 			return
+		}
+		if IsPinnedLocalVKArity(snarkIn, migIn, out) {
+			backend.SetPinnedLocalVK(pk, true)
 		}
 		entry.cs = cs
 		entry.pk = pk

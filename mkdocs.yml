@@ -77,6 +77,7 @@ nav:
       - ZKAT-SNARK Driver: drivers/zkatsnark.md
       - ZKAT-SNARK HyperPlonk Optimizations: drivers/zkatsnark-hyperplonk-optimizations.md
       - ZKAT-SNARK HyperPlonk Optimizations (History): drivers/zkatsnark-hyperplonk-optimizations-history.md
+      - ZKAT-SNARK Kestrel Feasibility: drivers/zkatsnark-kestrel-feasibility.md
       - ZKAT-SNARK Performance Evaluation: drivers/zkatsnark-performance-evaluation.md
       - cfabtoken Driver: drivers/cfabtoken.md
       - hashcomm Token Type: services/tokens-hashcomm.md

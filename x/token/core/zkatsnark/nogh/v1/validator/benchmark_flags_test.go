@@ -22,14 +22,16 @@ const defaultBenchmarkProofSystem = setup.ProofSystemPlonk
 const defaultBenchmarkCommitmentScheme = setup.CommitmentPoseidon2
 
 var (
-	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk, plonkfri, hyperplonk or hyperplonk-johnson (default plonk)")
-	benchCommitmentScheme = flag.String("commitment_scheme", "", "commitment scheme to benchmark: poseidon2, mimc, sha256, sha3, keccak256 or pedersen (default poseidon2)")
-	benchUseLookups       = flag.Bool("lookups", false, "enable LogUp lookup tables for in-circuit SHA-256 (supported by plonk, hyperplonk, hyperplonk-johnson)")
-	benchNativeLookups    = flag.Bool("native_lookups", false, "enable native LogUp-GKR lookup tables for in-circuit SHA-256 (supported by hyperplonk, hyperplonk-johnson; mutually exclusive with -lookups)")
-	benchWHIRLogInvRate   = flag.Int("whir_log_inv_rate", 0, "override WHIR log2(1/ρ) for hyperplonk / hyperplonk-johnson (0 = default 3; supported: 1, 2, 3)")
-	benchOctopus          = flag.Bool("octopus", false, "optional Octopus batched Merkle multi-proofs (versionV9/v11/v12 compact wire format) for hyperplonk")
-	benchBatchedStatement = flag.Bool("batched_statement", false, "optional single-absorb batched WHIR statement binding (versionV12 wire format) for hyperplonk")
-	benchMaxFinalVars     = flag.Int("max_final_vars", 0, "override WHIR MaxFinalVars early-stopping threshold for hyperplonk (0 = default 3)")
+	benchProofSystem            = flag.String("proof_system", "", "ZK proof system to benchmark: plonk, plonkfri, hyperplonk or hyperplonk-johnson (default plonk)")
+	benchCommitmentScheme       = flag.String("commitment_scheme", "", "commitment scheme to benchmark: poseidon2, mimc, sha256, sha3, keccak256 or pedersen (default poseidon2)")
+	benchUseLookups             = flag.Bool("lookups", false, "enable LogUp lookup tables for in-circuit SHA-256 (supported by plonk, hyperplonk, hyperplonk-johnson)")
+	benchNativeLookups          = flag.Bool("native_lookups", false, "enable native LogUp-GKR lookup tables for in-circuit SHA-256 (supported by hyperplonk, hyperplonk-johnson; mutually exclusive with -lookups)")
+	benchWHIRLogInvRate         = flag.Int("whir_log_inv_rate", 0, "override WHIR log2(1/ρ) for hyperplonk / hyperplonk-johnson (0 = default 3; supported: 1, 2, 3)")
+	benchOctopus                = flag.Bool("octopus", true, "Octopus batched Merkle multi-proofs (versionV9/v11/v12/v13 compact wire format) for hyperplonk")
+	benchBatchedStatement       = flag.Bool("batched_statement", true, "single-absorb batched WHIR statement binding (versionV12/v13 wire format) for hyperplonk")
+	benchLocalVK                = flag.Bool("local_vk", false, "omit Round-0 tree-0 VK leaves/co-paths on pinned arities (versionV13 local-VK wire format) for hyperplonk")
+	benchAdaptiveParallelVerify = flag.Bool("adaptive_parallel_verify", false, "opt-in adaptive par.Claim-gated Sig || ZK overlap during transfer verification")
+	benchMaxFinalVars           = flag.Int("max_final_vars", 0, "override WHIR MaxFinalVars early-stopping threshold for hyperplonk (0 = default 3)")
 )
 
 // benchmarkProofSystem returns the proof system selected via the

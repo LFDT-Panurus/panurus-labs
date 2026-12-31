@@ -200,6 +200,42 @@ type VerifyingKey struct {
 	LookupQueryVars             int               // k_Q: native lookup query sub-domain has 2^k_Q rows (0 defaults to NumVars)
 	PairedGate                  bool              // true when M2 (x ⊕ 1) + M3 (d = col3) paired-row gate with Q2 is active
 	Digest                      [sha256.Size]byte // binds all fields above; derived, not serialized
+	localTree0                  *whir.LocalTree0  // optional verifier-side precomputed tree 0 codeword (versionV13); derived, not serialized
+}
+
+// HasLocalTree0 reports whether vk holds a precomputed local tree 0 codeword
+// for verifying versionV13 proofs.
+func (vk *VerifyingKey) HasLocalTree0() bool {
+	return vk != nil && vk.localTree0 != nil
+}
+
+// AttachLocalTree0 extracts the leaf-interleaved Round-0 codeword from pk and
+// attaches it to vk after verifying its Merkle root matches vk.Root. Must be
+// called during setup before vk is shared for concurrent Verify calls.
+func AttachLocalTree0(pk *ProvingKey, vk *VerifyingKey) error {
+	if pk == nil || pk.committed == nil || vk == nil {
+		return errors.New("hyperplonk: cannot attach local tree0 with nil key or commitment")
+	}
+	if pk.committed.Root != vk.Root {
+		return errors.New("hyperplonk: proving key commitment root does not match verifying key root")
+	}
+	params, err := vk.params()
+	if err != nil {
+		return err
+	}
+	if len(params.Rounds) == 0 {
+		return errors.New("hyperplonk: invalid WHIR parameters (no rounds)")
+	}
+	lt, err := whir.NewLocalTree0(pk.committed, params.Rounds[0].Fold)
+	if err != nil {
+		return err
+	}
+	if lt.Root != vk.Root {
+		return errors.New("hyperplonk: local tree0 root mismatch")
+	}
+	vk.localTree0 = lt
+
+	return nil
 }
 
 // EffectiveLogInvRate returns the WHIR log₂(1/ρ₀) for this verifying key,
@@ -266,10 +302,21 @@ func (pk *ProvingKey) VerifyingKey() any { return pk.Vk }
 
 // ProvingKey holds the preprocessed polynomials and their commitment.
 type ProvingKey struct {
-	Vk        *VerifyingKey
-	index     *piop.Index
-	committed *whir.Committed
-	maskPool  *maskPool
+	Vk            *VerifyingKey
+	index         *piop.Index
+	committed     *whir.Committed
+	maskPool      *maskPool
+	pinnedLocalVK bool
+}
+
+// SetPinnedLocalVK marks whether this proving key belongs to a deterministic
+// pinned hot-arity set eligible to emit versionV13 proofs when LocalVKProofs
+// is enabled. Must be called during setup before pk is shared for concurrent
+// Prove calls.
+func (pk *ProvingKey) SetPinnedLocalVK(pinned bool) {
+	if pk != nil {
+		pk.pinnedLocalVK = pinned
+	}
 }
 
 // Proof is the PIOP transcript, the value of every committed polynomial at
@@ -1539,7 +1586,8 @@ func proveWiresSlabLockedWithPreMask(pk *ProvingKey, public []fr.Element, wSlab,
 	if mask.err != nil {
 		return nil, mask.err
 	}
-	if proof.Opening, err = whir.OpenBatchWithMaskValuesAndWeights(tr, params, committed, forms, proof.Values, maskValues, mask.c, sparseCol0Mask, fw); err != nil {
+	omitTree0 := pk.pinnedLocalVK && whir.LocalVKProofs()
+	if proof.Opening, err = whir.OpenBatchWithMaskValuesWeightsAndOmitTree0(tr, params, committed, forms, proof.Values, maskValues, mask.c, sparseCol0Mask, fw, omitTree0); err != nil {
 		return nil, err
 	}
 
@@ -1668,5 +1716,5 @@ func Verify(proof *Proof, vk *VerifyingKey, public fr.Vector) error {
 	saltedArr[1+numComms] = true
 	nbTrees := 2 + numComms
 
-	return whir.VerifyBatchWithCache(tr, params, roots[:nbTrees], nbPolysArr[:nbTrees], saltedArr[:nbTrees], forms, proof.Values, proof.Opening, vk.getRootCache(params))
+	return whir.VerifyBatchWithLocalTree0(tr, params, roots[:nbTrees], nbPolysArr[:nbTrees], saltedArr[:nbTrees], forms, proof.Values, proof.Opening, vk.getRootCache(params), vk.localTree0)
 }

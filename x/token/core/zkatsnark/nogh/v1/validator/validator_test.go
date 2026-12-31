@@ -1174,6 +1174,8 @@ const idemixTestdataPath = "../testutils/testdata"
 func testutilsConfigurations(cases []benchmark2.TestCase) (map[uint64]*testutils.SetupConfigurations, error) {
 	backend.SetHyperPlonkOctopusProofs(*benchOctopus)
 	backend.SetHyperPlonkBatchedStatement(*benchBatchedStatement)
+	backend.SetHyperPlonkLocalVKProofs(*benchLocalVK)
+	validator.SetAdaptiveParallelTransferVerify(*benchAdaptiveParallelVerify)
 	if err := backend.SetHyperPlonkDefaultMaxFinalVars(*benchMaxFinalVars); err != nil {
 		return nil, err
 	}

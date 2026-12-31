@@ -427,7 +427,8 @@ type Proof struct {
 	Final             polynomial.MultiLin // f̂_M on the hypercube
 	FinalQueries      []Query             // openings of f_{M−1}
 	FinalOctopusPaths [][]Digest          // optional deduplicated batched Merkle co-paths for FinalQueries
-	BatchedStatement  bool                // true when WHIR statement was bound via single-absorb bindStatementV2 (versionV12)
+	BatchedStatement  bool                // true when WHIR statement was bound via single-absorb bindStatementV2 (versionV12/v13)
+	OmitTree0         bool                // true when Round-0 tree 0 leaves and Octopus co-paths are omitted (versionV13, verifier supplies LocalTree0)
 	arena             *proofArena         // pooled query backing memory, released via Release
 }
 
@@ -1969,11 +1970,31 @@ func queryIndices(tr Transcript, t, nbLeaves int) []int {
 var (
 	octopusProofs    atomic.Bool
 	batchedStatement atomic.Bool
+	localVKProofs    atomic.Bool
 )
 
+func init() {
+	octopusProofs.Store(true)
+	batchedStatement.Store(true)
+}
+
+// SetLocalVKProofs enables or disables emitting versionV13 proofs that omit
+// Round-0 tree 0 (preprocessed verifying key) leaves and Octopus co-paths on
+// the wire for pinned arities. Disabled by default so proofs remain
+// self-contained for stateless light clients and unpinned arities unless
+// explicitly enabled.
+func SetLocalVKProofs(enabled bool) {
+	localVKProofs.Store(enabled)
+}
+
+// LocalVKProofs reports whether versionV13 local-VK proof omission is enabled.
+func LocalVKProofs() bool {
+	return localVKProofs.Load()
+}
+
 // SetOctopusProofs enables or disables Octopus batched Merkle multi-proofs
-// during proof generation. It is opt-in and defaults to false so existing
-// proofs and wire formats are unchanged unless enabled.
+// during proof generation. Enabled by default (versionV12+ compact wire
+// format); disable only for legacy A/B comparisons.
 func SetOctopusProofs(enabled bool) {
 	octopusProofs.Store(enabled)
 }
@@ -1985,8 +2006,8 @@ func OctopusProofs() bool {
 }
 
 // SetBatchedStatement enables or disables single-absorb batched WHIR statement
-// binding (versionV12 wire format) during proof generation. Defaults to false
-// so existing proofs and wire formats are unchanged unless enabled.
+// binding (versionV12+ wire format) during proof generation. Enabled by
+// default; disable only for legacy A/B comparisons.
 func SetBatchedStatement(enabled bool) {
 	batchedStatement.Store(enabled)
 }
@@ -1997,7 +2018,7 @@ func BatchedStatement() bool {
 	return batchedStatement.Load()
 }
 
-func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int, useOctopus bool) ([]Query, [][]Digest) {
+func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int, useOctopus, omitTree0 bool) ([]Query, [][]Digest) {
 	nq := len(idx)
 	nt := len(cs)
 	if nq == 0 || nt == 0 {
@@ -2011,7 +2032,10 @@ func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int, useOcto
 	totalLeafElems := 0
 	totalPathDigests := 0
 	totalSaltBytes := 0
-	for _, c := range cs {
+	for t, c := range cs {
+		if omitTree0 && t == 0 {
+			continue
+		}
 		totalLeafElems += len(c.codewords) * stride
 		totalPathDigests += len(c.tree.levels) - 1
 		if c.saltBuf != nil {
@@ -2096,7 +2120,10 @@ func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int, useOcto
 	}
 
 	allStd := true
-	for _, c := range cs {
+	for t, c := range cs {
+		if omitTree0 && t == 0 {
+			continue
+		}
 		if !c.stdForm {
 			allStd = false
 
@@ -2115,6 +2142,12 @@ func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int, useOcto
 		q[j].Salts = saltSlices[base : base+nt : base+nt]
 		q[j].StdLeaves = allStd
 		for t, c := range cs {
+			if omitTree0 && t == 0 {
+				q[j].Leaves[0] = nil
+				q[j].Salts[0] = nil
+
+				continue
+			}
 			nb := len(c.codewords[0]) >> k
 			leafLen := len(c.codewords) * stride
 			dstLeaf := leavesFlat[leafOff : leafOff+leafLen : leafOff+leafLen]
@@ -2182,6 +2215,11 @@ func openQueriesInto(slab *querySlab, cs []*Committed, k int, idx []int, useOcto
 
 	octoOff := 0
 	for t, c := range cs {
+		if omitTree0 && t == 0 {
+			octopusSlices[0] = nil
+
+			continue
+		}
 		co := c.tree.octopusPath(pathsFlat[octoOff:octoOff:len(pathsFlat)], octopusPos, uniqIdx)
 		octopusSlices[t] = co[:len(co):len(co)]
 		octoOff += len(co)
@@ -2371,6 +2409,13 @@ func OpenBatchWithMaskAndValues(tr Transcript, p Params, cs []*Committed, forms 
 // OpenBatchWithMaskValuesAndWeights is OpenBatchWithMaskAndValues accepting an
 // optional FormWeights cache from EvaluationsWithMaskAndWeights.
 func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed, forms []Form, values [][]fr.Element, maskValues []fr.Element, cm *Committed, sparseCol0Mask uint64, fw *FormWeights) (*Proof, error) {
+	return OpenBatchWithMaskValuesWeightsAndOmitTree0(tr, p, cs, forms, values, maskValues, cm, sparseCol0Mask, fw, false)
+}
+
+// OpenBatchWithMaskValuesWeightsAndOmitTree0 is OpenBatchWithMaskValuesAndWeights
+// that optionally omits Round-0 tree 0 leaves and Octopus co-paths (versionV13)
+// when omitTree0 is true and Octopus + BatchedStatement are active.
+func OpenBatchWithMaskValuesWeightsAndOmitTree0(tr Transcript, p Params, cs []*Committed, forms []Form, values [][]fr.Element, maskValues []fr.Element, cm *Committed, sparseCol0Mask uint64, fw *FormWeights, omitTree0 bool) (*Proof, error) {
 	defer fw.Release()
 	if cm == nil || len(cm.tables) != 1 || cm.saltBuf == nil || len(cm.tables[0]) != 1<<p.NumVars {
 		return nil, errors.New("whir: the mask must be one salted polynomial of full size")
@@ -2612,8 +2657,14 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 	proof.Initial, _, claim = sumcheck.ProveRoundsWithClaim(tr, &tables[0], &tables[1], p.Rounds[0].Fold, claim)
 
 	useOctopus := octopusProofs.Load()
+	emitOmitTree0 := omitTree0 && useOctopus && useBatchedStmt && len(cs) >= 2 && cs[0].saltBuf == nil
+	proof.OmitTree0 = emitOmitTree0
 	if useOctopus {
-		tr.Append("whir/merkle-format", []byte{1})
+		if emitOmitTree0 {
+			tr.Append("whir/merkle-format", []byte{2})
+		} else {
+			tr.Append("whir/merkle-format", []byte{1})
+		}
 	}
 	prev := cs
 	var prevOne [1]*Committed
@@ -2654,7 +2705,7 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 		}
 		idx := queryIndices(tr, rPrev.Queries, rPrev.Leaves())
 		gamma := tr.Challenge("whir/gamma")
-		rp.Queries, rp.OctopusPaths = openQueriesInto(&arena.slabs[i-1], prev, rPrev.Fold, idx, useOctopus)
+		rp.Queries, rp.OctopusPaths = openQueriesInto(&arena.slabs[i-1], prev, rPrev.Fold, idx, useOctopus, emitOmitTree0 && i == 1)
 
 		// W_i = W_{i−1}(α_{i−1}, ·) + Σ_j γ^(j+1)·eq(pow(z_j), ·)
 		// Deduplicate repeated query indices (summing their coefficients).
@@ -2755,7 +2806,7 @@ func OpenBatchWithMaskValuesAndWeights(tr Transcript, p Params, cs []*Committed,
 	if len(p.Rounds) == 1 && lastRound.PoWBits > 0 {
 		proof.Round0PoWNonce = grindPoW(tr, lastRound.PoWBits)
 	}
-	proof.FinalQueries, proof.FinalOctopusPaths = openQueriesInto(&arena.slabs[len(p.Rounds)-1], prev, lastRound.Fold, queryIndices(tr, lastRound.Queries, lastRound.Leaves()), useOctopus)
+	proof.FinalQueries, proof.FinalOctopusPaths = openQueriesInto(&arena.slabs[len(p.Rounds)-1], prev, lastRound.Fold, queryIndices(tr, lastRound.Queries, lastRound.Leaves()), useOctopus, emitOmitTree0 && len(p.Rounds) == 1)
 
 	return proof, nil
 }
@@ -2884,7 +2935,7 @@ func checkQueries(o oracle, r Round, idx []int, queries []Query, alphas []fr.Ele
 		sc.terms = sc.terms[:0]
 		verifyScratchPool.Put(sc)
 	}()
-	vals, ys, err := checkQueriesWithScratch(sc, nil, o, r, idx, queries, nil, alphas, false)
+	vals, ys, err := checkQueriesWithScratch(sc, nil, nil, o, r, idx, queries, nil, alphas, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2909,7 +2960,7 @@ func validateQueryShape(q Query, o oracle, size int) bool {
 	return true
 }
 
-func validateOctopusQueryShape(q Query, o oracle, size int) bool {
+func validateOctopusQueryShape(q Query, o oracle, size int, omitTree0 bool) bool {
 	if len(q.Leaves) != len(o.roots) || len(q.Salts) != len(o.roots) {
 		return false
 	}
@@ -2919,6 +2970,13 @@ func validateOctopusQueryShape(q Query, o oracle, size int) bool {
 		}
 	}
 	for tree := range o.roots {
+		if omitTree0 && tree == 0 {
+			if len(q.Leaves[0]) != 0 || len(q.Salts[0]) != 0 {
+				return false
+			}
+
+			continue
+		}
 		if len(q.Leaves[tree]) != o.widths[tree]*size {
 			return false
 		}
@@ -2953,12 +3011,29 @@ func querySalt(q Query, o oracle, tree int) []byte {
 }
 
 func combineAndFoldQuery(combined []fr.Element, o oracle, size int, firstOne bool, q Query, alphas []fr.Element, logDomain, ix int) fr.Element {
+	return combineAndFoldQueryWithLocalTree0(combined, o, size, firstOne, q, alphas, logDomain, ix, nil, nil)
+}
+
+func combineAndFoldQueryWithLocalTree0(combined []fr.Element, o oracle, size int, firstOne bool, q Query, alphas []fr.Element, logDomain, ix int, lt0 *LocalTree0, montBuf []fr.Element) fr.Element {
 	if !firstOne {
 		clear(combined)
 	}
 	poly := 0
 	for tree := range o.roots {
-		leaf := q.Leaves[tree]
+		var leaf []fr.Element
+		if tree == 0 && lt0 != nil {
+			leaf = lt0.Leaf(ix)
+			if !q.StdLeaves {
+				// LocalTree0 stores leaves in standard form; normalize to
+				// Montgomery form to match wire leaves when StdLeaves=false.
+				for i := range leaf {
+					montBuf[i].Mul(&leaf[i], &twoInvPowsStdToMont[0])
+				}
+				leaf = montBuf[:len(leaf)]
+			}
+		} else {
+			leaf = q.Leaves[tree]
+		}
 		for w := range o.widths[tree] {
 			if poly == 0 && firstOne {
 				copy(combined, leaf[w*size:(w+1)*size])
@@ -2972,7 +3047,7 @@ func combineAndFoldQuery(combined []fr.Element, o oracle, size int, firstOne boo
 	return foldLeafInPlace(combined, alphas, logDomain, ix, q.StdLeaves)
 }
 
-func checkQueriesWithScratch(sc *verifyScratch, root0Cache *RootCache, o oracle, r Round, idx []int, queries []Query, octopusPaths [][]Digest, alphas []fr.Element, allowParallel bool) ([]fr.Element, []fr.Element, error) {
+func checkQueriesWithScratch(sc *verifyScratch, root0Cache *RootCache, localTree0 *LocalTree0, o oracle, r Round, idx []int, queries []Query, octopusPaths [][]Digest, alphas []fr.Element, allowParallel bool) ([]fr.Element, []fr.Element, error) {
 	if len(queries) != len(idx) {
 		return nil, nil, ErrProofShape
 	}
@@ -2987,11 +3062,14 @@ func checkQueriesWithScratch(sc *verifyScratch, root0Cache *RootCache, o oracle,
 	ys := sc.ysBuf[:n]
 
 	if octopusPaths != nil {
-		if err := checkQueriesOctopus(sc, vals, ys, root0Cache, o, r, idx, queries, octopusPaths, alphas); err != nil {
+		if err := checkQueriesOctopus(sc, vals, ys, root0Cache, localTree0, o, r, idx, queries, octopusPaths, alphas); err != nil {
 			return nil, nil, err
 		}
 
 		return vals, ys, nil
+	}
+	if localTree0 != nil {
+		return nil, nil, ErrProofShape
 	}
 
 	if allowParallel && parallelVerify.Load() && n >= 8 && par.Workers() > 1 {
@@ -3033,14 +3111,18 @@ func checkQueriesWithScratch(sc *verifyScratch, root0Cache *RootCache, o oracle,
 	return vals, ys, nil
 }
 
-func checkQueriesOctopus(sc *verifyScratch, vals, ys []fr.Element, root0Cache *RootCache, o oracle, r Round, idx []int, queries []Query, octopusPaths [][]Digest, alphas []fr.Element) error {
+func checkQueriesOctopus(sc *verifyScratch, vals, ys []fr.Element, root0Cache *RootCache, localTree0 *LocalTree0, o oracle, r Round, idx []int, queries []Query, octopusPaths [][]Digest, alphas []fr.Element) error {
 	if len(octopusPaths) != len(o.roots) {
+		return ErrProofShape
+	}
+	omitTree0 := localTree0 != nil
+	if omitTree0 && len(octopusPaths[0]) != 0 {
 		return ErrProofShape
 	}
 	size := 1 << r.Fold
 	n := len(idx)
 	for j := range n {
-		if !validateOctopusQueryShape(queries[j], o, size) {
+		if !validateOctopusQueryShape(queries[j], o, size, omitTree0) {
 			return ErrProofShape
 		}
 	}
@@ -3085,6 +3167,9 @@ func checkQueriesOctopus(sc *verifyScratch, vals, ys []fr.Element, root0Cache *R
 	nbLeaves := r.Leaves()
 	useBatchSHA := (hasHWSHA256 || canHashNodes16Fast()) && batchVerifySHA256.Load()
 	for t := range o.roots {
+		if omitTree0 && t == 0 {
+			continue
+		}
 		var rc *RootCache
 		if t == 0 {
 			rc = root0Cache
@@ -3108,18 +3193,34 @@ func checkQueriesOctopus(sc *verifyScratch, vals, ys []fr.Element, root0Cache *R
 	} else {
 		combined = make([]fr.Element, size)
 	}
-	singleOne := len(o.roots) == 1 && o.widths[0] == 1 && o.coefs[0].IsOne()
+	var montStack [64]fr.Element
+	var montBuf []fr.Element
+	if omitTree0 && n > 0 && !queries[0].StdLeaves {
+		if localTree0.LeafLen <= len(montStack) {
+			montBuf = montStack[:localTree0.LeafLen]
+		} else {
+			montBuf = make([]fr.Element, localTree0.LeafLen)
+		}
+	}
+	singleOne := len(o.roots) == 1 && o.widths[0] == 1 && o.coefs[0].IsOne() && !omitTree0
 	firstOne := len(o.coefs) > 0 && o.coefs[0].IsOne()
 
 	for i := 0; i < n; {
 		ix := pairs[i].idx
 		q := queries[pairs[i].q]
+		if omitTree0 && !q.StdLeaves && len(montBuf) < localTree0.LeafLen {
+			if localTree0.LeafLen <= len(montStack) {
+				montBuf = montStack[:localTree0.LeafLen]
+			} else {
+				montBuf = make([]fr.Element, localTree0.LeafLen)
+			}
+		}
 		var val fr.Element
 		if singleOne {
 			copy(combined, q.Leaves[0])
 			val = foldLeafInPlace(combined, alphas, r.LogDomain, ix, q.StdLeaves)
 		} else {
-			val = combineAndFoldQuery(combined, o, size, firstOne, q, alphas, r.LogDomain, ix)
+			val = combineAndFoldQueryWithLocalTree0(combined, o, size, firstOne, q, alphas, r.LogDomain, ix, localTree0, montBuf)
 		}
 		y := domainElement(r.LogDomain-r.Fold, ix)
 		for i < n && pairs[i].idx == ix {
@@ -3432,13 +3533,20 @@ func Verify(tr Transcript, p Params, root Digest, claims []Claim, proof *Proof) 
 // values[j][k]. salted[i] says whether commitment i was made with
 // CommitSalted.
 func VerifyBatch(tr Transcript, p Params, roots []Digest, nbPolys []int, salted []bool, forms []Form, values [][]fr.Element, proof *Proof) error {
-	return verifyBatch(tr, p, roots, nbPolys, salted, forms, values, proof, nil, nil)
+	return verifyBatch(tr, p, roots, nbPolys, salted, forms, values, proof, nil, nil, nil)
 }
 
 // VerifyBatchWithCache is VerifyBatch that uses root0Cache (if non-nil) to
 // accelerate repeated Merkle path verifications against roots[0].
 func VerifyBatchWithCache(tr Transcript, p Params, roots []Digest, nbPolys []int, salted []bool, forms []Form, values [][]fr.Element, proof *Proof, root0Cache *RootCache) error {
-	return verifyBatch(tr, p, roots, nbPolys, salted, forms, values, proof, nil, root0Cache)
+	return verifyBatch(tr, p, roots, nbPolys, salted, forms, values, proof, nil, root0Cache, nil)
+}
+
+// VerifyBatchWithLocalTree0 is VerifyBatchWithCache that also accepts a
+// precomputed LocalTree0 codeword for roots[0], enabling verification of
+// versionV13 proofs with proof.OmitTree0 == true.
+func VerifyBatchWithLocalTree0(tr Transcript, p Params, roots []Digest, nbPolys []int, salted []bool, forms []Form, values [][]fr.Element, proof *Proof, root0Cache *RootCache, localTree0 *LocalTree0) error {
+	return verifyBatch(tr, p, roots, nbPolys, salted, forms, values, proof, nil, root0Cache, localTree0)
 }
 
 // Revealed describes what an accepted opening shows of the committed words
@@ -3453,12 +3561,12 @@ type Revealed struct {
 // Reveal verifies the proof like VerifyBatch and reports what it revealed.
 func Reveal(tr Transcript, p Params, roots []Digest, nbPolys []int, salted []bool, forms []Form, values [][]fr.Element, proof *Proof) (Revealed, error) {
 	var r Revealed
-	err := verifyBatch(tr, p, roots, nbPolys, salted, forms, values, proof, &r, nil)
+	err := verifyBatch(tr, p, roots, nbPolys, salted, forms, values, proof, &r, nil, nil)
 
 	return r, err
 }
 
-func verifyBatch(tr Transcript, p Params, roots []Digest, nbPolys []int, salted []bool, forms []Form, values [][]fr.Element, proof *Proof, rec *Revealed, root0Cache *RootCache) error {
+func verifyBatch(tr Transcript, p Params, roots []Digest, nbPolys []int, salted []bool, forms []Form, values [][]fr.Element, proof *Proof, rec *Revealed, root0Cache *RootCache, localTree0 *LocalTree0) error {
 	total := 0
 	for _, n := range nbPolys {
 		if n < 1 {
@@ -3627,7 +3735,21 @@ func verifyBatch(tr Transcript, p Params, roots []Digest, nbPolys []int, salted 
 			return ErrProofShape
 		}
 	}
-	if useOctopus {
+	var round0LocalTree0 *LocalTree0
+	if proof.OmitTree0 {
+		if !useOctopus || !proof.BatchedStatement || allSalted[0] {
+			return ErrProofShape
+		}
+		if localTree0 == nil ||
+			localTree0.Root != allRoots[0] ||
+			localTree0.NbLeaves != p.Rounds[0].Leaves() ||
+			localTree0.LeafLen != allNbPolys[0]*(1<<p.Rounds[0].Fold) ||
+			len(localTree0.Leaves) != localTree0.NbLeaves*localTree0.LeafLen {
+			return ErrProofShape
+		}
+		round0LocalTree0 = localTree0
+		tr.Append("whir/merkle-format", []byte{2})
+	} else if useOctopus {
 		tr.Append("whir/merkle-format", []byte{1})
 	}
 
@@ -3662,10 +3784,12 @@ func verifyBatch(tr Transcript, p Params, roots []Digest, nbPolys []int, salted 
 		}
 
 		var rc *RootCache
+		var lt0 *LocalTree0
 		if i == 1 {
 			rc = root0Cache
+			lt0 = round0LocalTree0
 		}
-		folded, ys, err := checkQueriesWithScratch(sc, rc, prev, rPrev, idx, rp.Queries, rp.OctopusPaths, alphas, i == 1)
+		folded, ys, err := checkQueriesWithScratch(sc, rc, lt0, prev, rPrev, idx, rp.Queries, rp.OctopusPaths, alphas, i == 1)
 		if err != nil {
 			return errors.Errorf("whir: iteration %d: %w", i, err)
 		}
@@ -3718,10 +3842,12 @@ func verifyBatch(tr Transcript, p Params, roots []Digest, nbPolys []int, salted 
 		rec.Leaves = append([]int(nil), idx...)
 	}
 	var finalRC *RootCache
+	var finalLT0 *LocalTree0
 	if len(p.Rounds) == 1 {
 		finalRC = root0Cache
+		finalLT0 = round0LocalTree0
 	}
-	folded, ys, err := checkQueriesWithScratch(sc, finalRC, prev, last, idx, proof.FinalQueries, proof.FinalOctopusPaths, alphas, len(p.Rounds) == 1)
+	folded, ys, err := checkQueriesWithScratch(sc, finalRC, finalLT0, prev, last, idx, proof.FinalQueries, proof.FinalOctopusPaths, alphas, len(p.Rounds) == 1)
 	if err != nil {
 		return errors.Errorf("whir: final queries: %w", err)
 	}

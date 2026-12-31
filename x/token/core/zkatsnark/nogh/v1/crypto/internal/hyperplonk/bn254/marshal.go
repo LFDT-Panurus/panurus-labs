@@ -47,6 +47,7 @@ const (
 	versionV10 = 10
 	versionV11 = 11
 	versionV12 = 12
+	versionV13 = 13
 )
 
 var (
@@ -235,6 +236,7 @@ func (d *ProofDecoder) Reset() {
 	clear(d.opening.Rounds)
 	d.opening.Rounds = d.opening.Rounds[:0]
 	d.opening.BatchedStatement = false
+	d.opening.OmitTree0 = false
 	d.opening.FinalOctopusPaths = nil
 }
 
@@ -630,7 +632,7 @@ func (r *reader) rounds() [][]fr.Element {
 
 func (r *reader) header(magic [4]byte) byte {
 	r.bytes(r.buf[:5])
-	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV9 && r.buf[4] != versionV11 && r.buf[4] != versionV12)) {
+	if r.err == nil && ([4]byte(r.buf[:4]) != magic || (r.buf[4] != version && r.buf[4] != versionV6 && r.buf[4] != versionV7 && r.buf[4] != versionV9 && r.buf[4] != versionV11 && r.buf[4] != versionV12 && r.buf[4] != versionV13)) {
 		r.fail("wrong magic or version")
 
 		return 0
@@ -1302,7 +1304,7 @@ func readQueries(r *reader) []whir.Query {
 
 const maxOctopusDigests = maxPath * maxQueries
 
-func validateOctopusRound(qs []whir.Query, octopusPaths [][]whir.Digest) bool {
+func validateOctopusRound(qs []whir.Query, octopusPaths [][]whir.Digest, omitTree0 bool) bool {
 	if octopusPaths == nil {
 		return false
 	}
@@ -1310,10 +1312,18 @@ func validateOctopusRound(qs []whir.Query, octopusPaths [][]whir.Digest) bool {
 	if nbTrees > maxTrees {
 		return false
 	}
+	if omitTree0 {
+		if nbTrees < 2 || len(octopusPaths[0]) != 0 {
+			return false
+		}
+	}
 	if len(qs) == 0 {
 		return true
 	}
 	if len(qs[0].Leaves) != nbTrees || len(qs[0].Salts) != nbTrees {
+		return false
+	}
+	if omitTree0 && (len(qs[0].Leaves[0]) != 0 || len(qs[0].Salts[0]) != 0) {
 		return false
 	}
 	for _, q := range qs {
@@ -1373,10 +1383,15 @@ func writeQueriesOctopus(w *writer, qs []whir.Query, octopusPaths [][]whir.Diges
 	}
 }
 
-func readQueriesOctopus(r *reader) ([]whir.Query, [][]whir.Digest) {
+func readQueriesOctopus(r *reader, omitTree0 bool) ([]whir.Query, [][]whir.Digest) {
 	nbQueries := r.u32(maxQueries)
 	nbTrees := r.u32(maxTrees)
 	if r.err != nil {
+		return nil, nil
+	}
+	if omitTree0 && nbTrees < 2 {
+		r.fail("v13 omit-tree0 octopus queries require at least 2 trees, got %d", nbTrees)
+
 		return nil, nil
 	}
 
@@ -1395,6 +1410,15 @@ func readQueriesOctopus(r *reader) ([]whir.Query, [][]whir.Digest) {
 			saltLens[t] = r.u32(whir.SaltSize)
 			if r.err != nil {
 				return nil, nil
+			}
+			if omitTree0 && t == 0 {
+				if leafLens[0] != 0 || saltLens[0] != 0 {
+					r.fail("v13 omit-tree0 must have empty tree 0 leaf/salt lengths, got (%d, %d)", leafLens[0], saltLens[0])
+
+					return nil, nil
+				}
+
+				continue
 			}
 			if leafLens[t] == 0 {
 				r.fail("octopus leaf length must be positive")
@@ -1448,6 +1472,15 @@ func readQueriesOctopus(r *reader) ([]whir.Query, [][]whir.Digest) {
 			}
 			for t := 0; t < nbTrees && r.err == nil; t++ {
 				leafLen := leafLens[t]
+				if leafLen == 0 {
+					q.Leaves[t] = nil
+					q.Salts[t] = nil
+					if q.RawLeaves != nil {
+						q.RawLeaves[t] = nil
+					}
+
+					continue
+				}
 				maxElems := leafLen
 				if r.src != nil {
 					maxElems = len(r.src) / fr.Bytes
@@ -1494,6 +1527,11 @@ func readQueriesOctopus(r *reader) ([]whir.Query, [][]whir.Digest) {
 	for t := 0; t < nbTrees && r.err == nil; t++ {
 		nDig := r.u32(maxOctopusDigests)
 		if r.err != nil {
+			return nil, nil
+		}
+		if omitTree0 && t == 0 && nDig != 0 {
+			r.fail("v13 omit-tree0 must have 0 tree 0 octopus digests, got %d", nDig)
+
 			return nil, nil
 		}
 		if r.src != nil {
@@ -1554,13 +1592,17 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 			break
 		}
 	}
+	hasOmitTree0 := proof.Opening.OmitTree0
+	if hasOmitTree0 && (!hasOctopus || !proof.Opening.BatchedStatement) {
+		return 0, ErrInvalidProof
+	}
 	if hasOctopus {
-		for _, rp := range proof.Opening.Rounds {
-			if !validateOctopusRound(rp.Queries, rp.OctopusPaths) {
+		for i, rp := range proof.Opening.Rounds {
+			if !validateOctopusRound(rp.Queries, rp.OctopusPaths, hasOmitTree0 && i == 0) {
 				return 0, ErrInvalidProof
 			}
 		}
-		if !validateOctopusRound(proof.Opening.FinalQueries, proof.Opening.FinalOctopusPaths) {
+		if !validateOctopusRound(proof.Opening.FinalQueries, proof.Opening.FinalOctopusPaths, hasOmitTree0 && len(proof.Opening.Rounds) == 0) {
 			return 0, ErrInvalidProof
 		}
 	} else {
@@ -1589,6 +1631,8 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	hasBatchedStmt := proof.Opening.BatchedStatement
 	ver := byte(version)
 	switch {
+	case hasOmitTree0:
+		ver = versionV13
 	case hasBatchedStmt:
 		ver = versionV12
 	case hasPaired:
@@ -1603,6 +1647,20 @@ func (proof *Proof) WriteTo(out io.Writer) (int64, error) {
 	w := &writer{w: out}
 	w.bytes(append(magicProof[:], ver))
 	switch ver {
+	case versionV13:
+		flags := 16 | 32 // bit 4: batched statement, bit 5: omit tree 0 (local VK)
+		if hasLookups {
+			flags |= 2
+		} else if hasComms {
+			flags |= 1
+		}
+		if hasOctopus {
+			flags |= 4
+		}
+		if hasPaired {
+			flags |= 8
+		}
+		w.u32(flags)
 	case versionV12:
 		flags := 16 // bit 4: batched statement binding
 		if hasLookups {
@@ -1772,6 +1830,7 @@ func (d *ProofDecoder) decode(raw []byte, stdLeaves bool) (*Proof, int64, error)
 	d.opening.Rounds = d.opening.Rounds[:0]
 	d.opening.FinalOctopusPaths = nil
 	d.opening.BatchedStatement = false
+	d.opening.OmitTree0 = false
 	d.proof.PIOP = &d.piop
 	d.proof.Opening = &d.opening
 
@@ -1819,13 +1878,39 @@ func (proof *Proof) ReadFromBytes(raw []byte) (int64, error) {
 func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *ProofDecoder) (int64, error) {
 	ver := r.header(magicProof)
 
+	isV13 := ver == versionV13
 	isV12 := ver == versionV12
 	isOctopus := ver == versionV9
 	hasPaired := ver == versionV11
 	hasComms := ver == versionV6
 	hasLookups := ver == versionV7
 	batchedStmt := false
-	if isV12 && r.err == nil {
+	omitTree0 := false
+	if isV13 && r.err == nil {
+		flags := r.u32(63)
+		mode := flags & 3
+		if r.err == nil && mode == 3 {
+			r.fail("v13 proof has invalid mode 3")
+		}
+		if r.err == nil && (flags&4) == 0 {
+			r.fail("v13 proof must set octopus flag (bit 2)")
+		}
+		if r.err == nil && (flags&16) == 0 {
+			r.fail("v13 proof must set batched statement flag (bit 4)")
+		}
+		if r.err == nil && (flags&32) == 0 {
+			r.fail("v13 proof must set omit-tree0 flag (bit 5)")
+		}
+		hasComms = mode == 1
+		hasLookups = mode == 2
+		isOctopus = true
+		hasPaired = (flags & 8) != 0
+		if r.err == nil && hasPaired && mode != 2 {
+			r.fail("v13 proof with PairedGate must have lookup mode 2, got %d", mode)
+		}
+		batchedStmt = true
+		omitTree0 = true
+	} else if isV12 && r.err == nil {
 		flags := r.u32(31)
 		mode := flags & 3
 		if r.err == nil && mode == 3 {
@@ -2032,7 +2117,7 @@ func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *Proof
 			r.bytes(rp.Root[:])
 			r.elem(&rp.OOD)
 			if isOctopus {
-				rp.Queries, rp.OctopusPaths = readQueriesOctopus(r)
+				rp.Queries, rp.OctopusPaths = readQueriesOctopus(r, omitTree0 && i == 0)
 			} else {
 				rp.Queries = readQueries(r)
 				rp.OctopusPaths = nil
@@ -2041,8 +2126,9 @@ func (proof *Proof) readInto(r *reader, p *piop.Proof, o *whir.Proof, dec *Proof
 		}
 	}
 	o.Final = r.elems(maxFinal)
+	o.OmitTree0 = omitTree0
 	if isOctopus {
-		o.FinalQueries, o.FinalOctopusPaths = readQueriesOctopus(r)
+		o.FinalQueries, o.FinalOctopusPaths = readQueriesOctopus(r, omitTree0 && iters == 0)
 	} else {
 		o.FinalQueries = readQueries(r)
 		o.FinalOctopusPaths = nil

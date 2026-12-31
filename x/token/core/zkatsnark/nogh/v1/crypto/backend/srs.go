@@ -249,10 +249,14 @@ func SetupWithSRS(b ProofSystemBackend, cs constraint.ConstraintSystem, srs *Uni
 		if err != nil {
 			return nil, nil, err
 		}
+		maxFinalVars := impl.maxFinalVars
+		if maxFinalVars == 0 {
+			maxFinalVars = hyperplonk.DefaultMaxFinalVars()
+		}
 		pk, vk, err := hyperplonk.SetupWithOptions(spr, spec, hyperplonk.SetupOptions{
 			Regime:       impl.regime,
 			LogInvRate:   impl.logInvRate,
-			MaxFinalVars: impl.maxFinalVars,
+			MaxFinalVars: maxFinalVars,
 		})
 		if err != nil {
 			return nil, nil, errors.Wrapf(err, "hyperplonk backend: dynamic setup failed")

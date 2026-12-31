@@ -51,11 +51,18 @@ func proofSize(p *Proof) int {
 	}
 	o := p.Opening
 	n += 32 * (1 + len(o.MaskValues) + len(o.MaskOOD))
-	queries := func(qs []whir.Query) {
+	queries := func(qs []whir.Query, octo [][]whir.Digest) {
 		for _, q := range qs {
 			for t := range q.Leaves {
-				n += 32*(len(q.Leaves[t])+len(q.Paths[t])) + len(q.Salts[t])
+				pathLen := 0
+				if t < len(q.Paths) {
+					pathLen = len(q.Paths[t])
+				}
+				n += 32*(len(q.Leaves[t])+pathLen) + len(q.Salts[t])
 			}
+		}
+		for _, co := range octo {
+			n += 32 * len(co)
 		}
 	}
 	for _, r := range o.Initial {
@@ -63,13 +70,13 @@ func proofSize(p *Proof) int {
 	}
 	for _, r := range o.Rounds {
 		n += 64
-		queries(r.Queries)
+		queries(r.Queries, r.OctopusPaths)
 		for _, m := range r.Sumcheck {
 			n += 32 * len(m)
 		}
 	}
 	n += 32 * len(o.Final)
-	queries(o.FinalQueries)
+	queries(o.FinalQueries, o.FinalOctopusPaths)
 
 	return n
 }
@@ -1509,8 +1516,8 @@ func TestMaxFinalVarsEndToEnd(t *testing.T) {
 		drop := sz0 - sz6
 		t.Logf("UniqueDecoding μ=16: mfv=0 proof=%d B (%.1f KiB), mfv=6 proof=%d B (%.1f KiB), drop=%d B (%.1f KiB)",
 			sz0, float64(sz0)/1024, sz6, float64(sz6)/1024, drop, float64(drop)/1024)
-		if drop < 100*1024 || drop > 140*1024 {
-			t.Fatalf("expected ~119 KiB proof size drop, got %.1f KiB", float64(drop)/1024)
+		if drop < 65*1024 || drop > 140*1024 {
+			t.Fatalf("expected ~80-120 KiB proof size drop, got %.1f KiB", float64(drop)/1024)
 		}
 	})
 }

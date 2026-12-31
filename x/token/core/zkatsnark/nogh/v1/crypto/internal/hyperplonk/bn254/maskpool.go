@@ -61,14 +61,19 @@ func SetGPUMinDomainSize(minSize int) {
 	whir.SetGPUMinDomainSize(minSize)
 }
 
-// SetOctopusProofs toggles optional Octopus batched Merkle multi-proofs
-// (versionV9/v11/v12 compact wire format). Disabled by default.
+// SetOctopusProofs toggles Octopus batched Merkle multi-proofs
+// (versionV9/v11/v12/v13 compact wire format). Enabled by default.
 func SetOctopusProofs(enabled bool) {
 	whir.SetOctopusProofs(enabled)
 }
 
-// SetBatchedStatement toggles optional single-absorb batched WHIR statement
-// binding (versionV12 wire format). Disabled by default.
+// OctopusProofs reports whether Octopus batched Merkle multi-proofs are enabled.
+func OctopusProofs() bool {
+	return whir.OctopusProofs()
+}
+
+// SetBatchedStatement toggles single-absorb batched WHIR statement binding
+// (versionV12/v13 wire format). Enabled by default.
 func SetBatchedStatement(enabled bool) {
 	whir.SetBatchedStatement(enabled)
 }
@@ -76,6 +81,60 @@ func SetBatchedStatement(enabled bool) {
 // BatchedStatement reports whether batched WHIR statement binding is enabled.
 func BatchedStatement() bool {
 	return whir.BatchedStatement()
+}
+
+// SetLocalVKProofs toggles versionV13 proofs that omit Round-0 tree 0
+// (verifying key) leaves and Octopus co-paths on the wire for pinned arities.
+// Disabled by default.
+func SetLocalVKProofs(enabled bool) {
+	whir.SetLocalVKProofs(enabled)
+}
+
+// LocalVKProofs reports whether versionV13 local-VK proof omission is enabled.
+func LocalVKProofs() bool {
+	return whir.LocalVKProofs()
+}
+
+// EnterVerifySlot registers an active CPU-bound verifier in the shared par
+// worker budget. Pair with LeaveVerifySlot.
+func EnterVerifySlot() {
+	par.Enter()
+}
+
+// LeaveVerifySlot balances a prior EnterVerifySlot call.
+func LeaveVerifySlot() {
+	par.Leave()
+}
+
+// TryClaimVerifyWorker attempts to claim 1 extra worker slot from the shared
+// par budget for intra-request Sig || ZK overlap, with a monotonic cutoff
+// (active <= max(1, GOMAXPROCS/4)):
+//   - Guarantees strictly monotonic throughput across W (since L_seq / L_par <= 2,
+//     throughput at W=limit/4 with 2 cores/worker stays below W=limit/2 sequential,
+//     eliminating the W=16->24 throughput dip).
+//   - Leaves >=50% of vCPUs free for Go GC mark workers during Sig || ZK overlap,
+//     eliminating bimodal sequential fallbacks and keeping W=1..8 CV low.
+//   - Prevents transient active-count dips at W >= limit/2 from leaking into
+//     bimodal 3.2 ms / 5.7 ms latency splits.
+//
+// Pair a true return with ReleaseVerifyWorker.
+func TryClaimVerifyWorker() bool {
+	limit := runtime.GOMAXPROCS(0)
+	if limit < 2 {
+		return false
+	}
+	maxOverlapActive := max(1, limit/4)
+	if par.ActiveProvers() > maxOverlapActive {
+		return false
+	}
+
+	return par.Claim(1) == 1
+}
+
+// ReleaseVerifyWorker returns 1 worker slot previously obtained from
+// TryClaimVerifyWorker.
+func ReleaseVerifyWorker() {
+	par.Release(1)
 }
 
 var defaultMaxFinalVars atomic.Int32

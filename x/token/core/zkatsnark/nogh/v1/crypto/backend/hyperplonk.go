@@ -51,16 +51,106 @@ func SetHyperPlonkGPUMinDomainSize(minSize int) {
 	hyperplonk.SetGPUMinDomainSize(minSize)
 }
 
-// SetHyperPlonkOctopusProofs toggles optional Octopus batched Merkle
-// multi-proofs (versionV9/v11/v12 compact wire format; default false).
+// SetHyperPlonkOctopusProofs toggles Octopus batched Merkle multi-proofs
+// (versionV9/v11/v12/v13 compact wire format; default true).
 func SetHyperPlonkOctopusProofs(enabled bool) {
 	hyperplonk.SetOctopusProofs(enabled)
 }
 
-// SetHyperPlonkBatchedStatement toggles optional single-absorb batched WHIR
-// statement binding (versionV12 wire format; default false).
+// SetHyperPlonkBatchedStatement toggles single-absorb batched WHIR statement
+// binding (versionV12/v13 wire format; default true).
 func SetHyperPlonkBatchedStatement(enabled bool) {
 	hyperplonk.SetBatchedStatement(enabled)
+}
+
+// SetHyperPlonkLocalVKProofs toggles versionV13 proofs that omit Round-0 tree 0
+// (verifying key) leaves and Octopus co-paths on the wire for deterministic
+// pinned arities (default false).
+func SetHyperPlonkLocalVKProofs(enabled bool) {
+	hyperplonk.SetLocalVKProofs(enabled)
+}
+
+// HyperPlonkLocalVKProofs reports whether versionV13 local-VK proof omission is
+// enabled.
+func HyperPlonkLocalVKProofs() bool {
+	return hyperplonk.LocalVKProofs()
+}
+
+// AttachLocalTree0 extracts the leaf-interleaved Round-0 codeword from pk and
+// attaches it to vk (verified against vk.Root) for HyperPlonk keys. It is a
+// no-op for non-HyperPlonk backends.
+func AttachLocalTree0(pk *ProvingKey, vk *VerifyingKey) error {
+	if pk == nil || vk == nil {
+		return nil
+	}
+	hpk, okPK := pk.key.(*hyperplonk.ProvingKey)
+	hvk, okVK := vk.key.(*hyperplonk.VerifyingKey)
+	if !okPK || !okVK {
+		return nil
+	}
+
+	return hyperplonk.AttachLocalTree0(hpk, hvk)
+}
+
+// SetPinnedLocalVK marks whether pk belongs to a deterministic pinned hot-arity
+// set eligible to emit versionV13 proofs when HyperPlonkLocalVKProofs is true.
+// It is a no-op for non-HyperPlonk backends.
+func SetPinnedLocalVK(pk *ProvingKey, pinned bool) {
+	if pk == nil {
+		return
+	}
+	if hpk, ok := pk.key.(*hyperplonk.ProvingKey); ok {
+		hpk.SetPinnedLocalVK(pinned)
+	}
+}
+
+// HasLocalTree0 reports whether vk holds a precomputed local tree 0 codeword
+// for verifying versionV13 proofs.
+func HasLocalTree0(vk *VerifyingKey) bool {
+	if vk == nil {
+		return false
+	}
+	if hvk, ok := vk.key.(*hyperplonk.VerifyingKey); ok {
+		return hvk.HasLocalTree0()
+	}
+
+	return false
+}
+
+// DisableMaskPool stops any background WHIR mask-refill goroutine attached to
+// pk. Used when a proving key is created transiently during verifier setup and
+// immediately discarded. It is a no-op for non-HyperPlonk backends.
+func DisableMaskPool(pk *ProvingKey) {
+	if pk == nil {
+		return
+	}
+	if hpk, ok := pk.key.(*hyperplonk.ProvingKey); ok {
+		hpk.DisableMaskPool()
+	}
+}
+
+// EnterVerifySlot registers an active verifier in the shared HyperPlonk par
+// worker budget. Pair with LeaveVerifySlot.
+func EnterVerifySlot() {
+	hyperplonk.EnterVerifySlot()
+}
+
+// LeaveVerifySlot balances a prior EnterVerifySlot call.
+func LeaveVerifySlot() {
+	hyperplonk.LeaveVerifySlot()
+}
+
+// TryClaimVerifyWorker attempts to claim 1 extra worker slot from the shared
+// par budget for adaptive Sig || ZK overlap under the monotonic
+// max(1, GOMAXPROCS/4) cutoff. Pair a true return with ReleaseVerifyWorker.
+func TryClaimVerifyWorker() bool {
+	return hyperplonk.TryClaimVerifyWorker()
+}
+
+// ReleaseVerifyWorker returns 1 worker slot previously obtained from
+// TryClaimVerifyWorker.
+func ReleaseVerifyWorker() {
+	hyperplonk.ReleaseVerifyWorker()
 }
 
 // SetHyperPlonkDefaultMaxFinalVars configures the default WHIR MaxFinalVars
