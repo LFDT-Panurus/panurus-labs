@@ -31,6 +31,9 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	defer func() {
+		_ = os.RemoveAll(dir)
+	}()
 	sk, pk, err := ca.NewIssuerKey()
 	if err != nil {
 		panic(err)
@@ -41,9 +44,7 @@ func TestMain(m *testing.M) {
 	pqidemixDir = dir
 	pqidemixPK = pk
 
-	code := m.Run()
-	_ = os.RemoveAll(dir)
-	os.Exit(code)
+	m.Run()
 }
 
 // fastArgs returns generator arguments with the cheapest valid setup parameters.

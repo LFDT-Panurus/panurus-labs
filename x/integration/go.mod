@@ -3,7 +3,6 @@ module github.com/LFDT-Panurus/panurus-labs/x/integration
 go 1.27.5
 
 require (
-	github.com/IBM/idemix v0.4.0
 	github.com/IBM/mathlib v0.4.0
 	github.com/LFDT-Panurus/panurus v0.28.1-0.20261204154123-22ea89e5bc8c
 	github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken v0.0.0
@@ -29,6 +28,7 @@ require (
 	filippo.io/keygen v1.0.0 // indirect
 	github.com/Chaguar/common v0.2.15 // indirect
 	github.com/DATA-DOG/go-sqlmock v1.5.2 // indirect
+	github.com/IBM/idemix v0.4.0 // indirect
 	github.com/LFDT-Panurus/panurus/x/token/services/network/evm v0.27.0 // indirect
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect

@@ -32,10 +32,10 @@ func detectNumPoolShards() int {
 		return 1
 	}
 	count := 0
-	for _, part := range strings.Split(s, ",") {
-		if dash := strings.IndexByte(part, '-'); dash >= 0 {
-			lo := parseSmallInt(part[:dash])
-			hi := parseSmallInt(part[dash+1:])
+	for part := range strings.SplitSeq(s, ",") {
+		if before, after, ok := strings.Cut(part, "-"); ok {
+			lo := parseSmallInt(before)
+			hi := parseSmallInt(after)
 			if hi >= lo {
 				count += hi - lo + 1
 			}

@@ -191,12 +191,23 @@ func (d *CryptoMaterialGenerator) generatePQIdemixOwnerIdentities(tms *topology.
 
 	var res []topology.Identity
 	for i, owner := range owners {
-		gomega.Expect(topology.ToOptions(n.Options).IsRemoteOwner(owner)).To(gomega.BeFalse(), "remote owner wallets are not supported with pqidemix")
+		pathPrefix := ""
+		remote := topology.ToOptions(n.Options).IsRemoteOwner(owner)
+		if remote {
+			pathPrefix = "remote"
+		}
 
-		userOutput := filepath.Join(d.TokenPlatform.TokenDir(), "crypto", tmsID, "pqidemix-owners", owner)
+		userOutput := filepath.Join(d.TokenPlatform.TokenDir(), "crypto", tmsID, "pqidemix-owners", pathPrefix, owner)
 		signer, err := ca.IssueSignerConfig(isk, ipk, tmsID+".example.com", "member", owner, fmt.Sprintf("1%d%d", d.RevocationHandlerIndex, i))
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-		gomega.Expect(ca.WriteSignerConfig(userOutput, signer, false)).To(gomega.Succeed())
+		if remote {
+			gomega.Expect(ca.WriteSignerConfig(userOutput, signer, true)).To(gomega.Succeed())
+			remoteSigner := *signer
+			remoteSigner.Sk = nil
+			gomega.Expect(ca.WriteSignerConfig(userOutput, &remoteSigner, false)).To(gomega.Succeed())
+		} else {
+			gomega.Expect(ca.WriteSignerConfig(userOutput, signer, false)).To(gomega.Succeed())
+		}
 		res = append(res, topology.Identity{ID: owner, Path: userOutput})
 	}
 	d.RevocationHandlerIndex++

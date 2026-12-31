@@ -3047,7 +3047,18 @@ func combineAndFoldQueryWithLocalTree0(combined []fr.Element, o oracle, size int
 	return foldLeafInPlace(combined, alphas, logDomain, ix, q.StdLeaves)
 }
 
-func checkQueriesWithScratch(sc *verifyScratch, root0Cache *RootCache, localTree0 *LocalTree0, o oracle, r Round, idx []int, queries []Query, octopusPaths [][]Digest, alphas []fr.Element, allowParallel bool) ([]fr.Element, []fr.Element, error) {
+func checkQueriesWithScratch(
+	sc *verifyScratch,
+	root0Cache *RootCache,
+	localTree0 *LocalTree0,
+	o oracle,
+	r Round,
+	idx []int,
+	queries []Query,
+	octopusPaths [][]Digest,
+	alphas []fr.Element,
+	allowParallel bool,
+) ([]fr.Element, []fr.Element, error) {
 	if len(queries) != len(idx) {
 		return nil, nil, ErrProofShape
 	}

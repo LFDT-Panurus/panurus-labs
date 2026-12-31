@@ -262,7 +262,7 @@ Every standard SNARK transfer produces **1 monolithic `ActionCircuit` proof** (`
 
 - **Worker Scaling (`W = 1..32`) & Evolution Plots (Intel Xeon Sapphire Rapids):**
   Regenerated from raw `30s`/step unprofiled logs using `x/token/core/zkatsnark/scripts/plot_amd64_scaling.py`
-  (see [ZKAT-SNARK Performance Evaluation §6](zkatsnark-performance-evaluation.md#6-reproducing-intel-xeon-sapphire-rapids-amd64-benchmarks-regenerating-plots)
+  (see [ZKAT-SNARK Performance Evaluation §6](zkatsnark-performance-evaluation.md#6-reproducing-intel-xeon-sapphire-rapids-amd64-benchmarks--regenerating-plots)
   for remote data layout, sweep commands, and plot regeneration steps). In `r12`, `W=1` P50 dropped to
   **67.1 ms** (`rate=1`, **15.0×** vs. `0a1c9fa`) and **71.9 ms** (`rate=2`, **14.9×** vs. `0a1c9fa`).
   In **`r13`** (adaptive `PAUSE`-spin `par.go` without `runtime.Gosched()`, single-store `job.rem`, `activeMasks`
