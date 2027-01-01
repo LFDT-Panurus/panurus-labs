@@ -94,12 +94,12 @@ func (a B128) Sub(b B128) B128 {
 
 // Mul returns a * b in GF(2^128).
 func (a B128) Mul(b B128) B128 {
-	return mulB128Impl(a, b)
+	return mulB128(a, b)
 }
 
 // Square returns a^2 in GF(2^128).
 func (a B128) Square() B128 {
-	return squareB128Impl(a)
+	return squareB128(a)
 }
 
 // Inv returns a^(-1) in GF(2^128), or Zero if a == 0 (matching InvertOrZero::invert_or_zero).
@@ -168,7 +168,7 @@ func NTTButterflySlice(u, v []B128, twiddle B128) {
 	if len(u) == 0 {
 		return
 	}
-	nttButterflySliceImpl(u, v, twiddle)
+	nttButterflySlice(u, v, twiddle)
 }
 
 // NTTInvButterflySlice computes v[i] ^= u[i]; u[i] ^= v[i]*twiddle for i in 0..len(u).
@@ -180,7 +180,7 @@ func NTTInvButterflySlice(u, v []B128, twiddle B128) {
 	if len(u) == 0 {
 		return
 	}
-	nttInvButterflySliceImpl(u, v, twiddle)
+	nttInvButterflySlice(u, v, twiddle)
 }
 
 // NTTXorSlice computes v[i] ^= u[i] for i in 0..len(u) (twiddle == 0 fast path).
@@ -192,7 +192,7 @@ func NTTXorSlice(u, v []B128) {
 	if len(u) == 0 {
 		return
 	}
-	nttXorSliceImpl(u, v)
+	nttXorSlice(u, v)
 }
 
 // FoldSlice computes dst[i] = lo[i] ^ r*(hi[i] ^ lo[i]) for i in 0..len(dst).
@@ -204,7 +204,7 @@ func FoldSlice(dst, lo, hi []B128, r B128) {
 	if len(dst) == 0 {
 		return
 	}
-	foldSliceImpl(dst, lo, hi, r)
+	foldSlice(dst, lo, hi, r)
 }
 
 // InnerProd computes sum_i a[i] * b[i] in GF(2^128).
@@ -216,7 +216,7 @@ func InnerProd(a, b []B128) B128 {
 	if len(a) == 0 {
 		return Zero
 	}
-	return innerProdImpl(a, b)
+	return innerProd(a, b)
 }
 
 // MulAddSliceScalar computes dst[i] ^= src[i] * c for i in 0..len(dst).
@@ -228,16 +228,29 @@ func MulAddSliceScalar(dst, src []B128, c B128) {
 	if len(dst) == 0 {
 		return
 	}
-	mulAddSliceScalarImpl(dst, src, c)
+	mulAddSliceScalar(dst, src, c)
 }
 
-var (
-	mulB128Impl              = mulB128Generic
-	squareB128Impl           = squareB128Generic
-	nttButterflySliceImpl    = nttButterflySliceGeneric
-	nttInvButterflySliceImpl = nttInvButterflySliceGeneric
-	nttXorSliceImpl          = nttXorSliceGeneric
-	foldSliceImpl            = foldSliceGeneric
-	innerProdImpl            = innerProdGeneric
-	mulAddSliceScalarImpl    = mulAddSliceScalarGeneric
-)
+// SumcheckDeg2 computes (sum fLo[i]*gLo[i], sum fHi[i]*gHi[i], sum (fHi[i]^fLo[i])*(gHi[i]^gLo[i])).
+// Panics if slice lengths differ.
+func SumcheckDeg2(fLo, fHi, gLo, gHi []B128) (c0, p1, c2 B128) {
+	if len(fLo) != len(fHi) || len(fLo) != len(gLo) || len(fLo) != len(gHi) {
+		panic("binius64/field: SumcheckDeg2 mismatched slice lengths")
+	}
+	if len(fLo) == 0 {
+		return Zero, Zero, Zero
+	}
+	return sumcheckDeg2(fLo, fHi, gLo, gHi)
+}
+
+// MulAddTriple computes sum_i eq[i] * (a[i]*b[i] ^ c[i]).
+// Panics if slice lengths differ.
+func MulAddTriple(eq, a, b, c []B128) B128 {
+	if len(eq) != len(a) || len(eq) != len(b) || len(eq) != len(c) {
+		panic("binius64/field: MulAddTriple mismatched slice lengths")
+	}
+	if len(eq) == 0 {
+		return Zero
+	}
+	return mulAddTriple(eq, a, b, c)
+}

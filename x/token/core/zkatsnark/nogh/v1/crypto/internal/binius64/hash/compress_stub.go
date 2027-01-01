@@ -1,0 +1,14 @@
+// Copyright 2027 Panurus Labs Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build purego || (!amd64 && !arm64)
+
+package hash
+
+func compressBlock(state *[8]uint32, block *[64]byte) {
+	compressBlockGeneric(state, block)
+}
+
+func compressBlocks4(states *[4][8]uint32, blocks *[4][64]byte) {
+	compressBlocks4Generic(states, blocks)
+}

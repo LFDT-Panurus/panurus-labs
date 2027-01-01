@@ -145,19 +145,23 @@ FRI query security (`q = 155`):*
 | Concurrent Proving Sweep (`W = 4`) | **49.78 proofs/s** |
 | Concurrent Proving Sweep (`W = 8`) | **89.80 proofs/s** (`6.75×` scaling) |
 
-### Measured Intel Xeon Sapphire Rapids (`linux/amd64`) Baseline (`r0`, Unprofiled 30s/step)
+### Measured Intel Xeon Sapphire Rapids (`linux/amd64`) Baseline & Wave 1 (`r0 → r1`, Unprofiled 30s/step)
 
 *Measured on Intel Xeon Sapphire Rapids (32 vCPUs / 16 physical cores, `pclmulqdq`, `vpclmulqdq`, `sha_ni`, `avx512*`),
 full end-to-end 2×2 transfer with `pqidemix` owner signatures (`TestParallelBenchmarkTransferServiceTransfer` and
-`TestParallelBenchmarkValidatorTransfer`), `duration = 30s/step`, unprofiled:*
+`TestParallelBenchmarkValidatorTransfer`), `duration = 30s/step`, unprofiled. Wave 1 (`r1`) adds zero-escape direct
+SHA-NI `DeriveLeafSalt`/`HashSaltedLeaf`, contiguous flat Merkle allocation, 4-wide AVX-512 `VPCLMULQDQ` field slice
+kernels (with `VZEROUPPER`), and precomputed 512-entry shift tables:*
 
 #### Prover Scaling (`W = 1 .. 32`)
 
 | Configuration | `W=1` ops/s (P50, CV) | `W=8` ops/s (P50, CV) | `W=16` ops/s (P50, CV) | `W=24` ops/s (P50, CV) | `W=32` ops/s (P50, CV) |
 |---|---:|---:|---:|---:|---:|
-| **Binius64+1 `r0` (`sha256-binius`, rate `1/2`)** | 13.8 (72.0 ms, 2.0%) | 105.2 (75.5 ms, 2.9%) | 203.9 (77.8 ms, 3.2%) | 295.5 (80.5 ms, 3.3%) | **342.8 (92.1 ms, 8.9%)** |
-| **Binius64+1 `r0` (`sha256-binius`, rate `1/4`)** | 10.4 (96.0 ms, 1.6%) | 78.3 (101.2 ms, 3.0%) | 153.5 (103.5 ms, 2.5%) | 219.8 (108.4 ms, 3.2%) | **247.1 (127.8 ms, 8.7%)** |
-| **Binius64+1 `r0` (`sha256-binius`, rate `1/8` default)** | 7.2 (138.8 ms, 1.8%) | 53.9 (147.2 ms, 2.9%) | 103.1 (153.9 ms, 3.1%) | 147.9 (160.6 ms, 3.4%) | **168.2 (187.7 ms, 8.9%)** |
+| **Binius64+1 `r1` (`sha256-binius`, rate `1/2`)** | **20.2 (49.1 ms, 3.1%)** | **152.4 (51.6 ms, 5.4%)** | **297.7 (53.1 ms, 4.9%)** | **427.9 (55.2 ms, 6.5%)** | **534.9 (58.2 ms, 10.2%)** |
+| **Binius64+1 `r1` (`sha256-binius`, rate `1/4`)** | **14.4 (69.2 ms, 1.6%)** | **110.4 (71.7 ms, 3.2%)** | **216.4 (73.4 ms, 3.1%)** | **313.1 (76.0 ms, 4.1%)** | **393.6 (79.3 ms, 8.0%)** |
+| **Binius64+1 `r1` (`sha256-binius`, rate `1/8` default)** | **9.3 (107.1 ms, 2.0%)** | **72.3 (109.6 ms, 2.6%)** | **143.2 (110.8 ms, 2.5%)** | **210.3 (113.2 ms, 2.9%)** | **267.2 (117.0 ms, 6.7%)** |
+| Binius64+1 `r0` (`sha256-binius`, rate `1/2` baseline) | 13.8 (72.0 ms, 2.0%) | 105.2 (75.5 ms, 2.9%) | 203.9 (77.8 ms, 3.2%) | 295.5 (80.5 ms, 3.3%) | 342.8 (92.1 ms, 8.9%) |
+| Binius64+1 `r0` (`sha256-binius`, rate `1/8` baseline) | 7.2 (138.8 ms, 1.8%) | 53.9 (147.2 ms, 2.9%) | 103.1 (153.9 ms, 3.1%) | 147.9 (160.6 ms, 3.4%) | 168.2 (187.7 ms, 8.9%) |
 | HyperPlonk `r24 PQ` (`sha256-compact`, rate `1/2`) | 20.9 (47.5 ms, 4.5%) | 127.8 (61.8 ms, 4.5%) | 164.2 (97.3 ms, 2.8%) | 188.4 (126.6 ms, 6.5%) | 213.0 (149.0 ms, 2.7%) |
 | HyperPlonk `r24 PQ` (`sha256-compact`, rate `1/4`) | 21.2 (46.7 ms, 3.2%) | 100.7 (79.1 ms, 4.3%) | 131.2 (120.0 ms, 7.1%) | 137.7 (173.7 ms, 8.5%) | 152.3 (208.9 ms, 2.2%) |
 | HyperPlonk `r24 PQ` (`sha256-full`, rate `1/2`) | 14.8 (67.2 ms, 3.4%) | 70.3 (112.1 ms, 5.7%) | 86.0 (185.6 ms, 4.1%) | 88.7 (267.9 ms, 7.7%) | 98.3 (322.7 ms, 3.7%) |
@@ -169,21 +173,23 @@ full end-to-end 2×2 transfer with `pqidemix` owner signatures (`TestParallelBen
 
 | Configuration | `W=1` ops/s (P50, CV) | `W=8` ops/s (P50, CV) | `W=16` ops/s (P50, CV) | `W=24` ops/s (P50, CV) | `W=32` ops/s (P50, CV) |
 |---|---:|---:|---:|---:|---:|
-| **Binius64+1 `r0` (`sha256-binius`, rate `1/4`)** | 57.0 (17.4 ms, 4.5%) | 401.4 (20.0 ms, 7.3%) | 747.4 (21.3 ms, 7.4%) | 1053.6 (22.8 ms, 8.6%) | **1273.2 (24.7 ms, 14.2%)** |
-| **Binius64+1 `r0` (`sha256-binius`, rate `1/8` default)** | 57.4 (17.4 ms, 3.5%) | 405.5 (19.8 ms, 7.1%) | 749.5 (21.3 ms, 7.7%) | 1055.5 (22.8 ms, 8.9%) | **1278.6 (24.5 ms, 14.7%)** |
+| **Binius64+1 `r1` (`sha256-binius`, rate `1/4`)** | 55.9 (17.8 ms, 2.7%) | 417.0 (19.2 ms, 5.0%) | 804.8 (19.9 ms, 4.3%) | 1151.4 (20.8 ms, 4.6%) | **1415.9 (22.0 ms, 13.8%)** |
+| **Binius64+1 `r1` (`sha256-binius`, rate `1/8` default)** | 55.7 (17.8 ms, 3.6%) | 422.4 (19.0 ms, 4.6%) | 813.0 (19.8 ms, 4.4%) | 1157.5 (20.7 ms, 4.6%) | **1430.7 (21.7 ms, 14.5%)** |
+| Binius64+1 `r0` (`sha256-binius`, rate `1/8` baseline) | 57.4 (17.4 ms, 3.5%) | 405.5 (19.8 ms, 7.1%) | 749.5 (21.3 ms, 7.7%) | 1055.5 (22.8 ms, 8.9%) | 1278.6 (24.5 ms, 14.7%) |
 | HyperPlonk `r25 PQ` (`sha256-compact`, rate `1/4`) | 140.2 (7.1 ms, 5.0%) | 1082.5 (7.3 ms, 5.7%) | 2115.2 (7.4 ms, 9.4%) | 3142.5 (7.5 ms, 10.3%) | 4050.9 (7.7 ms, 15.1%) |
 
 ![Binius64+1 vs HyperPlonk+WHIR Validator Scaling on Sapphire Rapids](images/zkatsnark-amd64-binius64-verifier-w-scaling.png)
 
-#### Separate `pprof` Hotspot Breakdown (`r0` Prover, `rate=1/8`, `W=1`)
+#### Separate `pprof` Hotspot Breakdown After Wave 1 (`r1` Prover, `rate=1/8`, `W=1`)
 
-- **`merkle.CommitSalted` (46.95% CPU, 56.75% heap allocs):** `33.66%` CPU is spent in Go stdlib `crypto/sha256.Sum256`
-  for `HashSaltedLeaf`/`DeriveLeafSalt`, and `hash.Compress2To1Batch4` escapes `2.11 GB` (`34.28%` of all allocations)
-  to the heap.
-- **`field.mulB128Asm` (25.76% CPU):** Scalar per-element `PCLMULQDQ` calls from Go loops (Sapphire Rapids supports
-  4-wide `VPCLMULQDQ` + AVX-512).
-- **`fri.EncodeMasked` + `inner.Prove` scratch allocations (20.7% heap allocs):** Unpooled per-proof codeword and sumcheck
-  buffers (`~56 MB/op`, `160k allocs/op`).
+- **`hash.sha256BlockAMD64` (`40.64%` CPU; `merkle.CommitSalted` `51.22%` cum):** Now running 100% in SHA-NI with zero
+  heap escape (`2.11 GB → 0 B` in `Compress2To1Batch4`). Next lever: 16-way AVX-512 SHA-256 (`SHA256RNDS2` / 16× lane
+  SIMD) for Merkle leaf + inner-node batching.
+- **`field.mulB128Asm` (`16.49%` CPU, down from `25.76%`):** Remaining scalar `B128.Mul` calls in `fri.FoldCoset`,
+  `fri.EvalMultilinearInPlace`, and `inner.Prove` rerand/wiring loops (`mulAddTripleAVX512` reduced the univariate skip
+  from `2.04s` to `0.22s`).
+- **Scratch buffer allocations (`~39.9 MB/op`, down from `56.3 MB/op`):** `merkle.CommitSalted` (`34.5%`),
+  `fri.EncodeMasked` (`16.4%`), and `inner.Prove` (`15.7%`) remain prime targets for `sync.Pool` recycling.
 
 ### Nightly Fuzz Targets
 

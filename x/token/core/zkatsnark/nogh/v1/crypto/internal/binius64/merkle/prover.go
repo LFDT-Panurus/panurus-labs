@@ -44,7 +44,8 @@ func CommitSalted(data []field.B128, leafSize int, rng io.Reader) (*SaltedTree, 
 
 	depth := bits.TrailingZeros(uint(nLeaves))
 	layers := make([][][32]byte, depth+1)
-	leaves := make([][32]byte, nLeaves)
+	nodes := make([][32]byte, 2*nLeaves-1)
+	leaves := nodes[:nLeaves]
 	for i := range nLeaves {
 		salt := DeriveLeafSalt(seed, uint64(i))
 		leaves[i] = HashSaltedLeaf(salt, data[i*leafSize:(i+1)*leafSize])
@@ -52,9 +53,11 @@ func CommitSalted(data []field.B128, leafSize int, rng io.Reader) (*SaltedTree, 
 	layers[0] = leaves
 
 	cur := leaves
+	offset := nLeaves
 	for lvl := range depth {
 		half := len(cur) / 2
-		next := make([][32]byte, half)
+		next := nodes[offset : offset+half]
+		offset += half
 		i := 0
 		for ; i+4 <= half; i += 4 {
 			var l4, r4, dst4 [4][32]byte

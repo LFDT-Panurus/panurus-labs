@@ -141,3 +141,27 @@ func TestSliceKernelsMatchGeneric(t *testing.T) {
 		assert.Equal(t, dst2, dst1, "mulAdd n=%d", n)
 	}
 }
+
+func TestSumcheckDeg2AndMulAddTripleParity(t *testing.T) {
+	for _, n := range []int{0, 1, 2, 3, 4, 5, 7, 8, 13, 64} {
+		fLo := make([]B128, n)
+		fHi := make([]B128, n)
+		gLo := make([]B128, n)
+		gHi := make([]B128, n)
+		for i := range n {
+			fLo[i] = B128{Lo: uint64(i*17 + 3), Hi: uint64(i*31 + 7)}
+			fHi[i] = B128{Lo: uint64(i*23 + 11), Hi: uint64(i*41 + 13)}
+			gLo[i] = B128{Lo: uint64(i*29 + 19), Hi: uint64(i*53 + 23)}
+			gHi[i] = B128{Lo: uint64(i*37 + 29), Hi: uint64(i*61 + 31)}
+		}
+		c0, p1, c2 := SumcheckDeg2(fLo, fHi, gLo, gHi)
+		w0, w1, w2 := sumcheckDeg2Generic(fLo, fHi, gLo, gHi)
+		require.Equal(t, w0, c0, "n=%d c0", n)
+		require.Equal(t, w1, p1, "n=%d p1", n)
+		require.Equal(t, w2, c2, "n=%d c2", n)
+
+		gotT := MulAddTriple(fLo, fHi, gLo, gHi)
+		wantT := mulAddTripleGeneric(fLo, fHi, gLo, gHi)
+		require.Equal(t, wantT, gotT, "n=%d triple", n)
+	}
+}

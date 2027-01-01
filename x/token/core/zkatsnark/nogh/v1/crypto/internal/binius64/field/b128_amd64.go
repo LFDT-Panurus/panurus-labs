@@ -7,17 +7,112 @@ package field
 
 import "golang.org/x/sys/cpu"
 
-func init() {
-	if cpu.X86.HasPCLMULQDQ && cpu.X86.HasSSE41 {
-		mulB128Impl = mulB128Asm
-		squareB128Impl = squareB128Asm
-		nttButterflySliceImpl = nttButterflySliceAsm
-		nttInvButterflySliceImpl = nttInvButterflySliceAsm
-		nttXorSliceImpl = nttXorSliceAsm
-		foldSliceImpl = foldSliceAsm
-		innerProdImpl = innerProdAsm
-		mulAddSliceScalarImpl = mulAddSliceScalarAsm
+var (
+	usePCLMUL     = cpu.X86.HasPCLMULQDQ && cpu.X86.HasSSE41
+	useVPCLMULQDQ = usePCLMUL && cpu.X86.HasAVX512F && cpu.X86.HasAVX512VL && hasVPCLMULQDQ()
+)
+
+//go:noescape
+func hasVPCLMULQDQ() bool
+
+func mulB128(a, b B128) B128 {
+	if usePCLMUL {
+		return mulB128Asm(a, b)
 	}
+	return mulB128Generic(a, b)
+}
+
+func squareB128(a B128) B128 {
+	if usePCLMUL {
+		return squareB128Asm(a)
+	}
+	return squareB128Generic(a)
+}
+
+func nttButterflySlice(u, v []B128, twiddle B128) {
+	if useVPCLMULQDQ && len(u) >= 4 {
+		nttButterflySliceAVX512(u, v, twiddle)
+		return
+	}
+	if usePCLMUL {
+		nttButterflySliceAsm(u, v, twiddle)
+		return
+	}
+	nttButterflySliceGeneric(u, v, twiddle)
+}
+
+func nttInvButterflySlice(u, v []B128, twiddle B128) {
+	if useVPCLMULQDQ && len(u) >= 4 {
+		nttInvButterflySliceAVX512(u, v, twiddle)
+		return
+	}
+	if usePCLMUL {
+		nttInvButterflySliceAsm(u, v, twiddle)
+		return
+	}
+	nttInvButterflySliceGeneric(u, v, twiddle)
+}
+
+func nttXorSlice(u, v []B128) {
+	if useVPCLMULQDQ && len(u) >= 4 {
+		nttXorSliceAVX512(u, v)
+		return
+	}
+	if usePCLMUL {
+		nttXorSliceAsm(u, v)
+		return
+	}
+	nttXorSliceGeneric(u, v)
+}
+
+func foldSlice(dst, lo, hi []B128, r B128) {
+	if useVPCLMULQDQ && len(dst) >= 4 {
+		foldSliceAVX512(dst, lo, hi, r)
+		return
+	}
+	if usePCLMUL {
+		foldSliceAsm(dst, lo, hi, r)
+		return
+	}
+	foldSliceGeneric(dst, lo, hi, r)
+}
+
+func innerProd(a, b []B128) B128 {
+	if useVPCLMULQDQ && len(a) >= 4 {
+		return innerProdAVX512(a, b)
+	}
+	if usePCLMUL {
+		return innerProdAsm(a, b)
+	}
+	return innerProdGeneric(a, b)
+}
+
+func mulAddSliceScalar(dst, src []B128, c B128) {
+	if useVPCLMULQDQ && len(dst) >= 4 {
+		mulAddSliceScalarAVX512(dst, src, c)
+		return
+	}
+	if usePCLMUL {
+		mulAddSliceScalarAsm(dst, src, c)
+		return
+	}
+	mulAddSliceScalarGeneric(dst, src, c)
+}
+
+func sumcheckDeg2(fLo, fHi, gLo, gHi []B128) (B128, B128, B128) {
+	if useVPCLMULQDQ && len(fLo) >= 4 {
+		var res [3]B128
+		sumcheckDeg2AVX512(&res, fLo, fHi, gLo, gHi)
+		return res[0], res[1], res[2]
+	}
+	return sumcheckDeg2Generic(fLo, fHi, gLo, gHi)
+}
+
+func mulAddTriple(eq, a, b, c []B128) B128 {
+	if useVPCLMULQDQ && len(eq) >= 4 {
+		return mulAddTripleAVX512(eq, a, b, c)
+	}
+	return mulAddTripleGeneric(eq, a, b, c)
 }
 
 //go:noescape
@@ -43,3 +138,27 @@ func innerProdAsm(a, b []B128) B128
 
 //go:noescape
 func mulAddSliceScalarAsm(dst, src []B128, c B128)
+
+//go:noescape
+func nttButterflySliceAVX512(u, v []B128, twiddle B128)
+
+//go:noescape
+func nttInvButterflySliceAVX512(u, v []B128, twiddle B128)
+
+//go:noescape
+func nttXorSliceAVX512(u, v []B128)
+
+//go:noescape
+func foldSliceAVX512(dst, lo, hi []B128, r B128)
+
+//go:noescape
+func innerProdAVX512(a, b []B128) B128
+
+//go:noescape
+func mulAddSliceScalarAVX512(dst, src []B128, c B128)
+
+//go:noescape
+func sumcheckDeg2AVX512(res *[3]B128, fLo, fHi, gLo, gHi []B128)
+
+//go:noescape
+func mulAddTripleAVX512(eq, a, b, c []B128) B128

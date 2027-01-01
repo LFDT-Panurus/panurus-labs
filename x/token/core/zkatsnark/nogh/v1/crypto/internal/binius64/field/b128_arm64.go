@@ -7,17 +7,75 @@ package field
 
 import "golang.org/x/sys/cpu"
 
-func init() {
-	if cpu.ARM64.HasPMULL {
-		mulB128Impl = mulB128Asm
-		squareB128Impl = squareB128Asm
-		nttButterflySliceImpl = nttButterflySliceAsm
-		nttInvButterflySliceImpl = nttInvButterflySliceAsm
-		nttXorSliceImpl = nttXorSliceAsm
-		foldSliceImpl = foldSliceAsm
-		innerProdImpl = innerProdAsm
-		mulAddSliceScalarImpl = mulAddSliceScalarAsm
+var usePMULL = cpu.ARM64.HasPMULL
+
+func mulB128(a, b B128) B128 {
+	if usePMULL {
+		return mulB128Asm(a, b)
 	}
+	return mulB128Generic(a, b)
+}
+
+func squareB128(a B128) B128 {
+	if usePMULL {
+		return squareB128Asm(a)
+	}
+	return squareB128Generic(a)
+}
+
+func nttButterflySlice(u, v []B128, twiddle B128) {
+	if usePMULL {
+		nttButterflySliceAsm(u, v, twiddle)
+		return
+	}
+	nttButterflySliceGeneric(u, v, twiddle)
+}
+
+func nttInvButterflySlice(u, v []B128, twiddle B128) {
+	if usePMULL {
+		nttInvButterflySliceAsm(u, v, twiddle)
+		return
+	}
+	nttInvButterflySliceGeneric(u, v, twiddle)
+}
+
+func nttXorSlice(u, v []B128) {
+	if usePMULL {
+		nttXorSliceAsm(u, v)
+		return
+	}
+	nttXorSliceGeneric(u, v)
+}
+
+func foldSlice(dst, lo, hi []B128, r B128) {
+	if usePMULL {
+		foldSliceAsm(dst, lo, hi, r)
+		return
+	}
+	foldSliceGeneric(dst, lo, hi, r)
+}
+
+func innerProd(a, b []B128) B128 {
+	if usePMULL {
+		return innerProdAsm(a, b)
+	}
+	return innerProdGeneric(a, b)
+}
+
+func mulAddSliceScalar(dst, src []B128, c B128) {
+	if usePMULL {
+		mulAddSliceScalarAsm(dst, src, c)
+		return
+	}
+	mulAddSliceScalarGeneric(dst, src, c)
+}
+
+func sumcheckDeg2(fLo, fHi, gLo, gHi []B128) (B128, B128, B128) {
+	return sumcheckDeg2Generic(fLo, fHi, gLo, gHi)
+}
+
+func mulAddTriple(eq, a, b, c []B128) B128 {
+	return mulAddTripleGeneric(eq, a, b, c)
 }
 
 //go:noescape

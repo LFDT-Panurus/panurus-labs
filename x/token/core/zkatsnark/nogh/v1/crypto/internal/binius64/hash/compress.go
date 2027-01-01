@@ -30,12 +30,12 @@ func init() {
 
 // CompressBlock runs one raw 64-round FIPS 180-4 SHA-256 compression on state and a 64-byte block.
 func CompressBlock(state *[8]uint32, block *[64]byte) {
-	compressBlockImpl(state, block)
+	compressBlock(state, block)
 }
 
 // CompressBlocks4 runs four independent 64-round FIPS 180-4 SHA-256 compressions in parallel.
 func CompressBlocks4(states *[4][8]uint32, blocks *[4][64]byte) {
-	compressBlocks4Impl(states, blocks)
+	compressBlocks4(states, blocks)
 }
 
 // Compress2To1 computes Binius64+1's domain-separated 2-to-1 SHA-256 Merkle inner-node compression.
@@ -45,7 +45,7 @@ func Compress2To1(left, right [32]byte) [32]byte {
 	copy(block[0:32], left[:])
 	copy(block[32:64], right[:])
 	state := BiniusCompressIV
-	compressBlockImpl(&state, &block)
+	compressBlock(&state, &block)
 	var out [32]byte
 	for i := range 8 {
 		binary.LittleEndian.PutUint32(out[4*i:4*(i+1)], state[i])
@@ -63,15 +63,10 @@ func Compress2To1Batch4(dst *[4][32]byte, left, right *[4][32]byte) {
 		copy(blocks[lane][32:64], right[lane][:])
 		states[lane] = BiniusCompressIV
 	}
-	compressBlocks4Impl(&states, &blocks)
+	compressBlocks4(&states, &blocks)
 	for lane := range 4 {
 		for i := range 8 {
 			binary.LittleEndian.PutUint32(dst[lane][4*i:4*(i+1)], states[lane][i])
 		}
 	}
 }
-
-var (
-	compressBlockImpl   = compressBlockGeneric
-	compressBlocks4Impl = compressBlocks4Generic
-)

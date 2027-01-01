@@ -183,21 +183,28 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	eqZero := fri.EqIndPartialEval(zerocheckChals)
 
 	// Univariate skip: compute R_0(D_{64+u}) = sum_k eqZero[k] * (A_k(D_{64+u})*B_k(D_{64+u}) - C_k(D_{64+u})).
-	// For each upper-half point pt = AndDomain.Points[64+u], precompute 8x256 LUT over ShiftDomain.LagrangeEvals(pt).
+	// For each upper-half point pt = AndDomain.Points[64+u], precompute 8x256 LUT over ShiftDomain.LagrangeEvals(pt),
+	// fill scratch slices (akBuf, bkBuf, ckBuf), and evaluate via 4-wide SIMD field.MulAddTriple!
+	nAnd := len(v.CS.AndConstraints)
+	akBuf := make([]field.B128, nAnd)
+	bkBuf := make([]field.B128, nAnd)
+	ckBuf := make([]field.B128, nAnd)
+	defer clear(akBuf)
+	defer clear(bkBuf)
+	defer clear(ckBuf)
+
 	upperVals := make([]field.B128, 64)
 	defer clear(upperVals)
 	for u := range 64 {
 		pt := v.AndDomain.Points[64+u]
 		lag := evalNativeLagrange(v.ShiftDomain, pt)
 		lut := buildByteLUT8(lag)
-		var acc field.B128
-		for k := range len(v.CS.AndConstraints) {
-			ak := evalWordLUT8(&lut, andA[k])
-			bk := evalWordLUT8(&lut, andB[k])
-			ck := evalWordLUT8(&lut, andC[k])
-			acc = acc.Add(eqZero[k].Mul(ak.Mul(bk).Add(ck)))
+		for k := range nAnd {
+			akBuf[k] = evalWordLUT8(&lut, andA[k])
+			bkBuf[k] = evalWordLUT8(&lut, andB[k])
+			ckBuf[k] = evalWordLUT8(&lut, andC[k])
 		}
-		upperVals[u] = acc
+		upperVals[u] = field.MulAddTriple(eqZero[:nAnd], akBuf, bkBuf, ckBuf)
 	}
 	if err := ch.SendMany(upperVals); err != nil {
 		return err
@@ -306,25 +313,14 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 		n := len(f) / stride
 		for round := range nRounds {
 			half := n >> 1
-			var c0, p1, c2 field.B128
-			for i := range half {
-				loOff := i * stride
-				hiOff := (i + half) * stride
-				for s := range stride {
-					f0, f1 := f[loOff+s], f[hiOff+s]
-					g0, g1 := g[loOff+s], g[hiOff+s]
-					c0 = c0.Add(f0.Mul(g0))
-					p1 = p1.Add(f1.Mul(g1))
-					c2 = c2.Add(f1.Add(f0).Mul(g1.Add(g0)))
-				}
-			}
+			halfElems := half * stride
+			c0, p1, c2 := field.SumcheckDeg2(f[:halfElems], f[halfElems:n*stride], g[:halfElems], g[halfElems:n*stride])
 			c1 := c0.Add(p1).Add(c2)
 			if err := ch.SendMany([]field.B128{c0, c1}); err != nil {
 				return nil, err
 			}
 			r := ch.Sample()
 			chals[round] = r
-			halfElems := half * stride
 			field.FoldSlice(f[:halfElems], f[:halfElems], f[halfElems:n*stride], r)
 			field.FoldSlice(g[:halfElems], g[:halfElems], g[halfElems:n*stride], r)
 			n = half
@@ -389,6 +385,13 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	rSOuter := []field.B128{outerChals[8], outerChals[7], outerChals[6], outerChals[5], outerChals[4], outerChals[3]}
 	eqVOuter := fri.EqIndPartialEval(rVOuter)
 	eqSOuter := fri.EqIndPartialEval(rSOuter)
+	var eqOuter512 [512]field.B128
+	for vIdx := range 8 {
+		ev := eqVOuter[vIdx]
+		for amt := range 64 {
+			eqOuter512[(vIdx<<6)|amt] = ev.Mul(eqSOuter[amt])
+		}
+	}
 
 	// lk[k] = sum_i lagZ[i] * sOut[i][k] is exactly fOut[0..64] after folding!
 	var lk [64]field.B128
@@ -428,7 +431,7 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 			if word == 0 {
 				continue
 			}
-			w := baseW.Mul(eqVOuter[term.Outer.Variant].Mul(eqSOuter[term.Outer.Amount]))
+			w := baseW.Mul(eqOuter512[shiftIndex(term.Outer)])
 			base := int(shiftIndex(term.Inner)) * 64
 			for m := word; m != 0; m &= m - 1 {
 				gIn[base+bits.TrailingZeros64(m)] = gIn[base+bits.TrailingZeros64(m)].Add(w)
@@ -451,6 +454,13 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	rSInner := []field.B128{innerChals[8], innerChals[7], innerChals[6], innerChals[5], innerChals[4], innerChals[3]}
 	eqVInner := fri.EqIndPartialEval(rVInner)
 	eqSInner := fri.EqIndPartialEval(rSInner)
+	var eqInner512 [512]field.B128
+	for vIdx := range 8 {
+		ev := eqVInner[vIdx]
+		for amt := range 64 {
+			eqInner512[(vIdx<<6)|amt] = ev.Mul(eqSInner[amt])
+		}
+	}
 
 	// Build h_y[seg][y] = sum_{terms at (seg, y)} opTensor[col]*rXTensor[cIdx]*eqInner*eqOuter.
 	hPub := make([]field.B128, segSize)
@@ -458,9 +468,7 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	addHY := func(col int, cIdx int, op cs.Operand) {
 		baseW := opTensor[col].Mul(rXTensor[cIdx])
 		for _, term := range op {
-			wIn := eqVInner[term.Inner.Variant].Mul(eqSInner[term.Inner.Amount])
-			wOut := eqVOuter[term.Outer.Variant].Mul(eqSOuter[term.Outer.Amount])
-			w := baseW.Mul(wIn).Mul(wOut)
+			w := baseW.Mul(eqInner512[shiftIndex(term.Inner)].Mul(eqOuter512[shiftIndex(term.Outer)]))
 			seg := term.ValueIndex.Segment()
 			idx := term.ValueIndex.Index()
 			switch seg {
@@ -507,20 +515,13 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	copy(mJ[:], fIn[:64])
 	copy(bitSum[:], gIn[:64])
 
-	// Helper for 6-round degree-2 sumcheck on two 64-element tables (binding HIGH-TO-LOW).
+	// Helper for degree-2 sumcheck on two tables (binding HIGH-TO-LOW).
 	runDeg2Sumcheck := func(f, g []field.B128, nRounds int) ([]field.B128, error) {
 		chals := make([]field.B128, nRounds)
 		n := len(f)
 		for round := range nRounds {
 			half := n >> 1
-			var c0, p1, c2 field.B128
-			for i := range half {
-				f0, f1 := f[i], f[i+half]
-				g0, g1 := g[i], g[i+half]
-				c0 = c0.Add(f0.Mul(g0))
-				p1 = p1.Add(f1.Mul(g1))
-				c2 = c2.Add(f1.Add(f0).Mul(g1.Add(g0)))
-			}
+			c0, p1, c2 := field.SumcheckDeg2(f[:half], f[half:n], g[:half], g[half:n])
 			c1 := c0.Add(p1).Add(c2)
 			if err := ch.SendMany([]field.B128{c0, c1}); err != nil {
 				return nil, err

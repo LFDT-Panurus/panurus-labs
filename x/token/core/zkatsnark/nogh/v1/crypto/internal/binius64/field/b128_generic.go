@@ -121,3 +121,22 @@ func mulAddSliceScalarGeneric(dst, src []B128, c B128) {
 		dst[i] = dst[i].Add(mulB128Generic(src[i], c))
 	}
 }
+
+func sumcheckDeg2Generic(fLo, fHi, gLo, gHi []B128) (c0, p1, c2 B128) {
+	for i := range fLo {
+		f0, f1 := fLo[i], fHi[i]
+		g0, g1 := gLo[i], gHi[i]
+		c0 = c0.Add(f0.Mul(g0))
+		p1 = p1.Add(f1.Mul(g1))
+		c2 = c2.Add(f1.Add(f0).Mul(g1.Add(g0)))
+	}
+	return c0, p1, c2
+}
+
+func mulAddTripleGeneric(eq, a, b, c []B128) B128 {
+	var acc B128
+	for i := range eq {
+		acc = acc.Add(eq[i].Mul(a[i].Mul(b[i]).Add(c[i])))
+	}
+	return acc
+}
