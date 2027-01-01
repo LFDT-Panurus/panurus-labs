@@ -21,13 +21,10 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
-	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	"github.com/LFDT-Panurus/panurus/token/services/network/common/rws/keys"
 	"github.com/LFDT-Panurus/panurus/token/services/network/common/rws/translator"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
 )
-
-const idemixTestdataPath = "../testutils/testdata"
 
 // TestDLogUpgrade_Lifecycle mints a ZKAT-DLOG output, upgrades it to zkatsnark
 // through the issuer (burn-and-re-issue), commits the upgrade through the
@@ -35,11 +32,9 @@ const idemixTestdataPath = "../testutils/testdata"
 // checks that a second upgrade of the same ZKAT-DLOG output is refused.
 func TestDLogUpgrade_Lifecycle(t *testing.T) {
 	configurations, err := testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
-		IdemixTestdataPath: idemixTestdataPath,
-		CurveIDs:           []ecc.ID{ecc.BLS12_381},
-		OwnerIdentityType:  idemixnym.IdentityType,
-		MaxBits:            32,
-		LegacyDLog:         true,
+		CurveIDs:   []ecc.ID{ecc.BLS12_381},
+		MaxBits:    32,
+		LegacyDLog: true,
 	})
 	require.NoError(t, err)
 	configuration, err := configurations.GetSetupConfiguration(ecc.BLS12_381)

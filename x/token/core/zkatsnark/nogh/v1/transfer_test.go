@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 
 	zkatsnark "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/backend"
 	zkatsnarkdriver "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/driver"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils"
@@ -27,7 +28,6 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	"github.com/LFDT-Panurus/panurus/token/driver/mock"
 	benchmark2 "github.com/LFDT-Panurus/panurus/token/services/benchmark"
-	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/LFDT-Panurus/panurus/token/token"
 )
@@ -42,8 +42,17 @@ func (m *MockTokenLoader) LoadTokens(ctx context.Context, ids []*token.ID) ([]co
 }
 
 var (
-	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk or plonkfri (default plonk)")
+	benchProofSystem      = flag.String("proof_system", "", "ZK proof system to benchmark: plonk, plonkfri, hyperplonk or hyperplonk-johnson (default plonk)")
 	benchCommitmentScheme = flag.String("commitment_scheme", "", "commitment scheme to benchmark: poseidon2, mimc, sha256, sha3, keccak256 or pedersen (default poseidon2)")
+	benchUseLookups       = flag.Bool("lookups", false, "enable LogUp lookup tables for in-circuit SHA-256 (supported by plonk, hyperplonk, hyperplonk-johnson)")
+	benchNativeLookups    = flag.Bool("native_lookups", false, "enable native LogUp-GKR lookup tables for in-circuit SHA-256 (supported by hyperplonk, hyperplonk-johnson; mutually exclusive with -lookups)")
+	benchWHIRLogInvRate   = flag.Int("whir_log_inv_rate", 0, "override WHIR log2(1/ρ) for hyperplonk / hyperplonk-johnson (0 = default 3; supported: 1, 2, 3)")
+	benchMaskPool         = flag.Int("mask_pool", 0, "optional offline WHIR mask pool capacity for hyperplonk (0 = disabled)")
+	benchOctopus          = flag.Bool("octopus", true, "Octopus batched Merkle multi-proofs (versionV9/v11/v12/v13 compact wire format) for hyperplonk")
+	benchBatchedStatement = flag.Bool("batched_statement", true, "single-absorb batched WHIR statement binding (versionV12/v13 wire format) for hyperplonk")
+	benchLocalVK          = flag.Bool("local_vk", false, "omit Round-0 tree-0 VK leaves/co-paths on pinned arities (versionV13 local-VK wire format) for hyperplonk")
+	benchMaxFinalVars     = flag.Int("max_final_vars", 0, "override WHIR MaxFinalVars early-stopping threshold for hyperplonk (0 = default 3)")
+	benchMaxProvers       = flag.Int("max_provers", 0, "optional proveSem admission cap for hyperplonk (0 = GOMAXPROCS)")
 )
 
 func benchmarkProofSystem() (string, error) {
@@ -79,6 +88,14 @@ func curveFromCaseID(id mathlib.CurveID) (ecc.ID, error) {
 // distinct bit width selected by the benchmark cases (-bits, -curves,
 // -proof_system, and -commitment_scheme).
 func transferBenchmarkConfigurations(cases []benchmark2.TestCase) (map[uint64]*testutils.SetupConfigurations, error) {
+	backend.SetHyperPlonkMaskPoolCapacity(*benchMaskPool)
+	backend.SetHyperPlonkOctopusProofs(*benchOctopus)
+	backend.SetHyperPlonkBatchedStatement(*benchBatchedStatement)
+	backend.SetHyperPlonkLocalVKProofs(*benchLocalVK)
+	if err := backend.SetHyperPlonkDefaultMaxFinalVars(*benchMaxFinalVars); err != nil {
+		return nil, err
+	}
+	backend.SetHyperPlonkMaxConcurrentProvers(*benchMaxProvers)
 	proofSystem, err := benchmarkProofSystem()
 	if err != nil {
 		return nil, err
@@ -112,12 +129,13 @@ func transferBenchmarkConfigurations(cases []benchmark2.TestCase) (map[uint64]*t
 	configs := make(map[uint64]*testutils.SetupConfigurations, len(curvesByBits))
 	for bits, curves := range curvesByBits {
 		cfg, err := testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
-			IdemixTestdataPath: idemixTestdataPath,
-			CurveIDs:           curves,
-			OwnerIdentityType:  idemixnym.IdentityType,
-			ProofSystem:        proofSystem,
-			CommitmentScheme:   hashFunction,
-			MaxBits:            int(bits), // #nosec G115 -- bounded to 1..64 above
+			CurveIDs:         curves,
+			ProofSystem:      proofSystem,
+			CommitmentScheme: hashFunction,
+			UseLookups:       *benchUseLookups,
+			NativeLookups:    *benchNativeLookups,
+			WHIRLogInvRate:   *benchWHIRLogInvRate,
+			MaxBits:          int(bits), // #nosec G115 -- bounded to 1..64 above
 		})
 		if err != nil {
 			return nil, err

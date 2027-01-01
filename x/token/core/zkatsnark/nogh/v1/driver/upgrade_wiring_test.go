@@ -17,21 +17,16 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	fabtoken "github.com/LFDT-Panurus/panurus/token/core/fabtoken/v1"
-	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 )
-
-const idemixTestdataPath = "../testutils/testdata"
 
 // upgradeConfiguration builds a BN254 setup configuration whose circuits are
 // compiled for maxBits.
 func upgradeConfiguration(t *testing.T, maxBits int) *testutils.SetupConfiguration {
 	t.Helper()
 	configurations, err := testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
-		IdemixTestdataPath: idemixTestdataPath,
-		CurveIDs:           []ecc.ID{ecc.BN254},
-		OwnerIdentityType:  idemixnym.IdentityType,
-		MaxBits:            maxBits,
+		CurveIDs: []ecc.ID{ecc.BN254},
+		MaxBits:  maxBits,
 	})
 	require.NoError(t, err)
 	configuration, err := configurations.GetSetupConfiguration(ecc.BN254)

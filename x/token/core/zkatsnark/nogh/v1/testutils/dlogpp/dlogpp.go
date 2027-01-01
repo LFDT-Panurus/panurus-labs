@@ -8,6 +8,8 @@ SPDX-License-Identifier: Apache-2.0
 package dlogpp
 
 import (
+	_ "embed"
+
 	mathlib "github.com/IBM/mathlib"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
@@ -22,10 +24,17 @@ import (
 // generators, differ from the plain BLS12_381 ones.
 const DefaultCurve = mathlib.BLS12_381_BBS_GURVY
 
+//go:embed bls12_381_bbs_ipk.bin
+var bls12381BBSIPK []byte
+
 // New returns ZKAT-DLOG public parameters with 64-bit precision on curve,
 // and their serialization.
 func New(curve mathlib.CurveID) (*dlogsetup.PublicParams, []byte, error) {
-	legacy, err := dlogsetup.Setup(64, []byte("dummy-idemix-pk"), curve)
+	ipk := []byte("dummy-idemix-pk")
+	if curve == mathlib.BLS12_381_BBS_GURVY {
+		ipk = bls12381BBSIPK
+	}
+	legacy, err := dlogsetup.Setup(64, ipk, curve)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "failed to set up ZKAT-DLOG public parameters")
 	}

@@ -27,7 +27,6 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	dlogtoken "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/driver"
-	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	"github.com/LFDT-Panurus/panurus/token/services/network/common/rws/keys"
 	"github.com/LFDT-Panurus/panurus/token/services/network/common/rws/translator"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
@@ -50,11 +49,9 @@ func dlogUpgradeConfiguration(t *testing.T) *testutils.SetupConfiguration {
 	t.Helper()
 	dlogConfigurationOnce.Do(func() {
 		configurations, err := testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
-			IdemixTestdataPath: idemixTestdataPath,
-			CurveIDs:           []ecc.ID{ecc.BLS12_381},
-			OwnerIdentityType:  idemixnym.IdentityType,
-			MaxBits:            dlogMaxBits,
-			LegacyDLog:         true,
+			CurveIDs:   []ecc.ID{ecc.BLS12_381},
+			MaxBits:    dlogMaxBits,
+			LegacyDLog: true,
 		})
 		if err != nil {
 			dlogConfigurationErr = err

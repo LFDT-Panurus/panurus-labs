@@ -1175,19 +1175,10 @@ func auditorEndorse(signer *Signer, tokenRequest *driver.TokenRequest, txID stri
 }
 
 // resourceLimitsFor returns the validator resource limits for the fixtures of
-// configuration. The defaults are sized for compact proofs (plonk is well
-// under 1 KiB); a plonkfri proof is roughly 840 KiB and a transfer carries
-// one per input and output, so its fixtures need larger request, action and
-// proof limits.
+// configuration. Every zkatsnark configuration uses pqidemix owner signatures
+// (~43 KiB per input), and plonkfri/hyperplonk proofs are ~840-1000 KiB.
 func resourceLimitsFor(configuration *SetupConfiguration) putils.ResourceLimits {
-	l := ResourceLimitsFor(configuration.ProofSystem)
-	if len(configuration.PP.PQIdemixIssuerPublicKeys) != 0 {
-		// a pqidemix signature is about 43 KiB, far over the default 4 KiB, and a request carries one per input
-		l.MaxSignatureBytes = PQIdemixMaxSignatureBytes
-		l.MaxRequestBytes = max(l.MaxRequestBytes, PQIdemixMaxRequestBytes)
-	}
-
-	return l
+	return ResourceLimitsFor(configuration.ProofSystem)
 }
 
 // Resource limits that fit pqidemix owners: a pqidemix signature is about 43 KiB, and a request carries
@@ -1201,8 +1192,11 @@ const (
 // of the given proof system (see resourceLimitsFor), so that tests replaying
 // frozen fixtures validate them under the same limits they were built with.
 func ResourceLimitsFor(proofSystem string) putils.ResourceLimits {
-	var l putils.ResourceLimits
-	if proofSystem == "plonkfri" {
+	l := putils.ResourceLimits{
+		MaxSignatureBytes: PQIdemixMaxSignatureBytes,
+		MaxRequestBytes:   PQIdemixMaxRequestBytes,
+	}
+	if proofSystem == "plonkfri" || proofSystem == "hyperplonk" || proofSystem == "hyperplonk-johnson" || proofSystem == "hyperplonk-capacity" {
 		l.MaxRequestBytes = 16 << 20
 		l.MaxActionBytes = 16 << 20
 		l.MaxProofBytes = 4 << 20

@@ -37,6 +37,157 @@ var (
 	ErrMissingIssuer = errors.New("validator: redeem action is missing issuer identity")
 )
 
+type preparedTransferSigInput struct {
+	owner    driver.Identity
+	verifier driver.Verifier
+}
+
+type preparedTransferSigInputs struct {
+	inputs         []preparedTransferSigInput
+	isRedeem       bool
+	issuer         driver.Identity
+	issuerVerifier driver.Verifier
+}
+
+// prepareTransferSignatureInputs executes Phase 1 of transfer signature
+// validation: structural input-ID checks, duplicate detection, all-input
+// ledger GetState + CommitmentIn binding, owner/issuer verifier deserialization,
+// and nil-provider checks — before any expensive signature or ZK verification.
+func prepareTransferSignatureInputs(c context.Context, ctx *Context) (*preparedTransferSigInputs, error) {
+	if ctx == nil || ctx.TransferAction == nil {
+		return nil, errors.Wrap(ErrMalformedAction, "nil transfer action")
+	}
+	action := ctx.TransferAction
+
+	if len(action.Inputs) == 0 {
+		return nil, ErrInvalidInputs
+	}
+
+	inputIDs := action.GetInputs()
+	if len(inputIDs) != len(action.Inputs) {
+		return nil, errors.Wrapf(ErrMissingInputIDs, "expected [%d] input IDs, got [%d]", len(action.Inputs), len(inputIDs))
+	}
+
+	seenIDs := make(map[token2.ID]struct{}, len(inputIDs))
+	inputs := make([]preparedTransferSigInput, 0, len(inputIDs))
+
+	for i, inputID := range inputIDs {
+		if inputID == nil {
+			return nil, errors.Wrapf(ErrNilInputID, "input [%d]", i)
+		}
+		if _, dup := seenIDs[*inputID]; dup {
+			return nil, errors.Errorf("validator: duplicate input token ID [%s] at index [%d]", inputID, i)
+		}
+		seenIDs[*inputID] = struct{}{}
+		if utils.IsNil(ctx.Ledger) {
+			return nil, errors.New("validator: nil ledger")
+		}
+
+		// Load the on-chain output (OutputDescription) to get the owner.
+		raw, err := ctx.Ledger.GetState(*inputID)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed loading token [%s] from ledger for input [%d]", inputID, i)
+		}
+
+		// Verify the SNARK-proven CommitmentIn matches the ledger token. Without
+		// this check, an attacker could prove ownership of token A but reference
+		// token B's ID, decoupling authorization from what the proof actually
+		// spends.
+		owner, err := ledgerInputOwner(ctx, i, *inputID, raw, action.Inputs[i])
+		if err != nil {
+			return nil, err
+		}
+		if len(owner) == 0 {
+			return nil, errors.Errorf("input [%d] has empty owner", i)
+		}
+
+		uniqueID := owner.UniqueID()
+		if ctx.Logger != nil {
+			ctx.Logger.Debugf("check sender [%d][%s]", i, uniqueID)
+		}
+
+		if utils.IsNil(ctx.Deserializer) {
+			return nil, errors.New("validator: nil deserializer")
+		}
+		verifier, err := ctx.Deserializer.GetOwnerVerifier(c, owner)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed deserializing owner [%d][%s]", i, uniqueID)
+		}
+		if utils.IsNil(ctx.SignatureProvider) {
+			return nil, common.ErrNilSignatureProvider
+		}
+		inputs = append(inputs, preparedTransferSigInput{owner: owner, verifier: verifier})
+	}
+
+	prep := &preparedTransferSigInputs{inputs: inputs}
+
+	// Pre-check redeem issuer authorization and deserialize issuer verifier
+	// before running expensive crypto.
+	if ctx.PP != nil && len(ctx.PP.Issuers()) > 0 {
+		for _, output := range action.GetOutputs() {
+			if output != nil && output.IsRedeem() {
+				prep.isRedeem = true
+
+				break
+			}
+		}
+		if prep.isRedeem {
+			if ctx.Logger != nil {
+				ctx.Logger.Debugf("action is a redeem, verify the signature of the issuer")
+			}
+			issuer := action.GetIssuer()
+			if issuer == nil {
+				return nil, ErrMissingIssuer
+			}
+			if !slices.ContainsFunc(ctx.PP.Issuers(), issuer.Equal) {
+				return nil, ErrUnauthorizedIssuer
+			}
+			issuerVerifier, err := ctx.Deserializer.GetIssuerVerifier(c, issuer)
+			if err != nil {
+				return nil, errors.Wrapf(err, "failed deserializing issuer [%s]", issuer.UniqueID())
+			}
+			prep.issuer = issuer
+			prep.issuerVerifier = issuerVerifier
+		}
+	}
+
+	return prep, nil
+}
+
+// verifyPreparedTransferSignatures executes Phase 2 of transfer signature
+// validation: cryptographic owner (and optional redeem issuer) signature checks
+// over inputs already validated by prepareTransferSignatureInputs.
+func verifyPreparedTransferSignatures(c context.Context, ctx *Context, prep *preparedTransferSigInputs) error {
+	signatures := make([][]byte, 0, len(prep.inputs)+1)
+	inputTokens := make([]*snarktoken.Input, 0, len(prep.inputs))
+
+	for i, in := range prep.inputs {
+		inputTokens = append(inputTokens, &snarktoken.Input{Owner: in.owner})
+		uniqueID := in.owner.UniqueID()
+		if ctx.Logger != nil {
+			ctx.Logger.Debugf("signature verification [%d][%s]", i, uniqueID)
+		}
+		sigma, err := ctx.SignatureProvider.HasBeenSignedBy(c, in.owner, in.verifier)
+		if err != nil {
+			return errors.Wrapf(err, "failed signature verification [%d][%s]", i, uniqueID)
+		}
+		signatures = append(signatures, sigma)
+	}
+
+	ctx.InputTokens = inputTokens
+	ctx.Signatures = signatures
+
+	if prep.isRedeem {
+		sigma, err := ctx.SignatureProvider.HasBeenSignedBy(c, prep.issuer, prep.issuerVerifier)
+		if err != nil {
+			return errors.Wrapf(err, "failed issuer signature verification [%s]", prep.issuer.UniqueID())
+		}
+		ctx.Signatures = append(ctx.Signatures, sigma)
+	}
+
+	return nil
+}
+
 // TransferSignatureValidate validates the owner signatures on a transfer
 // action. For each input, it loads the on-chain token (an OutputDescription)
 // from the ledger using the input's token ID, extracts the Recipient (owner),
@@ -49,117 +200,12 @@ var (
 // This function populates ctx.InputTokens with *snarktoken.Input entries
 // carrying the owner identity for downstream validators.
 func TransferSignatureValidate(c context.Context, ctx *Context) error {
-	if ctx == nil || ctx.TransferAction == nil {
-		return errors.Wrap(ErrMalformedAction, "nil transfer action")
-	}
-	action := ctx.TransferAction
-
-	if len(action.Inputs) == 0 {
-		return ErrInvalidInputs
+	prep, err := prepareTransferSignatureInputs(c, ctx)
+	if err != nil {
+		return err
 	}
 
-	inputIDs := action.GetInputs()
-	if len(inputIDs) != len(action.Inputs) {
-		return errors.Wrapf(ErrMissingInputIDs, "expected [%d] input IDs, got [%d]", len(action.Inputs), len(inputIDs))
-	}
-
-	var signatures [][]byte
-	var inputTokens []*snarktoken.Input
-
-	for i, inputID := range inputIDs {
-		if inputID == nil {
-			return errors.Wrapf(ErrNilInputID, "input [%d]", i)
-		}
-		if utils.IsNil(ctx.Ledger) {
-			return errors.New("validator: nil ledger")
-		}
-
-		// Load the on-chain output (OutputDescription) to get the owner
-		raw, err := ctx.Ledger.GetState(*inputID)
-		if err != nil {
-			return errors.Wrapf(err, "failed loading token [%s] from ledger for input [%d]", inputID, i)
-		}
-
-		// Verify the SNARK-proven CommitmentIn matches the ledger token. Without
-		// this check, an attacker could prove ownership of token A but reference
-		// token B's ID, decoupling authorization from what the proof actually
-		// spends.
-		owner, err := ledgerInputOwner(ctx, i, *inputID, raw, action.Inputs[i])
-		if err != nil {
-			return err
-		}
-		if len(owner) == 0 {
-			return errors.Errorf("input [%d] has empty owner", i)
-		}
-
-		inputTokens = append(inputTokens, &snarktoken.Input{Owner: owner})
-
-		// Verify the owner's signature
-		uniqueID := owner.UniqueID()
-		if ctx.Logger != nil {
-			ctx.Logger.Debugf("check sender [%d][%s]", i, uniqueID)
-		}
-
-		if utils.IsNil(ctx.Deserializer) {
-			return errors.New("validator: nil deserializer")
-		}
-		verifier, err := ctx.Deserializer.GetOwnerVerifier(c, owner)
-		if err != nil {
-			return errors.Wrapf(err, "failed deserializing owner [%d][%s]", i, uniqueID)
-		}
-		if utils.IsNil(ctx.SignatureProvider) {
-			return common.ErrNilSignatureProvider
-		}
-		if ctx.Logger != nil {
-			ctx.Logger.Debugf("signature verification [%d][%s]", i, uniqueID)
-		}
-		sigma, err := ctx.SignatureProvider.HasBeenSignedBy(c, owner, verifier)
-		if err != nil {
-			return errors.Wrapf(err, "failed signature verification [%d][%s]", i, uniqueID)
-		}
-		signatures = append(signatures, sigma)
-	}
-
-	ctx.InputTokens = inputTokens
-	ctx.Signatures = signatures
-
-	// Check issuer signature for redeem actions
-	if len(ctx.PP.Issuers()) > 0 {
-		var isRedeem bool
-		for _, output := range action.GetOutputs() {
-			if output != nil && output.IsRedeem() {
-				isRedeem = true
-
-				break
-			}
-		}
-
-		if isRedeem {
-			if ctx.Logger != nil {
-				ctx.Logger.Debugf("action is a redeem, verify the signature of the issuer")
-			}
-			issuer := action.GetIssuer()
-			if issuer == nil {
-				return ErrMissingIssuer
-			}
-
-			if !slices.ContainsFunc(ctx.PP.Issuers(), issuer.Equal) {
-				return ErrUnauthorizedIssuer
-			}
-
-			issuerVerifier, err := ctx.Deserializer.GetIssuerVerifier(c, issuer)
-			if err != nil {
-				return errors.Wrapf(err, "failed deserializing issuer [%s]", issuer.UniqueID())
-			}
-			sigma, err := ctx.SignatureProvider.HasBeenSignedBy(c, issuer, issuerVerifier)
-			if err != nil {
-				return errors.Wrapf(err, "failed issuer signature verification [%s]", issuer.UniqueID())
-			}
-			ctx.Signatures = append(ctx.Signatures, sigma)
-		}
-	}
-
-	return nil
+	return verifyPreparedTransferSignatures(c, ctx, prep)
 }
 
 // ledgerInputOwner binds the i-th spend description to the ledger token raw it

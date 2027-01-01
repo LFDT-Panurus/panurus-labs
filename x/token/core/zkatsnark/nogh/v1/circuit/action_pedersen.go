@@ -125,6 +125,9 @@ func (c *PedersenActionCircuit) Define(api frontend.API) error {
 	if maxBits <= 0 {
 		maxBits = params.DefaultMaxBits
 	}
+	if maxBits > params.MaxAllowedBits {
+		return errors.Errorf("pedersen action circuit: MaxBits %d exceeds maximum allowed %d", maxBits, params.MaxAllowedBits)
+	}
 
 	edCurve, err := gadgets.NewEmbeddedEdwardsCurve(api)
 	if err != nil {

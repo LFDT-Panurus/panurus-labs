@@ -27,62 +27,6 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// IdemixIssuerPublicKey contains the public key and curve of an Idemix issuer.
-// This is used for pseudonymous owner identities in the wallet service.
-type IdemixIssuerPublicKey struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// public_key is the serialized Idemix issuer public key
-	PublicKey []byte `protobuf:"bytes,1,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
-	// curve_id is the mathlib curve identifier (e.g., BN254)
-	CurveId       uint64 `protobuf:"varint,2,opt,name=curve_id,json=curveId,proto3" json:"curve_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *IdemixIssuerPublicKey) Reset() {
-	*x = IdemixIssuerPublicKey{}
-	mi := &file_snarkpp_proto_msgTypes[0]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *IdemixIssuerPublicKey) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*IdemixIssuerPublicKey) ProtoMessage() {}
-
-func (x *IdemixIssuerPublicKey) ProtoReflect() protoreflect.Message {
-	mi := &file_snarkpp_proto_msgTypes[0]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use IdemixIssuerPublicKey.ProtoReflect.Descriptor instead.
-func (*IdemixIssuerPublicKey) Descriptor() ([]byte, []int) {
-	return file_snarkpp_proto_rawDescGZIP(), []int{0}
-}
-
-func (x *IdemixIssuerPublicKey) GetPublicKey() []byte {
-	if x != nil {
-		return x.PublicKey
-	}
-	return nil
-}
-
-func (x *IdemixIssuerPublicKey) GetCurveId() uint64 {
-	if x != nil {
-		return x.CurveId
-	}
-	return 0
-}
-
 // PQIdemixIssuerPublicKey contains the public key of a post-quantum pqidemix issuer.
 // This is used for pseudonymous owner identities in the wallet service.
 type PQIdemixIssuerPublicKey struct {
@@ -95,7 +39,7 @@ type PQIdemixIssuerPublicKey struct {
 
 func (x *PQIdemixIssuerPublicKey) Reset() {
 	*x = PQIdemixIssuerPublicKey{}
-	mi := &file_snarkpp_proto_msgTypes[1]
+	mi := &file_snarkpp_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -107,7 +51,7 @@ func (x *PQIdemixIssuerPublicKey) String() string {
 func (*PQIdemixIssuerPublicKey) ProtoMessage() {}
 
 func (x *PQIdemixIssuerPublicKey) ProtoReflect() protoreflect.Message {
-	mi := &file_snarkpp_proto_msgTypes[1]
+	mi := &file_snarkpp_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -120,7 +64,7 @@ func (x *PQIdemixIssuerPublicKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PQIdemixIssuerPublicKey.ProtoReflect.Descriptor instead.
 func (*PQIdemixIssuerPublicKey) Descriptor() ([]byte, []int) {
-	return file_snarkpp_proto_rawDescGZIP(), []int{1}
+	return file_snarkpp_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *PQIdemixIssuerPublicKey) GetPublicKey() []byte {
@@ -152,7 +96,7 @@ type PublicParameters struct {
 	IssuerIdentities []*v1.Identity `protobuf:"bytes,6,rep,name=issuer_identities,json=issuerIdentities,proto3" json:"issuer_identities,omitempty"`
 	// precision_value is the decimal precision used for token values
 	PrecisionValue uint64 `protobuf:"varint,7,opt,name=precision_value,json=precisionValue,proto3" json:"precision_value,omitempty"`
-	// proof_system selects the ZK proof system: "plonk" or "plonkfri"
+	// proof_system selects the ZK proof system: "plonk", "plonkfri" or "hyperplonk"
 	ProofSystem string `protobuf:"bytes,8,opt,name=proof_system,json=proofSystem,proto3" json:"proof_system,omitempty"`
 	// curve is the outer pairing curve identifier (e.g., BLS12-381 = 4, BN254 = 0)
 	Curve uint64 `protobuf:"varint,9,opt,name=curve,proto3" json:"curve,omitempty"`
@@ -162,9 +106,6 @@ type PublicParameters struct {
 	VkMigration []byte `protobuf:"bytes,11,opt,name=vk_migration,json=vkMigration,proto3" json:"vk_migration,omitempty"`
 	// max_bits bounds the token value field inside ActionCircuit's range check
 	MaxBits uint32 `protobuf:"varint,12,opt,name=max_bits,json=maxBits,proto3" json:"max_bits,omitempty"`
-	// idemix_issuer_public_keys lists Idemix issuer public keys for anonymous credentials.
-	// Wallets should prefer keys with lower array indices.
-	IdemixIssuerPublicKeys []*IdemixIssuerPublicKey `protobuf:"bytes,13,rep,name=idemix_issuer_public_keys,json=idemixIssuerPublicKeys,proto3" json:"idemix_issuer_public_keys,omitempty"`
 	// extra_params carries any additional parameters not covered by the named accessors
 	ExtraParams map[string][]byte `protobuf:"bytes,14,rep,name=extra_params,json=extraParams,proto3" json:"extra_params,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// legacy_dlog_public_params are the serialized ZKAT-DLOG (zkatdlognogh v1)
@@ -179,15 +120,27 @@ type PublicParameters struct {
 	PlonkSrs []byte `protobuf:"bytes,17,opt,name=plonk_srs,json=plonkSrs,proto3" json:"plonk_srs,omitempty"`
 	// commitment_scheme selects the commitment scheme for note, value, and type
 	// commitments: "poseidon2" (default, omitted on the wire when default),
-	// "mimc", "sha256", "sha3", "keccak256", or "pedersen"
+	// "mimc", "sha256", "sha256-compact", "sha3", "keccak256", or "pedersen"
 	CommitmentScheme string `protobuf:"bytes,18,opt,name=commitment_scheme,json=commitmentScheme,proto3" json:"commitment_scheme,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// use_lookups enables LogUp lookup tables (api.Commit / BSB22) for supported
+	// in-circuit hash functions such as SHA-256 (default false, omitted on the wire)
+	UseLookups bool `protobuf:"varint,19,opt,name=use_lookups,json=useLookups,proto3" json:"use_lookups,omitempty"`
+	// native_lookups enables protocol-level native LogUp-GKR lookup tables for
+	// supported in-circuit hash functions such as SHA-256 on hyperplonk and
+	// hyperplonk-johnson (default false, omitted on the wire; mutually exclusive
+	// with use_lookups)
+	NativeLookups bool `protobuf:"varint,20,opt,name=native_lookups,json=nativeLookups,proto3" json:"native_lookups,omitempty"`
+	// whir_log_inv_rate overrides the WHIR inverse rate log2(1/ρ) on hyperplonk
+	// and hyperplonk-johnson (0 = default 3 / ρ=1/8, omitted on the wire;
+	// supported non-zero values: 1, 2, 3)
+	WhirLogInvRate uint32 `protobuf:"varint,21,opt,name=whir_log_inv_rate,json=whirLogInvRate,proto3" json:"whir_log_inv_rate,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *PublicParameters) Reset() {
 	*x = PublicParameters{}
-	mi := &file_snarkpp_proto_msgTypes[2]
+	mi := &file_snarkpp_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -199,7 +152,7 @@ func (x *PublicParameters) String() string {
 func (*PublicParameters) ProtoMessage() {}
 
 func (x *PublicParameters) ProtoReflect() protoreflect.Message {
-	mi := &file_snarkpp_proto_msgTypes[2]
+	mi := &file_snarkpp_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -212,7 +165,7 @@ func (x *PublicParameters) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublicParameters.ProtoReflect.Descriptor instead.
 func (*PublicParameters) Descriptor() ([]byte, []int) {
-	return file_snarkpp_proto_rawDescGZIP(), []int{2}
+	return file_snarkpp_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *PublicParameters) GetLabel() string {
@@ -299,13 +252,6 @@ func (x *PublicParameters) GetMaxBits() uint32 {
 	return 0
 }
 
-func (x *PublicParameters) GetIdemixIssuerPublicKeys() []*IdemixIssuerPublicKey {
-	if x != nil {
-		return x.IdemixIssuerPublicKeys
-	}
-	return nil
-}
-
 func (x *PublicParameters) GetExtraParams() map[string][]byte {
 	if x != nil {
 		return x.ExtraParams
@@ -341,18 +287,35 @@ func (x *PublicParameters) GetCommitmentScheme() string {
 	return ""
 }
 
+func (x *PublicParameters) GetUseLookups() bool {
+	if x != nil {
+		return x.UseLookups
+	}
+	return false
+}
+
+func (x *PublicParameters) GetNativeLookups() bool {
+	if x != nil {
+		return x.NativeLookups
+	}
+	return false
+}
+
+func (x *PublicParameters) GetWhirLogInvRate() uint32 {
+	if x != nil {
+		return x.WhirLogInvRate
+	}
+	return 0
+}
+
 var File_snarkpp_proto protoreflect.FileDescriptor
 
 const file_snarkpp_proto_rawDesc = "" +
 	"\n" +
-	"\rsnarkpp.proto\x12#fabric_token_sdk.token.zkatsnark.v1\x1a\fcommon.proto\"Q\n" +
-	"\x15IdemixIssuerPublicKey\x12\x1d\n" +
-	"\n" +
-	"public_key\x18\x01 \x01(\fR\tpublicKey\x12\x19\n" +
-	"\bcurve_id\x18\x02 \x01(\x04R\acurveId\"8\n" +
+	"\rsnarkpp.proto\x12#fabric_token_sdk.token.zkatsnark.v1\x1a\fcommon.proto\"8\n" +
 	"\x17PQIdemixIssuerPublicKey\x12\x1d\n" +
 	"\n" +
-	"public_key\x18\x01 \x01(\fR\tpublicKey\"\xad\b\n" +
+	"public_key\x18\x01 \x01(\fR\tpublicKey\"\xca\b\n" +
 	"\x10PublicParameters\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12%\n" +
 	"\x0escheme_version\x18\x02 \x01(\rR\rschemeVersion\x120\n" +
@@ -366,16 +329,19 @@ const file_snarkpp_proto_rawDesc = "" +
 	"\fpk_migration\x18\n" +
 	" \x01(\fR\vpkMigration\x12!\n" +
 	"\fvk_migration\x18\v \x01(\fR\vvkMigration\x12\x19\n" +
-	"\bmax_bits\x18\f \x01(\rR\amaxBits\x12u\n" +
-	"\x19idemix_issuer_public_keys\x18\r \x03(\v2:.fabric_token_sdk.token.zkatsnark.v1.IdemixIssuerPublicKeyR\x16idemixIssuerPublicKeys\x12i\n" +
+	"\bmax_bits\x18\f \x01(\rR\amaxBits\x12i\n" +
 	"\fextra_params\x18\x0e \x03(\v2F.fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntryR\vextraParams\x129\n" +
 	"\x19legacy_dlog_public_params\x18\x0f \x01(\fR\x16legacyDlogPublicParams\x12{\n" +
 	"\x1bpqidemix_issuer_public_keys\x18\x10 \x03(\v2<.fabric_token_sdk.token.zkatsnark.v1.PQIdemixIssuerPublicKeyR\x18pqidemixIssuerPublicKeys\x12\x1b\n" +
 	"\tplonk_srs\x18\x11 \x01(\fR\bplonkSrs\x12+\n" +
-	"\x11commitment_scheme\x18\x12 \x01(\tR\x10commitmentScheme\x1a>\n" +
+	"\x11commitment_scheme\x18\x12 \x01(\tR\x10commitmentScheme\x12\x1f\n" +
+	"\vuse_lookups\x18\x13 \x01(\bR\n" +
+	"useLookups\x12%\n" +
+	"\x0enative_lookups\x18\x14 \x01(\bR\rnativeLookups\x12)\n" +
+	"\x11whir_log_inv_rate\x18\x15 \x01(\rR\x0ewhirLogInvRate\x1a>\n" +
 	"\x10ExtraParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01BRZPgithub.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/protos-go/v1/ppb\x06proto3"
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01J\x04\b\r\x10\x0eR\x19idemix_issuer_public_keysBRZPgithub.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/protos-go/v1/ppb\x06proto3"
 
 var (
 	file_snarkpp_proto_rawDescOnce sync.Once
@@ -389,25 +355,23 @@ func file_snarkpp_proto_rawDescGZIP() []byte {
 	return file_snarkpp_proto_rawDescData
 }
 
-var file_snarkpp_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_snarkpp_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_snarkpp_proto_goTypes = []any{
-	(*IdemixIssuerPublicKey)(nil),   // 0: fabric_token_sdk.token.zkatsnark.v1.IdemixIssuerPublicKey
-	(*PQIdemixIssuerPublicKey)(nil), // 1: fabric_token_sdk.token.zkatsnark.v1.PQIdemixIssuerPublicKey
-	(*PublicParameters)(nil),        // 2: fabric_token_sdk.token.zkatsnark.v1.PublicParameters
-	nil,                             // 3: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntry
-	(*v1.Identity)(nil),             // 4: panurus.token.driver.v1.Identity
+	(*PQIdemixIssuerPublicKey)(nil), // 0: fabric_token_sdk.token.zkatsnark.v1.PQIdemixIssuerPublicKey
+	(*PublicParameters)(nil),        // 1: fabric_token_sdk.token.zkatsnark.v1.PublicParameters
+	nil,                             // 2: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntry
+	(*v1.Identity)(nil),             // 3: panurus.token.driver.v1.Identity
 }
 var file_snarkpp_proto_depIdxs = []int32{
-	4, // 0: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.auditor_identities:type_name -> panurus.token.driver.v1.Identity
-	4, // 1: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.issuer_identities:type_name -> panurus.token.driver.v1.Identity
-	0, // 2: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.idemix_issuer_public_keys:type_name -> fabric_token_sdk.token.zkatsnark.v1.IdemixIssuerPublicKey
-	3, // 3: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.extra_params:type_name -> fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntry
-	1, // 4: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.pqidemix_issuer_public_keys:type_name -> fabric_token_sdk.token.zkatsnark.v1.PQIdemixIssuerPublicKey
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	3, // 0: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.auditor_identities:type_name -> panurus.token.driver.v1.Identity
+	3, // 1: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.issuer_identities:type_name -> panurus.token.driver.v1.Identity
+	2, // 2: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.extra_params:type_name -> fabric_token_sdk.token.zkatsnark.v1.PublicParameters.ExtraParamsEntry
+	0, // 3: fabric_token_sdk.token.zkatsnark.v1.PublicParameters.pqidemix_issuer_public_keys:type_name -> fabric_token_sdk.token.zkatsnark.v1.PQIdemixIssuerPublicKey
+	4, // [4:4] is the sub-list for method output_type
+	4, // [4:4] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_snarkpp_proto_init() }
@@ -421,7 +385,7 @@ func file_snarkpp_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_snarkpp_proto_rawDesc), len(file_snarkpp_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

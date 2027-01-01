@@ -46,17 +46,13 @@ func TestGen_PQIdemix(t *testing.T) {
 		require.Len(t, p.PQIdemixIssuerPublicKeys, 2)
 		assert.Equal(t, pk1, p.PQIdemixIssuerPublicKeys[0].PublicKey)
 		assert.Equal(t, pk2, p.PQIdemixIssuerPublicKeys[1].PublicKey)
-		require.Len(t, p.IdemixIssuerPublicKeys, 1)
 	})
 
-	t.Run("no pqidemix dir leaves the keys empty", func(t *testing.T) {
-		var raw []byte
-		var err error
-		captureStdout(t, func() { raw, err = Gen(fastArgs(t.TempDir())) })
-		require.NoError(t, err)
-		p, err := pp.DeserializePublicParams(raw)
-		require.NoError(t, err)
-		assert.Empty(t, p.PQIdemixIssuerPublicKeys)
+	t.Run("no pqidemix dir is rejected", func(t *testing.T) {
+		args := fastArgs(t.TempDir())
+		args.PQIdemixMSPDirs = nil
+		_, err := Gen(args)
+		require.Error(t, err)
 	})
 
 	t.Run("public key directly in the directory", func(t *testing.T) {

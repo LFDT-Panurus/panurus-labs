@@ -59,8 +59,8 @@
    - A fresh ephemeral **ML-DSA-65 (FIPS 204)** signing keypair `(esk, epk)`.
    - A single LNP-tbox zero-knowledge presentation `P2` (`38,722 B`) proving Alice holds a valid Falcon-512 credential from `ipk` whose `EID` and `RH` match `nymEID` and `nymRH`, **cryptographically bound to `epk`** via Fiat–Shamir context `ctx_P2`.
 3. **Sub-Millisecond Signing (`ML-DSA-65`) & Cold Verification:**
-   - **Spend Signing (`0.527 ms` end-to-end; `0.437 ms` standalone `Sign`):** Alice loads `SignerInfo`, decrypts `enc_esk`, re-derives and verifies `epk` (`ephem.SignCheckedTo`), signs the transaction message with ML-DSA-65 directly into a freshly allocated canonical DER `Signature`, and wipes all secret material immediately.
-   - **Verification (`1.70 ms` cold):** A token verifier parses `Signature`, checks `ML-DSA-65.Verify(epk, msg, ctx_sig, ephemSig)` (`~0.038 ms`), and verifies `P2` against `(ipk, nymEID, nymRH, epk)`.
+   - **Spend Signing (`0.527 ms` end-to-end; `0.437 ms` standalone `Sign`):** Alice loads `SignerInfo`, decrypts `enc_esk`, re-derives and verifies `epk` (`ephem.SignCheckedTo`), signs the domain-separated SHA-256 pre-hash `prehashMsg(msg) = "pqidemix/ephem/sha256-prehash/v1" || SHA-256(msg)` with ML-DSA-65 directly into a freshly allocated canonical DER `Signature`, and wipes all secret material immediately.
+   - **Verification (`1.70 ms` cold):** A token verifier parses `Signature`, checks `ML-DSA-65.Verify(epk, prehashMsg(msg), ctx_sig, ephemSig)` (`~0.038 ms` on 32 B; `~0.19 ms` on ~387 KiB `TokenRequest` via hardware SHA-NI with entry `VZEROUPPER`), and verifies `P2` against `(ipk, nymEID, nymRH, epk)`.
    - **Auditing & Revocation:** `AuditInfo` is shared with the token sender (to validate ownership) and the Auditor. The Auditor verifies `OpeningVerify` on `nymEID` and `nymRH`, verifies `P2`, and (in Panurus's auditor layer—not in `pqidemix`'s `auditMatcher.Match`) checks `RH` against a revocation list. See [§3.2](#32-verification-chain-of-trust-key-recovery-and-trust-boundaries) for the critical trust-boundary and revocation prerequisites.
 
 ```mermaid
@@ -80,8 +80,8 @@ sequenceDiagram
     W->>A: AuditInfo = {version, profileID, ephemAlgID, eid, rh, nymEID, nymRH, opening_eid, opening_rh, epk, pres}
 
     Note over W,V: 3. SpendSign (0.527 ms) & Cold Verify (1.70 ms)
-    W->>V: Signature = {profileID, ephemAlgID, epk, nymRH, pres, ML-DSA-65.Sign(esk, msg)}
-    V->>V: Verify ML-DSA-65(epk, msg, ctx_sig) + PresVer(ipk, nymEID, nymRH, epk, pres)
+    W->>V: Signature = {profileID, ephemAlgID, epk, nymRH, pres, ML-DSA-65.Sign(esk, prehashMsg(msg))}
+    V->>V: Verify ML-DSA-65(epk, prehashMsg(msg), ctx_sig) + PresVer(ipk, nymEID, nymRH, epk, pres)
 
     Note over A: 4. Audit & Revocation (Panurus Auditor Layer)
     A->>A: OpeningVerify(nymEID, eid) + OpeningVerify(nymRH, rh) + PresVer + check rh & sig.nymRH
@@ -130,9 +130,10 @@ All wire formats use greenfield `ProtocolVersionV1 = 1` (`config.go`) with fixed
   - *Falcon-512 ephemeral (`0x03`) deferred:* `cloudflare/circl` has no Falcon-512 implementation, and standard Falcon-512 is not key-prefixed. If ever added, `ctx_sig` must explicitly include `SHA-256(epk)` and `enc_esk` decoding must switch length on `ephemAlgID`.
 - **`P2` Fiat–Shamir context** (length-prefixed `uint32` BE for variable fields):
   $$\texttt{ctx}_{P2} = \texttt{"panurus/pqidemix/id/v1"} \;\Vert\; \text{byte}(\texttt{profileID}) \;\Vert\; \text{byte}(\texttt{ephemAlgID}) \;\Vert\; \text{SHA-256}(\texttt{ipk}) \;\Vert\; \text{len}_{32}(\texttt{nymEID}) \Vert \texttt{nymEID} \;\Vert\; \text{len}_{32}(\texttt{nymRH}) \Vert \texttt{nymRH} \;\Vert\; \text{len}_{32}(\texttt{epk}) \Vert \texttt{epk}$$
-- **Ephemeral signature context (`89 B <= 255 B` FIPS 204 ML-DSA `ctx`):**
+- **Ephemeral signature context (`89 B <= 255 B` FIPS 204 ML-DSA `ctx`) & SHA-256 pre-hashing:**
   $$\texttt{ctx}_{\text{sig}} = \texttt{"panurus/pqidemix/sig/v1"} \;\Vert\; \text{byte}(\texttt{profileID}) \;\Vert\; \text{byte}(\texttt{ephemAlgID}) \;\Vert\; \text{SHA-256}(\texttt{ipk}) \;\Vert\; \text{SHA-256}(\texttt{nymEID} \Vert \texttt{nymRH})$$
-  *(Passed natively via FIPS 204 ML-DSA `ctx`; ML-DSA internally hashes `tr = H(epk)` into `mu`, binding `epk`.)*
+  $$\texttt{prehashMsg}(msg) = \texttt{"pqidemix/ephem/sha256-prehash/v1"} \;\Vert\; \text{SHA-256}(msg)$$
+  *(Passed into pure `circl` ML-DSA with `ctx = ctx_sig` and 64-byte message `prehashMsg(msg)`; ML-DSA internally hashes `tr = H(epk)` into `mu`, binding `epk`. Pre-hashing with SHA-256 + entry `VZEROUPPER` leverages hardware SHA-NI / ARMv8 SHA2 instead of scalar Keccak on ~387 KiB `TokenRequest`s. **Wire-compatibility & collision-resistance caveats:** (1) external pure FIPS 204 ML-DSA or FIPS 204 HashML-DSA verifiers will reject signatures unless they apply the same `prehashMsg` prefix; (2) SHA-256 caps message collision resistance at ~128C / ~85Q (BHT) rather than FIPS 204 §5.4's ≥192C recommendation for ML-DSA-65 — above `Profile128`'s Falcon-512 CA floor (`~96C/87Q`), but must be upgraded to SHA-384/SHA-512 for any future `Profile256-F1024`.)*
 
 | Wire Object | Encoding & Fields | Size / Bound | Key Validation Rules |
 |---|---|---|---|
@@ -166,7 +167,7 @@ All wire formats use greenfield `ProtocolVersionV1 = 1` (`config.go`) with fixed
 | **Nym Commitment `A_com`** | `k = 3`, `rho_cols = 11`, $\boldsymbol\rho \leftarrow U([-2, 2])$, `bnd_rho = 41` (`NymLen = 337 B`, `OpeningLen = 1,233 B`) | Binding **~141C / 128Q** · ISIS **~212C / 192Q** · M-LWE Hiding **~142C / 129Q** *(computational only)* | Replaces `lazer`'s `k=2, rho_cols=8` (~78C / 71Q) |
 | **`P1` & `P2` Proof Systems** | `DELTA = 1.0036` (`popen` removed); `P2`: 2 nyms (`14` rows, `M1=67, M1Ext=76, Z=9`), `KMSIS=25, M2=76`, `log2(q)=51`, `ProofLen=38,722 B` (`MaxProofLen=46,467 B`) | **~135C / 123Q** *(CN11)* | Bit-exact with `lazer` C reference KATs (historical patches `0000–0013`) |
 | **Rejection Sampling** | `Log2Stdev = {23, 14, 18, 29}` with `RejOnetime` (`Rej2 = 2`, historical patch `0010`) | Expected restarts: `M3·M4 ≈ 1.041×` (`z3/z4`) + `M1·(2·M2) = 1.8384 × 2.1534 ≈ 3.96×` (`quad`, incl. `1/2` sign check) *(vs ~12.6× in `lazer`)* | Uses branchless degree-13 `expNegUnit` (`< 2^-56` error) & full-table `cdfScan155`, **not** end-to-end constant-time ([§3.3 #4](#33-open-cryptographic-and-side-channel-issues)) |
-| **Ephemeral Signer** | **ML-DSA-65** (FIPS 204, `0x01`); optional ML-DSA-44 (`0x02`, ~123C/112Q) | **~180C / 165Q** (NIST L3) | **Measured:** `0.437 ms` standalone `Sign`, `0.038 ms` raw `Verify` |
+| **Ephemeral Signer** | **ML-DSA-65** (FIPS 204, `0x01`) over `prehashMsg(msg)` (`SHA-256`); optional ML-DSA-44 (`0x02`, ~123C/112Q) | Key-forge **~180C / 165Q** (NIST L3); msg-collision **~128C / 85Q** (SHA-256 prehash) | **Measured:** `0.437 ms` standalone `Sign`, `0.038 ms` raw `Verify` (32 B); upgrade prehash to SHA-384/512 for `Profile256-F1024` |
 
 *Why `Profile192` was dropped:* Claiming ≥156C / ≥142Q while the Issuer CA remains Falcon-512 is an internal contradiction. Deployments needing ≥128-bit PQ security without interactive single-forgery assumptions must upgrade the Issuer CA to **Falcon-1024** (`Profile256-F1024`: ~266C / 241Q single, **228C / 207Q** even under $2\beta$ diff; doubles credential rows `8 → 16` and slows `P2` by ~1.7–2.0× — [§5.2 #2](#52-post-stage-c-backlog)).
 
@@ -176,11 +177,11 @@ All wire formats use greenfield `ProtocolVersionV1 = 1` (`config.go`) with fixed
 
 Given `(ipk, nymEID, msg, Signature)`, a token verifier executes three steps:
 1. **Strict Parsing & Policy (`< 0.01 ms`, *Implemented*):** Validate `len(nymEID) == 337`, bounded canonical DER (`unmarshalSignatureInto`, no trailing bytes), `profileID == 0x01`, `ephemAlgID` in allowlist (default `{0x01}`), and exact per-algorithm byte lengths for `nymRH`, `epk`, `ephemSig`, and `pres`.
-2. **Ephemeral Signature Check (`0.038 ms`, *Implemented*):** Compute `ctx_sig` (89 B) and run `ML-DSA-65.Verify(epk, msg, ctx_sig, ephemSig)` using pooled public-key scratch (`mldsa65PKPool`, zero heap allocations). Rejects malformed or forged ephemeral signatures before touching `pres` *(mitigates naive garbage/replay, though **not** unauthenticated CPU DoS—see Caveat 4 below)*.
+2. **Ephemeral Signature Check (`0.038 ms` on 32 B, *Implemented*):** Compute `ctx_sig` (89 B) and `prehashMsg(msg)` (`"pqidemix/ephem/sha256-prehash/v1" || SHA-256(msg)`, with entry `VZEROUPPER` on amd64), and run `ML-DSA-65.Verify(epk, prehashMsg(msg), ctx_sig, ephemSig)` using pooled public-key scratch (`mldsa65PKPool`, zero heap allocations). Rejects malformed or forged ephemeral signatures before touching `pres` *(mitigates naive garbage/replay, though **not** unauthenticated CPU DoS—see Caveat 4 below)*.
 3. **Credential & Ownership Binding (`~1.66 ms`, *Implemented*):** Compute `ctx_P2` and run `PresVer(ipk, {nymEID, nymRH}, pres, ctx_P2)` using the shared read-only per-IPK `StmtCache`, which canonically decodes `nymEID`/`nymRH` mod $12289$ into `-nyms` in `u`, enforces early `z1`, `z21`, and `hint` norm bounds, and verifies the LNP-tbox proof (`sz_z3`, `sz_z4`, `sz_auto`, `sz_l2`, `quadManyVerify`) with `ctx_P2` hashed into the Fiat–Shamir transcript.
 
 **Four-link chain of trust (*Open / Assumed* on links 2–4 until Stage B):**
-1. **`msg` ← `esk` (ML-DSA-65 EUF-CMA, ~180C/165Q):** Only the holder of `esk` corresponding to `epk` can sign `msg` under `(ipk, profileID, ephemAlgID, nymEID, nymRH)`.
+1. **`msg` ← `esk` (ML-DSA-65 EUF-CMA ~180C/165Q + SHA-256 prehash collision bound ~128C/85Q):** Only the holder of `esk` corresponding to `epk` can sign `prehashMsg(msg)` under `(ipk, profileID, ephemAlgID, nymEID, nymRH)`.
 2. **`epk` ← `P2` (Fiat–Shamir weak-SSE of `P2`):** Because `epk` is bound inside `ctx_P2`, an attacker cannot substitute `epk_evil` into Alice's `pres` or forge a new `pres` for `epk_evil` without knowing a valid witness for `P2`.
 3. **`P2` witness ← openings + credential (LNP-tbox soundness):** A valid `pres` proves knowledge of a short opening `(eid, opening_eid)` of `nymEID` ($\|\texttt{opening\_eid}\|_2 \le 41$), a short opening `(rh, opening_rh)` of `nymRH`, and a valid Issuer Falcon-512 preimage `(tau, s1, s2)` whose `EID` and `RH` attributes match `nymEID` and `nymRH`.
 4. **Binding, hiding & unforgeability (M-SIS + search-M-LWE + Falcon-512 CA):** M-SIS binding of `A_com` (~141C/128Q) prevents opening Alice's `nymEID` to another `EID`; search-M-LWE hiding of `A'_com` (~142C/129Q) prevents a party holding a credential for Alice's `EID` from spending `nymEID` without learning `opening_eid`; blind Falcon-512 unforgeability ([§3.3 #1](#33-open-cryptographic-and-side-channel-issues)) prevents minting a credential for Alice's `EID` without the Issuer.

@@ -12,25 +12,49 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ca"
 	"github.com/stretchr/testify/require"
 )
 
 var (
 	testdataDir = filepath.Join("..", "..", "..", "testdata")
-	idemixDir   = filepath.Join(testdataDir, "idemix")
 	issuerDir   = filepath.Join(testdataDir, "issuers", "msp")
 	auditorDir  = filepath.Join(testdataDir, "auditors", "msp")
 	extrasDir   = filepath.Join(testdataDir, "extras")
+
+	pqidemixDir string
+	pqidemixPK  []byte
 )
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "zkatsnarkv1-pqidemix-*")
+	if err != nil {
+		panic(err)
+	}
+	defer func() {
+		_ = os.RemoveAll(dir)
+	}()
+	sk, pk, err := ca.NewIssuerKey()
+	if err != nil {
+		panic(err)
+	}
+	if err := ca.WriteIssuerKeys(dir, sk, pk); err != nil {
+		panic(err)
+	}
+	pqidemixDir = dir
+	pqidemixPK = pk
+
+	m.Run()
+}
 
 // fastArgs returns generator arguments with the cheapest valid setup parameters.
 func fastArgs(outputDir string) *GeneratorArgs {
 	return &GeneratorArgs{
-		IdemixMSPDirs: []string{idemixDir},
-		OutputDir:     outputDir,
-		ProofSystem:   "plonk",
-		Curve:         "bn254",
-		MaxBits:       8,
+		PQIdemixMSPDirs: []string{pqidemixDir},
+		OutputDir:       outputDir,
+		ProofSystem:     "plonk",
+		Curve:           "bn254",
+		MaxBits:         8,
 	}
 }
 

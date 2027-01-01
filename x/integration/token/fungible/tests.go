@@ -1075,9 +1075,14 @@ func testTwoGeneratedOwnerWalletsSameNode(network *integration.Infrastructure, a
 	charlie := sel.Get("charlie")
 
 	tokenPlatform := token.GetPlatform(network.NWOCtx, "token")
-	idConfig1 := tokenPlatform.GenOwnerCryptoMaterial(tokenPlatform.GetTopology().TMSs[0].BackendTopology.Name(), charlie.Id(), "charlie.ExtraId1", false)
+	tms := tokenPlatform.GetTopology().TMSs[0]
+	// Fabric CA only enrolls classical idemix credentials; zkatsnark uses native pqidemix owners.
+	if tms.Driver == gzkatsnarkv1.DriverIdentifier {
+		useFabricCA = false
+	}
+	idConfig1 := tokenPlatform.GenOwnerCryptoMaterial(tms.BackendTopology.Name(), charlie.Id(), "charlie.ExtraId1", false)
 	RegisterOwnerIdentity(ctx, network, charlie, idConfig1)
-	idConfig2 := tokenPlatform.GenOwnerCryptoMaterial(tokenPlatform.GetTopology().TMSs[0].BackendTopology.Name(), charlie.Id(), "charlie.ExtraId2", useFabricCA)
+	idConfig2 := tokenPlatform.GenOwnerCryptoMaterial(tms.BackendTopology.Name(), charlie.Id(), "charlie.ExtraId2", useFabricCA)
 	RegisterOwnerIdentity(ctx, network, charlie, idConfig2)
 
 	IssueCash(network, "", "SPE", 100, charlie, auditor, true, issuer)

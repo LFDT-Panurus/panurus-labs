@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	idemix "github.com/IBM/idemix/msp"
 	mathlib "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ca"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators"
@@ -23,13 +22,10 @@ import (
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/topology"
 	"github.com/LFDT-Panurus/panurus/token/core"
 	"github.com/LFDT-Panurus/panurus/token/driver"
-	msp2 "github.com/LFDT-Panurus/panurus/token/services/identity/idemix/crypto"
-	"github.com/LFDT-Panurus/panurus/token/services/identity/idemix/crypto/protos-go/config"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/api"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/common"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fsc/node"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/proto"
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	"github.com/onsi/gomega/gexec"
@@ -54,9 +50,9 @@ func IsAries(tms *topology.TMS) bool {
 	return false
 }
 
-// WithPQIdemixOwners notifies the backend to issue the owner wallets as pqidemix (post-quantum) wallets.
-// The idemix CA is still created: the public parameters require an idemix issuer public key.
-// Remote owner wallets are not supported with pqidemix.
+// WithPQIdemixOwners marks the TMS as using pqidemix (post-quantum) owner wallets.
+// ZKAT-SNARK always issues pqidemix owner wallets natively; this option is retained
+// for topology callers that also raise validation limits.
 func WithPQIdemixOwners(tms *topology.TMS) {
 	tms.BackendParams["pqidemix.owners"] = true
 }
@@ -164,14 +160,13 @@ func (d *CryptoMaterialGenerator) Setup(tms *topology.TMS) (string, error) {
 	}
 	gomega.Eventually(sess, d.EventuallyTimeout).Should(gexec.Exit(0))
 
-	if IsPQIdemixOwners(tms) {
-		sk, pk, err := ca.NewIssuerKey()
-		if err != nil {
-			return "", err
-		}
-		if err := ca.WriteIssuerKeys(PQIdemixCADir(output), sk, pk); err != nil {
-			return "", err
-		}
+	// Always create the pqidemix CA: zkatsnark public parameters require at least one pqidemix issuer public key.
+	sk, pk, err := ca.NewIssuerKey()
+	if err != nil {
+		return "", err
+	}
+	if err := ca.WriteIssuerKeys(PQIdemixCADir(output), sk, pk); err != nil {
+		return "", err
 	}
 
 	return output, nil
@@ -182,89 +177,9 @@ func (d *CryptoMaterialGenerator) GenerateCertifierIdentities(tms *topology.TMS,
 }
 
 func (d *CryptoMaterialGenerator) GenerateOwnerIdentities(tms *topology.TMS, n *node.Node, owners ...string) []topology.Identity {
-	logger.Infof("generate [owners] identities [%v]", owners)
+	logger.Infof("generate [owners] pqidemix identities [%v]", owners)
 
-	curveID := d.DefaultCurve
-	if IsAries(tms) {
-		curveID = mathlib.CurveIDToString(mathlib.BLS12_381_BBS_GURVY)
-	}
-
-	if IsPQIdemixOwners(tms) {
-		return d.generatePQIdemixOwnerIdentities(tms, n, owners...)
-	}
-
-	var res []topology.Identity
-	tmsID := tms.ID()
-	for i, owner := range owners {
-		pathPrefix := ""
-		tokenOpts := topology.ToOptions(n.Options)
-		remote := tokenOpts.IsRemoteOwner(owner)
-		if remote {
-			// prepare a remote owner wallet
-			pathPrefix = "remote"
-		}
-
-		logger.Debugf("Generating owner identity [%s] for [%s]", owner, tmsID)
-		userOutput := filepath.Join(d.TokenPlatform.TokenDir(), "crypto", tmsID, "idemix", pathPrefix, owner)
-		if err := os.MkdirAll(userOutput, 0750); err != nil {
-			return nil
-		}
-		// notice that if aries is enabled, curve is ignored
-		sess, err := d.Idemixgen(commands.SignerConfig{
-			NetworkPrefix: tmsID,
-			CAInput:       filepath.Join(d.TokenPlatform.TokenDir(), "crypto", tmsID, "idemix"),
-			// CAInput:          d.TokenPlatform.GetContext().PlatformByName(tms.Network).(fabricPlatform).DefaultIdemixOrgMSPDir(),
-			Output:           userOutput,
-			OrgUnit:          tmsID + ".example.com",
-			EnrollmentID:     owner,
-			RevocationHandle: fmt.Sprintf("1%d%d", d.RevocationHandlerIndex, i),
-			Curve:            curveID,
-			Aries:            IsAries(tms),
-		})
-		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-		gomega.Eventually(sess, d.EventuallyTimeout).Should(gexec.Exit(0))
-
-		if remote {
-			// Prepare a folder for the remote wallet
-			// This is done by stripping out Cred and Sk from the SignerConfig
-			signerBytes, err := os.ReadFile(filepath.Join(userOutput, idemix.IdemixConfigDirUser, idemix.IdemixConfigFileSigner))
-			gomega.Expect(err).NotTo(gomega.HaveOccurred())
-
-			// nullify cred and sk
-			signerConfig := &config.IdemixSignerConfig{}
-			err = proto.Unmarshal(signerBytes, signerConfig)
-			gomega.Expect(err).NotTo(gomega.HaveOccurred())
-			signerConfig.Cred = nil
-			signerConfig.Sk = nil
-
-			// save the original signer config to a new file
-			//nolint:gosec
-			err = os.WriteFile(
-				filepath.Join(userOutput, idemix.IdemixConfigDirUser, msp2.SignerConfigFull),
-				signerBytes,
-				0600,
-			)
-			gomega.Expect(err).NotTo(gomega.HaveOccurred())
-
-			// overwrite the signer config file so that panurus will interpreter this wallet as a remote one or verify only wallet
-			raw, err := proto.Marshal(signerConfig)
-			gomega.Expect(err).NotTo(gomega.HaveOccurred())
-
-			err = os.WriteFile(
-				filepath.Join(userOutput, idemix.IdemixConfigDirUser, idemix.IdemixConfigFileSigner),
-				raw,
-				0600,
-			)
-			gomega.Expect(err).NotTo(gomega.HaveOccurred())
-		}
-		res = append(res, topology.Identity{
-			ID:   owner,
-			Path: userOutput,
-		})
-	}
-	d.RevocationHandlerIndex++
-
-	return res
+	return d.generatePQIdemixOwnerIdentities(tms, n, owners...)
 }
 
 // generatePQIdemixOwnerIdentities issues a pqidemix wallet to each owner, under the pqidemix CA of the TMS.
@@ -276,12 +191,23 @@ func (d *CryptoMaterialGenerator) generatePQIdemixOwnerIdentities(tms *topology.
 
 	var res []topology.Identity
 	for i, owner := range owners {
-		gomega.Expect(topology.ToOptions(n.Options).IsRemoteOwner(owner)).To(gomega.BeFalse(), "remote owner wallets are not supported with pqidemix")
+		pathPrefix := ""
+		remote := topology.ToOptions(n.Options).IsRemoteOwner(owner)
+		if remote {
+			pathPrefix = "remote"
+		}
 
-		userOutput := filepath.Join(d.TokenPlatform.TokenDir(), "crypto", tmsID, "pqidemix-owners", owner)
+		userOutput := filepath.Join(d.TokenPlatform.TokenDir(), "crypto", tmsID, "pqidemix-owners", pathPrefix, owner)
 		signer, err := ca.IssueSignerConfig(isk, ipk, tmsID+".example.com", "member", owner, fmt.Sprintf("1%d%d", d.RevocationHandlerIndex, i))
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-		gomega.Expect(ca.WriteSignerConfig(userOutput, signer, false)).To(gomega.Succeed())
+		if remote {
+			gomega.Expect(ca.WriteSignerConfig(userOutput, signer, true)).To(gomega.Succeed())
+			remoteSigner := *signer
+			remoteSigner.Sk = nil
+			gomega.Expect(ca.WriteSignerConfig(userOutput, &remoteSigner, false)).To(gomega.Succeed())
+		} else {
+			gomega.Expect(ca.WriteSignerConfig(userOutput, signer, false)).To(gomega.Succeed())
+		}
 		res = append(res, topology.Identity{ID: owner, Path: userOutput})
 	}
 	d.RevocationHandlerIndex++

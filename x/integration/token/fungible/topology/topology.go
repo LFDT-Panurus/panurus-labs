@@ -125,6 +125,21 @@ func Topology(opts common.Opts, options ...Option) []api.Topology {
 	for _, option := range options {
 		option(tokenTopology, tms)
 	}
+	// ZKAT-SNARK natively uses pqidemix owner wallets (~43 KiB signatures), so
+	// automatically raise validation limits when any TMS runs zkatsnark and no
+	// custom limits were explicitly configured.
+	if tokenTopology.ValidationLimits == nil {
+		for _, candidate := range tokenTopology.TMSs {
+			if candidate.Driver == zkatsnarkv1.DriverIdentifier {
+				tokenTopology.SetValidationLimits(utils.ResourceLimits{
+					MaxSignatureBytes: PQIdemixMaxSignatureBytes,
+					MaxRequestBytes:   PQIdemixMaxRequestBytes,
+				})
+
+				break
+			}
+		}
+	}
 
 	if opts.Monitoring {
 		monitoringTopology := monitoring.NewTopology()

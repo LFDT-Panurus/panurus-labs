@@ -24,17 +24,13 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/driver/mock"
-	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/LFDT-Panurus/panurus/token/token"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
 
-// idemixTestdataPath points at the idemix MSP material shared with zkatdlog/nogh/v1.
-const idemixTestdataPath = "testutils/testdata"
-
 // auditorEnv is a testutils.Env built on BN254/plonk, with real proofs and
-// real idemix(nym) owner and x509 issuer identities and audit info.
+// real pqidemix owner and x509 issuer identities and audit info.
 type auditorEnv struct {
 	configuration *testutils.SetupConfiguration
 	env           *testutils.Env
@@ -44,9 +40,7 @@ type auditorEnv struct {
 func newAuditorEnv(t *testing.T) *auditorEnv {
 	t.Helper()
 	configurations, err := testutils.NewSetupConfigurationsWithParams(testutils.SetupParams{
-		IdemixTestdataPath: idemixTestdataPath,
-		CurveIDs:           []ecc.ID{ecc.BN254},
-		OwnerIdentityType:  idemixnym.IdentityType,
+		CurveIDs: []ecc.ID{ecc.BN254},
 	})
 	require.NoError(t, err)
 	configuration, err := configurations.GetSetupConfiguration(ecc.BN254)

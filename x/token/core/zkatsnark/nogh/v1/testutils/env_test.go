@@ -22,20 +22,13 @@ import (
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/validator"
 	"github.com/LFDT-Panurus/panurus/token/driver"
-	"github.com/LFDT-Panurus/panurus/token/services/identity/idemixnym"
 	"github.com/LFDT-Panurus/panurus/token/token"
-
-	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix"
 )
-
-// idemixTestdataPath points at the idemix MSP material shared with
-// zkatdlog/nogh/v1 (generic idemix fixtures, nothing zkatdlog-specific).
-const idemixTestdataPath = "testdata"
 
 var testCurves = []ecc.ID{ecc.BN254, ecc.BLS12_381}
 
 func TestNewEnv(t *testing.T) {
-	configurations, err := NewSetupConfigurations(idemixTestdataPath, testCurves, idemixnym.IdentityType)
+	configurations, err := NewSetupConfigurations(testCurves)
 	require.NoError(t, err)
 
 	for _, curveID := range testCurves {
@@ -71,9 +64,7 @@ func assertPositiveFixture(t *testing.T, engine *validator.Validator, l *ledger,
 
 func TestNewOpenPolicyEnv(t *testing.T) {
 	configurations, err := NewOpenIssuerPolicySetupConfigurations(SetupParams{
-		IdemixTestdataPath: idemixTestdataPath,
-		CurveIDs:           testCurves,
-		OwnerIdentityType:  idemixnym.IdentityType,
+		CurveIDs: testCurves,
 	})
 	require.NoError(t, err)
 
@@ -149,7 +140,7 @@ func TestSaveTransferToFile(t *testing.T) {
 // TestNewEnv_PQIdemixOwners runs the issue, transfer, redeem and swap fixtures with pqidemix
 // owners through the real validator: owner signatures are pqidemix signatures.
 func TestNewEnv_PQIdemixOwners(t *testing.T) {
-	configurations, err := NewSetupConfigurations(idemixTestdataPath, []ecc.ID{ecc.BN254}, pqidemix.IdentityType)
+	configurations, err := NewSetupConfigurations([]ecc.ID{ecc.BN254})
 	require.NoError(t, err)
 	configuration, err := configurations.GetSetupConfiguration(ecc.BN254)
 	require.NoError(t, err)
@@ -181,7 +172,7 @@ func TestPQIdemixSignatureSizeVsLimits(t *testing.T) {
 }
 
 func TestNewTransferEnv(t *testing.T) {
-	configurations, err := NewSetupConfigurations(idemixTestdataPath, []ecc.ID{ecc.BN254}, idemixnym.IdentityType)
+	configurations, err := NewSetupConfigurations([]ecc.ID{ecc.BN254})
 	require.NoError(t, err)
 	configuration, err := configurations.GetSetupConfiguration(ecc.BN254)
 	require.NoError(t, err)
@@ -222,4 +213,36 @@ func TestNewTransferEnv(t *testing.T) {
 	}
 	assert.Equal(t, 1, auditorSigs)
 	assert.Equal(t, 2, actionSigs)
+}
+
+func TestResourceLimitsFor(t *testing.T) {
+	pqDefaults := putils.ResourceLimits{
+		MaxSignatureBytes: PQIdemixMaxSignatureBytes,
+		MaxRequestBytes:   PQIdemixMaxRequestBytes,
+	}.WithDefaults()
+	cases := []struct {
+		proofSystem string
+		raised      bool
+	}{
+		{"", false},
+		{"groth16", false},
+		{"plonk", false},
+		{"plonkfri", true},
+		{"hyperplonk", true},
+		{"hyperplonk-johnson", true},
+		{"hyperplonk-capacity", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.proofSystem, func(t *testing.T) {
+			got := ResourceLimitsFor(tc.proofSystem)
+			assert.Equal(t, PQIdemixMaxSignatureBytes, got.MaxSignatureBytes)
+			if tc.raised {
+				assert.Equal(t, 16<<20, got.MaxRequestBytes)
+				assert.Equal(t, 16<<20, got.MaxActionBytes)
+				assert.Equal(t, 4<<20, got.MaxProofBytes)
+			} else {
+				assert.Equal(t, pqDefaults, got)
+			}
+		})
+	}
 }

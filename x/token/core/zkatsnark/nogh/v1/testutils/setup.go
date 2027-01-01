@@ -8,9 +8,7 @@ package testutils
 
 import (
 	"context"
-	"os"
 
-	mathlib "github.com/IBM/mathlib"
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
@@ -21,16 +19,12 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils/dlogpp"
 	nbenchmark "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/benchmark"
 	dlogsetup "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/setup"
-	"github.com/LFDT-Panurus/panurus/token/services/identity"
-
-	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix"
 )
 
-// Signer and OwnerIdentity are the generic x509/ECDSA and idemix(nym) identity
+// Signer and OwnerIdentity are the generic x509/ECDSA and owner identity
 // helpers shared with the zkatdlog/nogh/v1 benchmark package: they carry no
-// zkatdlog-specific logic (plain x509 certificate wrapping, idemix(nym) key
-// management), so this package reuses them directly instead of duplicating
-// them.
+// zkatdlog-specific logic, so this package reuses them directly instead of
+// duplicating them.
 type (
 	Signer        = nbenchmark.Signer
 	OwnerIdentity = nbenchmark.OwnerIdentity
@@ -42,22 +36,6 @@ var (
 	PrepareECDSASigner = nbenchmark.PrepareECDSASigner
 	NewECDSASigner     = nbenchmark.NewECDSASigner
 )
-
-// idemixCurveAndPath maps a zkatsnark outer (SNARK) curve to the mathlib
-// curve ID and on-disk testdata subdirectory used for idemix(nym) owner
-// identity material. This mapping exists only to pick which of the
-// already-generated idemix fixtures to load; idemix's own group operations
-// are entirely independent of the SNARK curve zkatsnark is configured with.
-func idemixCurveAndPath(curve ecc.ID) (mathlib.CurveID, string, error) {
-	switch curve {
-	case ecc.BN254:
-		return mathlib.BN254, "bn254", nil
-	case ecc.BLS12_381:
-		return mathlib.BLS12_381_BBS_GURVY, "bls12_381_bbs", nil
-	default:
-		return 0, "", errors.Errorf("testutils: unsupported curve %s", curve)
-	}
-}
 
 // SetupConfiguration holds the prepared public parameters and related
 // identities/signers/orchestrator used by a single benchmark/test
@@ -100,19 +78,24 @@ type SetupConfigurations struct {
 // SetupParams holds all parameters needed to create benchmark/test
 // configurations.
 type SetupParams struct {
-	// IdemixTestdataPath is the path to the idemix testdata directory shared
-	// with zkatdlog/nogh/v1 (a copy of the zkatdlog fixtures is in testutils/testdata).
-	IdemixTestdataPath string
 	// CurveIDs lists the zkatsnark outer (SNARK) curves to build configurations for.
 	CurveIDs []ecc.ID
-	// OwnerIdentityType selects idemix, idemixnym or pqidemix owner identities.
-	OwnerIdentityType identity.Type
-	// ProofSystem selects the ZK proof system ("plonk" or "plonkfri"). Empty
+	// ProofSystem selects the ZK proof system ("plonk", "plonkfri", "hyperplonk", ...). Empty
 	// defaults to pp.DefaultPublicParams's "plonk".
 	ProofSystem string
 	// CommitmentScheme selects the in-circuit hash function ("poseidon2", "mimc",
 	// "sha256", "sha3", or "keccak256"). Empty defaults to "poseidon2".
 	CommitmentScheme string
+	// UseLookups enables LogUp lookup tables (api.Commit / BSB22) for supported
+	// in-circuit hash functions such as SHA-256.
+	UseLookups bool
+	// NativeLookups enables protocol-level native LogUp-GKR lookup tables for
+	// supported in-circuit hash functions such as SHA-256 (hyperplonk and
+	// hyperplonk-johnson only; mutually exclusive with UseLookups).
+	NativeLookups bool
+	// WHIRLogInvRate overrides the WHIR inverse rate log2(1/ρ) on hyperplonk
+	// and hyperplonk-johnson (0 = default 3; supported: 1, 2, 3).
+	WHIRLogInvRate int
 	// MaxBits overrides the range-check bit width the circuits are compiled
 	// with (pp.PublicParams.MaxBits). Zero keeps the default.
 	MaxBits int
@@ -123,14 +106,12 @@ type SetupParams struct {
 	LegacyDLog bool
 }
 
-// NewSetupConfigurations loads test data from the given idemixTestdataPath and
-// builds setup configurations for each of the provided curves, registering
-// the issuer in the generated public parameters (closed issuer policy).
-func NewSetupConfigurations(idemixTestdataPath string, curveIDs []ecc.ID, ownerIdentityType identity.Type) (*SetupConfigurations, error) {
+// NewSetupConfigurations builds setup configurations for each of the provided
+// curves using pqidemix owner identities, registering the issuer in the
+// generated public parameters (closed issuer policy).
+func NewSetupConfigurations(curveIDs []ecc.ID) (*SetupConfigurations, error) {
 	return newSetupConfigurationsWithParams(SetupParams{
-		IdemixTestdataPath: idemixTestdataPath,
-		CurveIDs:           curveIDs,
-		OwnerIdentityType:  ownerIdentityType,
+		CurveIDs: curveIDs,
 	}, true)
 }
 
@@ -165,26 +146,13 @@ func newSetupConfigurationsWithParams(params SetupParams, registerIssuer bool) (
 	configurations := map[string]*SetupConfiguration{}
 
 	for _, curveID := range params.CurveIDs {
-		mathCurveID, idemixSubdir, err := idemixCurveAndPath(curveID)
-		if err != nil {
-			return nil, err
+		if curveID != ecc.BN254 && curveID != ecc.BLS12_381 {
+			return nil, errors.Errorf("testutils: unsupported curve %s", curveID)
 		}
 
-		idemixPath := params.IdemixTestdataPath + "/" + idemixSubdir + "/idemix"
-		var oID *nbenchmark.OwnerIdentity
-		var pqidemixIPK []byte
-		if params.OwnerIdentityType == pqidemix.IdentityType {
-			oID, pqidemixIPK, err = LoadPQIdemixOwnerIdentity(context.Background())
-		} else {
-			oID, err = LoadOwnerIdentityByType(context.Background(), idemixPath, mathCurveID, params.OwnerIdentityType)
-		}
+		oID, pqidemixIPK, err := LoadPQIdemixOwnerIdentity(context.Background())
 		if err != nil {
-			return nil, errors.Wrapf(err, "failed loading owner identity for curve [%s]", curveID)
-		}
-
-		idemixIssuerPK, err := os.ReadFile(idemixPath + "/msp/IssuerPublicKey")
-		if err != nil {
-			return nil, errors.Wrapf(err, "failed reading idemix issuer public key for curve [%s]", curveID)
+			return nil, errors.Wrapf(err, "failed loading pqidemix owner identity for curve [%s]", curveID)
 		}
 
 		auditorSigner, err := PrepareECDSASigner()
@@ -204,15 +172,13 @@ func newSetupConfigurationsWithParams(params SetupParams, registerIssuer bool) (
 		p.Curve = curveID
 		p.ProofSystem = proofSystem
 		p.CommitmentScheme = hashFunction
+		p.UseLookups = params.UseLookups
+		p.NativeLookups = params.NativeLookups
+		p.WHIRLogInvRate = params.WHIRLogInvRate
 		if params.MaxBits != 0 {
 			p.MaxBits = params.MaxBits
 		}
-		p.IdemixIssuerPublicKeys = []*pp.IdemixIssuerPublicKey{
-			{PublicKey: idemixIssuerPK, Curve: mathCurveID},
-		}
-		if pqidemixIPK != nil {
-			p.PQIdemixIssuerPublicKeys = []*pp.PQIdemixIssuerPublicKey{{PublicKey: pqidemixIPK}}
-		}
+		p.PQIdemixIssuerPublicKeys = []*pp.PQIdemixIssuerPublicKey{{PublicKey: pqidemixIPK}}
 		p, err = setup.SetupAll(p)
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed running trusted setup for curve [%s], proof system [%s]", curveID, proofSystem)

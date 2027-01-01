@@ -9,7 +9,6 @@ package setup_test
 import (
 	"testing"
 
-	mathlib "github.com/IBM/mathlib"
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,23 +19,23 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/driver"
 )
 
-func testIdemixKeys() []*pp.IdemixIssuerPublicKey {
-	return []*pp.IdemixIssuerPublicKey{{PublicKey: []byte("ipk"), Curve: mathlib.BN254}}
+func testPQIdemixKeys() []*pp.PQIdemixIssuerPublicKey {
+	return []*pp.PQIdemixIssuerPublicKey{{PublicKey: []byte("pqipk")}}
 }
 
 func TestGeneratePublicParams(t *testing.T) {
-	for _, ps := range []string{setup.ProofSystemPlonk, setup.ProofSystemPlonkFRI} {
+	for _, ps := range []string{setup.ProofSystemPlonk, setup.ProofSystemPlonkFRI, setup.ProofSystemHyperPlonk} {
 		t.Run("success_"+ps, func(t *testing.T) {
 			p, err := setup.GeneratePublicParams(setup.GenerateOptions{
-				Version:                2,
-				ProofSystem:            ps,
-				Curve:                  ecc.BN254,
-				MaxBits:                8,
-				Precision:              4,
-				IdemixIssuerPublicKeys: testIdemixKeys(),
-				Issuers:                []driver.Identity{driver.Identity("issuer")},
-				Auditors:               []driver.Identity{driver.Identity("auditor")},
-				Extras:                 driver.Extras{"k": []byte("v")},
+				Version:                  2,
+				ProofSystem:              ps,
+				Curve:                    ecc.BN254,
+				MaxBits:                  8,
+				Precision:                4,
+				PQIdemixIssuerPublicKeys: testPQIdemixKeys(),
+				Issuers:                  []driver.Identity{driver.Identity("issuer")},
+				Auditors:                 []driver.Identity{driver.Identity("auditor")},
+				Extras:                   driver.Extras{"k": []byte("v")},
 			})
 			require.NoError(t, err)
 			assert.Equal(t, ps, p.ProofSystem)
@@ -63,10 +62,10 @@ func TestGeneratePublicParams(t *testing.T) {
 
 	t.Run("precision_defaults_to_maxbits", func(t *testing.T) {
 		p, err := setup.GeneratePublicParams(setup.GenerateOptions{
-			ProofSystem:            setup.ProofSystemPlonk,
-			Curve:                  ecc.BN254,
-			MaxBits:                8,
-			IdemixIssuerPublicKeys: testIdemixKeys(),
+			ProofSystem:              setup.ProofSystemPlonk,
+			Curve:                    ecc.BN254,
+			MaxBits:                  8,
+			PQIdemixIssuerPublicKeys: testPQIdemixKeys(),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, uint64(8), p.PrecisionValue)
@@ -78,11 +77,11 @@ func TestGeneratePublicParams(t *testing.T) {
 
 	t.Run("commitment_scheme_selection", func(t *testing.T) {
 		p, err := setup.GeneratePublicParams(setup.GenerateOptions{
-			ProofSystem:            setup.ProofSystemPlonk,
-			Curve:                  ecc.BN254,
-			CommitmentScheme:       "MiMC",
-			MaxBits:                8,
-			IdemixIssuerPublicKeys: testIdemixKeys(),
+			ProofSystem:              setup.ProofSystemPlonk,
+			Curve:                    ecc.BN254,
+			CommitmentScheme:         "MiMC",
+			MaxBits:                  8,
+			PQIdemixIssuerPublicKeys: testPQIdemixKeys(),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, setup.CommitmentMiMC, p.CommitmentScheme)
@@ -99,18 +98,20 @@ func TestGeneratePublicParams(t *testing.T) {
 		opts setup.GenerateOptions
 		msg  string
 	}{
-		{"no_idemix_key", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: 8}, "at least one idemix issuer public key"},
-		{"nil_idemix_key", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: []*pp.IdemixIssuerPublicKey{nil}}, "is nil"},
-		{"empty_idemix_key", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: []*pp.IdemixIssuerPublicKey{{Curve: mathlib.BN254}}}, "empty public key"},
-		{"unknown_proof_system", setup.GenerateOptions{ProofSystem: "stark", Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "unsupported proof system"},
-		{"unknown_commitment_scheme", setup.GenerateOptions{CommitmentScheme: "md5", Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "unsupported commitment scheme"},
-		{"groth16_unsupported", setup.GenerateOptions{ProofSystem: "groth16", Curve: ecc.BN254, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "unsupported proof system"},
-		{"plonkfri_bls12_381", setup.GenerateOptions{ProofSystem: setup.ProofSystemPlonkFRI, Curve: ecc.BLS12_381, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "supports only Curve"},
-		{"unsupported_curve", setup.GenerateOptions{Curve: ecc.BW6_761, MaxBits: 8, IdemixIssuerPublicKeys: testIdemixKeys()}, "unsupported Curve"},
-		{"maxbits_too_large", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: params.MaxAllowedBits + 1, IdemixIssuerPublicKeys: testIdemixKeys()}, "at most"},
-		{"maxbits_negative", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: -1, IdemixIssuerPublicKeys: testIdemixKeys()}, "must be positive"},
-		{"precision_exceeds_maxbits", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: 8, Precision: 9, IdemixIssuerPublicKeys: testIdemixKeys()}, "must not exceed MaxBits"},
-		{"precision_exceeds_default_maxbits", setup.GenerateOptions{Curve: ecc.BN254, Precision: 65, IdemixIssuerPublicKeys: testIdemixKeys()}, "must not exceed MaxBits"},
+		{"no_pqidemix_key", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: 8}, "at least one pqidemix issuer public key"},
+		{"nil_pqidemix_key", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: 8, PQIdemixIssuerPublicKeys: []*pp.PQIdemixIssuerPublicKey{nil}}, "is nil"},
+		{"empty_pqidemix_key", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: 8, PQIdemixIssuerPublicKeys: []*pp.PQIdemixIssuerPublicKey{{}}}, "empty public key"},
+		{"unknown_proof_system", setup.GenerateOptions{ProofSystem: "stark", Curve: ecc.BN254, MaxBits: 8, PQIdemixIssuerPublicKeys: testPQIdemixKeys()}, "unsupported proof system"},
+		{"unknown_commitment_scheme", setup.GenerateOptions{CommitmentScheme: "md5", Curve: ecc.BN254, MaxBits: 8, PQIdemixIssuerPublicKeys: testPQIdemixKeys()}, "unsupported commitment scheme"},
+		{"groth16_unsupported", setup.GenerateOptions{ProofSystem: "groth16", Curve: ecc.BN254, MaxBits: 8, PQIdemixIssuerPublicKeys: testPQIdemixKeys()}, "unsupported proof system"},
+		{"plonkfri_bls12_381", setup.GenerateOptions{ProofSystem: setup.ProofSystemPlonkFRI, Curve: ecc.BLS12_381, MaxBits: 8, PQIdemixIssuerPublicKeys: testPQIdemixKeys()}, "supports only Curve"},
+		{"hyperplonk_bls12_381", setup.GenerateOptions{ProofSystem: setup.ProofSystemHyperPlonk, Curve: ecc.BLS12_381, MaxBits: 8, PQIdemixIssuerPublicKeys: testPQIdemixKeys()}, "supports only Curve"},
+		{"hyperplonk_johnson_bls12_381", setup.GenerateOptions{ProofSystem: setup.ProofSystemHyperPlonkJohnson, Curve: ecc.BLS12_381, MaxBits: 8, PQIdemixIssuerPublicKeys: testPQIdemixKeys()}, "supports only Curve"},
+		{"unsupported_curve", setup.GenerateOptions{Curve: ecc.BW6_761, MaxBits: 8, PQIdemixIssuerPublicKeys: testPQIdemixKeys()}, "unsupported Curve"},
+		{"maxbits_too_large", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: params.MaxAllowedBits + 1, PQIdemixIssuerPublicKeys: testPQIdemixKeys()}, "at most"},
+		{"maxbits_negative", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: -1, PQIdemixIssuerPublicKeys: testPQIdemixKeys()}, "must be positive"},
+		{"precision_exceeds_maxbits", setup.GenerateOptions{Curve: ecc.BN254, MaxBits: 8, Precision: 9, PQIdemixIssuerPublicKeys: testPQIdemixKeys()}, "must not exceed MaxBits"},
+		{"precision_exceeds_default_maxbits", setup.GenerateOptions{Curve: ecc.BN254, Precision: 65, PQIdemixIssuerPublicKeys: testPQIdemixKeys()}, "must not exceed MaxBits"},
 	}
 	for _, tc := range negatives {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,7 +123,13 @@ func TestGeneratePublicParams(t *testing.T) {
 }
 
 func TestParseProofSystem(t *testing.T) {
-	for in, want := range map[string]string{"PLONK": "plonk", " PlonkFRI ": "plonkfri"} {
+	for in, want := range map[string]string{
+		"PLONK":                 "plonk",
+		" PlonkFRI ":            "plonkfri",
+		"HyperPlonk":            "hyperplonk",
+		" HyperPlonk-Johnson ":  "hyperplonk-johnson",
+		" HyperPlonk-Capacity ": "hyperplonk-capacity",
+	} {
 		got, err := setup.ParseProofSystem(in)
 		require.NoError(t, err, in)
 		assert.Equal(t, want, got)

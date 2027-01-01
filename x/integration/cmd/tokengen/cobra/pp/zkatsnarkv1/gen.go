@@ -13,12 +13,10 @@ import (
 	"os"
 	"path/filepath"
 
-	math3 "github.com/IBM/mathlib"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix"
 	"github.com/LFDT-Panurus/panurus/cmd/tokengen/cobra/pp/common"
-	"github.com/LFDT-Panurus/panurus/cmd/tokengen/cobra/pp/idemix"
 	"github.com/LFDT-Panurus/panurus/token/core"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
@@ -41,11 +39,8 @@ var DriverIdentifier = string(core.DriverIdentifier(DriverName, 1))
 
 // GeneratorArgs defines the arguments for the ZKAT-SNARK public parameters generator.
 type GeneratorArgs struct {
-	// IdemixMSPDirs lists the directories containing the Idemix MSP config (Issuer Public Key).
-	// At least one is required; wallets prefer keys earlier in the list.
-	IdemixMSPDirs []string
 	// PQIdemixMSPDirs lists the directories containing the pqidemix issuer public key (msp/IssuerPublicKey).
-	// Optional; wallets prefer keys earlier in the list.
+	// At least one is required; wallets prefer keys earlier in the list.
 	PQIdemixMSPDirs []string
 	// OutputDir is the directory to output the generated files
 	OutputDir string
@@ -53,18 +48,16 @@ type GeneratorArgs struct {
 	Issuers []string
 	// Auditors is the list of auditor MSP directories containing the corresponding auditor certificate
 	Auditors []string
-	// ProofSystem is one of plonk, plonkfri. Empty means plonk.
+	// ProofSystem is one of plonk, plonkfri, hyperplonk, hyperplonk-johnson, hyperplonk-capacity. Empty means plonk.
 	ProofSystem string
 	// Curve is the SNARK curve, bn254 or bls12_381. Empty means bls12_381.
 	Curve string
-	// CommitmentScheme is one of poseidon2, mimc, sha256, sha3, keccak256, pedersen. Empty means poseidon2.
+	// CommitmentScheme is one of poseidon2, mimc, sha256, sha256-compact, sha3, keccak256, pedersen. Empty means poseidon2.
 	CommitmentScheme string
 	// MaxBits bounds the token value range inside the circuits (1..64).
 	MaxBits uint64
 	// Precision is the token quantity precision. Zero means MaxBits. It must not exceed MaxBits.
 	Precision uint64
-	// Aries is a flag to indicate that aries should be used as backend for idemix
-	Aries bool
 	// Version allows the caller of tokengen to override the version number put in the public params
 	Version uint32
 	// Extras lists extra data entries in key=path format
@@ -102,14 +95,12 @@ func Cmd() *cobra.Command {
 	flags.StringVarP(&genArgs.OutputDir, "output", "o", ".", "output folder")
 	flags.StringSliceVarP(&genArgs.Auditors, "auditors", "a", nil, "list of auditor MSP directories containing the corresponding auditor certificate")
 	flags.StringSliceVarP(&genArgs.Issuers, "issuers", "s", nil, "list of issuer MSP directories containing the corresponding issuer certificate")
-	flags.StringSliceVarP(&genArgs.IdemixMSPDirs, "idemix", "i", nil, "list of idemix msp dirs (at least one; earlier entries are preferred by wallets)")
-	flags.StringSliceVar(&genArgs.PQIdemixMSPDirs, "pqidemix", nil, "list of pqidemix issuer dirs (optional; each holds msp/IssuerPublicKey; earlier entries are preferred by wallets)")
-	flags.StringVarP(&genArgs.ProofSystem, "proof-system", "p", DefaultProofSystem, "proof system: plonk or plonkfri (plonkfri supports only bn254)")
+	flags.StringSliceVar(&genArgs.PQIdemixMSPDirs, "pqidemix", nil, "list of pqidemix issuer dirs (at least one; each holds msp/IssuerPublicKey; earlier entries are preferred by wallets)")
+	flags.StringVarP(&genArgs.ProofSystem, "proof-system", "p", DefaultProofSystem, "proof system: plonk, plonkfri, hyperplonk, hyperplonk-johnson or hyperplonk-capacity (transparent backends support only bn254)")
 	flags.StringVarP(&genArgs.Curve, "curve", "c", DefaultCurve, "SNARK curve: bn254 or bls12_381")
-	flags.StringVar(&genArgs.CommitmentScheme, "commitment-scheme", DefaultCommitmentScheme, "commitment scheme: poseidon2, mimc, sha256, sha3, keccak256 or pedersen")
+	flags.StringVar(&genArgs.CommitmentScheme, "commitment-scheme", DefaultCommitmentScheme, "commitment scheme: poseidon2, mimc, sha256, sha256-compact, sha3, keccak256 or pedersen")
 	flags.Uint64VarP(&genArgs.MaxBits, "bits", "b", 64, "maximum bit length of a token value (1..64); changing it changes the circuits")
 	flags.Uint64VarP(&genArgs.Precision, "precision", "", 0, "token quantity precision; 0 means equal to --bits; must not exceed --bits")
-	flags.BoolVarP(&genArgs.Aries, "aries", "r", false, "flag to indicate that aries should be used as backend for idemix")
 	flags.Uint32VarP(&genArgs.Version, "version", "v", 0, "allows the caller of tokengen to override the version number put in the public params")
 	flags.StringArrayVarP(&genArgs.Extras, "extra", "x", []string{}, "extra data in key=value format, where value is the path to a file containing the data to load and store in the key")
 	flags.StringVar(&genArgs.LegacyDLogPP, "legacy-dlog", "", "path to serialized ZKAT-DLOG (BLS12-381) public parameters to embed for ZKAT-DLOG upgrades")
@@ -151,22 +142,8 @@ func Gen(args *GeneratorArgs) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(args.IdemixMSPDirs) == 0 {
-		return nil, errors.New("at least one idemix msp dir is required")
-	}
-
-	// Load Idemix Issuer Public Keys
-	idemixCurve := math3.BN254
-	if args.Aries {
-		idemixCurve = math3.BLS12_381_BBS_GURVY
-	}
-	idemixKeys := make([]*pp.IdemixIssuerPublicKey, 0, len(args.IdemixMSPDirs))
-	for _, dir := range args.IdemixMSPDirs {
-		_, ipkBytes, err := idemix.LoadIssuerPublicKey(dir)
-		if err != nil {
-			return nil, errors.Wrap(err, "failed to load issuer public key")
-		}
-		idemixKeys = append(idemixKeys, &pp.IdemixIssuerPublicKey{PublicKey: ipkBytes, Curve: idemixCurve})
+	if len(args.PQIdemixMSPDirs) == 0 {
+		return nil, errors.New("at least one pqidemix issuer dir is required")
 	}
 
 	pqidemixKeys, err := loadPQIdemixIssuerPublicKeys(args.PQIdemixMSPDirs)
@@ -198,7 +175,6 @@ func Gen(args *GeneratorArgs) ([]byte, error) {
 		CommitmentScheme:         commitmentScheme,
 		MaxBits:                  int(args.MaxBits), // #nosec G115 -- checked to be in [1, 64]
 		Precision:                args.Precision,
-		IdemixIssuerPublicKeys:   idemixKeys,
 		PQIdemixIssuerPublicKeys: pqidemixKeys,
 		Issuers:                  issuers,
 		Auditors:                 auditors,

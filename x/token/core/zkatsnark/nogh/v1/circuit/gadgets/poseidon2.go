@@ -14,7 +14,6 @@ import (
 	poseidonbn254 "github.com/consensys/gnark-crypto/ecc/bn254/fr/poseidon2"
 	"github.com/consensys/gnark/frontend"
 	stdposeidon2 "github.com/consensys/gnark/std/hash/poseidon2"
-	stdperm "github.com/consensys/gnark/std/permutation/poseidon2"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/poseidon2"
@@ -25,6 +24,40 @@ import (
 const MaxInputs = 1024
 
 var (
+	w2RoundKeysBLS12381 = sync.OnceValue(func() [][]big.Int {
+		p := poseidonbls12381.NewParameters(
+			poseidon2.CompressWidth,
+			poseidon2.CompressFullRounds,
+			poseidon2.CompressPartialRounds,
+		)
+		rk := make([][]big.Int, len(p.RoundKeys))
+		for i := range rk {
+			rk[i] = make([]big.Int, len(p.RoundKeys[i]))
+			for j := range rk[i] {
+				p.RoundKeys[i][j].BigInt(&rk[i][j])
+			}
+		}
+
+		return rk
+	})
+
+	w2RoundKeysBN254 = sync.OnceValue(func() [][]big.Int {
+		p := poseidonbn254.NewParameters(
+			poseidon2.CompressWidth,
+			poseidon2.CompressFullRounds,
+			poseidon2.CompressPartialRounds,
+		)
+		rk := make([][]big.Int, len(p.RoundKeys))
+		for i := range rk {
+			rk[i] = make([]big.Int, len(p.RoundKeys[i]))
+			for j := range rk[i] {
+				p.RoundKeys[i][j].BigInt(&rk[i][j])
+			}
+		}
+
+		return rk
+	})
+
 	w3RoundKeysBLS12381 = sync.OnceValue(func() [][]big.Int {
 		p := poseidonbls12381.NewParameters(
 			poseidon2.NoteCompressWidth,
@@ -59,6 +92,17 @@ var (
 		return rk
 	})
 )
+
+func compressRoundKeys(field *big.Int) ([][]big.Int, error) {
+	switch {
+	case field.Cmp(ecc.BLS12_381.ScalarField()) == 0:
+		return w2RoundKeysBLS12381(), nil
+	case field.Cmp(ecc.BN254.ScalarField()) == 0:
+		return w2RoundKeysBN254(), nil
+	default:
+		return nil, errors.Errorf("poseidon2 gadget: unsupported scalar field %s", field.String())
+	}
+}
 
 func noteCompressRoundKeys(field *big.Int) ([][]big.Int, error) {
 	switch {
@@ -99,20 +143,95 @@ func HashCircuit(api frontend.API, inputs ...frontend.Variable) (frontend.Variab
 // CompressCircuit computes the width-2 Poseidon2 Davies-Meyer compression of
 // two circuit variables: Permute([left, right])[1] + right.
 //
+// It merges round-key additions into the external/internal linear layers and
+// omits lane 0 of the final external matrix multiplication, saving ~65 SCS
+// constraints per call with exact mathematical equivalence to
+// stdperm.NewPoseidon2FromParameters.
+//
 // This is the in-circuit counterpart of crypto/poseidon2.Compress (BLS12-381)
 // and crypto/poseidon2/bn254.Compress (BN254).
 func CompressCircuit(api frontend.API, left, right frontend.Variable) (frontend.Variable, error) {
-	p, err := stdperm.NewPoseidon2FromParameters(
-		api,
-		poseidon2.CompressWidth,
-		poseidon2.CompressFullRounds,
-		poseidon2.CompressPartialRounds,
-	)
+	rk, err := compressRoundKeys(api.Compiler().Field())
 	if err != nil {
-		return nil, errors.Wrap(err, "poseidon2 gadget: failed to create Poseidon2 permutation")
+		return nil, err
 	}
 
-	return p.Compress(left, right), nil
+	const (
+		rf = poseidon2.CompressFullRounds / 2
+		rp = poseidon2.CompressPartialRounds
+	)
+
+	s0, s1 := left, right
+
+	// Width-2 external/internal matrix M = [[2, 1], [1, 2]]:
+	// s0' = 2*s0 + s1 + k0, s1' = s0 + 2*s1 + k1.
+	// Using sum = s0 + s1: s0' = sum + s0 + k0, s1' = sum + s1 + k1.
+	mix := func(k0, k1 *big.Int) {
+		sum := api.Add(s0, s1)
+		if k0 != nil {
+			s0 = api.Add(sum, s0, k0)
+		} else {
+			s0 = api.Add(sum, s0)
+		}
+		if k1 != nil {
+			s1 = api.Add(sum, s1, k1)
+		} else {
+			s1 = api.Add(sum, s1)
+		}
+	}
+
+	// Initial M_E + round key 0
+	mix(&rk[0][0], &rk[0][1])
+
+	// First half full rounds (0 .. rf-2)
+	for i := range rf - 1 {
+		s0 = sbox5(api, s0)
+		s1 = sbox5(api, s1)
+		mix(&rk[i+1][0], &rk[i+1][1])
+	}
+
+	// Last full round of first half -> first partial round (only lane 0 has a round key)
+	s0 = sbox5(api, s0)
+	s1 = sbox5(api, s1)
+	mix(&rk[rf][0], nil)
+
+	// Partial rounds (rf .. rf+rp-2): M_I = [[2, 1], [1, 3]] for width 2?
+	// Check gnark-crypto: for width 2, M_I = [[2, 1], [1, 3]] (diag = [1, 2] + all-ones).
+	intl := func(k0, k1 *big.Int) {
+		sum := api.Add(s0, s1)
+		if k0 != nil {
+			s0 = api.Add(sum, s0, k0)
+		} else {
+			s0 = api.Add(sum, s0)
+		}
+		if k1 != nil {
+			s1 = api.Add(sum, api.Mul(s1, 2), k1)
+		} else {
+			s1 = api.Add(sum, api.Mul(s1, 2))
+		}
+	}
+	for i := rf; i < rf+rp-1; i++ {
+		s0 = sbox5(api, s0)
+		intl(&rk[i+1][0], nil)
+	}
+
+	// Last partial round -> first full round of second half
+	s0 = sbox5(api, s0)
+	intl(&rk[rf+rp][0], &rk[rf+rp][1])
+
+	// Second half full rounds (rf+rp .. 2*rf+rp-2)
+	for i := rf + rp; i < 2*rf+rp-1; i++ {
+		s0 = sbox5(api, s0)
+		s1 = sbox5(api, s1)
+		mix(&rk[i+1][0], &rk[i+1][1])
+	}
+
+	// Final full round: only lane 1 of M_E * s (= s0 + 2*s1) is needed,
+	// followed by Davies-Meyer feed-forward (+ right).
+	s0 = sbox5(api, s0)
+	s1 = sbox5(api, s1)
+
+	return api.Add(s0, api.Mul(s1, 2), right), nil
 }
 
 // NoteCompressCircuit computes the width-3 Poseidon2 Davies-Meyer compression

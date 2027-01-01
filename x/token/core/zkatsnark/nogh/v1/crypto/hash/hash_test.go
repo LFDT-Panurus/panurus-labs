@@ -128,3 +128,26 @@ func TestFor_Errors(t *testing.T) {
 	_, err = snarkhash.For(ecc.BW6_761, params.CommitmentPoseidon2)
 	require.Error(t, err)
 }
+
+func TestSHA256Compact_ValueHashRejectsOverflow(t *testing.T) {
+	t.Parallel()
+
+	for _, curve := range []ecc.ID{ecc.BN254, ecc.BLS12_381} {
+		t.Run(curve.String(), func(t *testing.T) {
+			t.Parallel()
+
+			suite, err := snarkhash.For(curve, params.CommitmentSHA256Compact)
+			require.NoError(t, err)
+
+			// 2^64 + 7 must be rejected rather than silently truncated to 7.
+			overflow := make([]byte, 32)
+			overflow[23] = 1 // bit 64
+			overflow[31] = 7
+			salt := []byte{1, 2, 3, 4}
+
+			_, err = suite.ValueHash(overflow, salt)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "64 bits")
+		})
+	}
+}

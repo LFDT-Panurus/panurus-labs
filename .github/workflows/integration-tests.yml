@@ -4,6 +4,8 @@ name: Integration Tests
 # ginkgo label (T1, T2, ...) of the suite in x/integration/token/fungible/zkatsnarkchaguar against a
 # fabric-x (chaguar) network started in Docker. The tests run FSC nodes in-process.
 # The cfabtoken suite is in x/integration/token/fungible/cfabtoken.
+# T12 stays out of the matrix until upstream Panurus raises wallet.MaxAuditInfoLength above 50,000 bytes
+# (a 2-of-2 multisig aggregating two pqidemix audit infos is ~114 KiB).
 # T14 stays out of the matrix until the boolpolicy audit-info deserializer fix (Panurus #2591) is available.
 
 on:
@@ -44,7 +46,6 @@ jobs:
           zkatsnark-t8,
           zkatsnark-t9,
           zkatsnark-t11,
-          zkatsnark-t12,
           zkatsnark-t13,
           zkatsnark-t17,
           zkatsnark-t18,

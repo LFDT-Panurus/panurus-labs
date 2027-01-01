@@ -134,6 +134,11 @@ func FuzzDeserializeAuditInfo(f *testing.F) {
 	for _, ai := range variants(s.ai) {
 		f.Add(ai)
 	}
+	if parsed, err := DeserializeAuditInfo(s.ai); err == nil {
+		if jsonAI, err := json.Marshal(parsed); err == nil {
+			f.Add(jsonAI)
+		}
+	}
 	f.Add([]byte("{}"))
 	f.Add([]byte(`{"version":1,"eid":"a","EID":"b"}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
@@ -141,8 +146,13 @@ func FuzzDeserializeAuditInfo(f *testing.F) {
 		if err != nil {
 			return
 		}
-		// canonical: what is accepted re-encodes to the input
-		again, err := ai.Bytes()
+		// canonical: what is accepted re-encodes to the input in its own format
+		var again []byte
+		if isAuditInfoBinary(raw) {
+			again, err = ai.Bytes()
+		} else {
+			again, err = json.Marshal(ai)
+		}
 		require.NoError(t, err)
 		require.Equal(t, raw, again)
 	})

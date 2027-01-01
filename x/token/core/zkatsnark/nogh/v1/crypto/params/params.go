@@ -23,12 +23,13 @@ const DefaultProofSystem = "plonk"
 // Supported commitment scheme identifiers, as stored in
 // PublicParams.CommitmentScheme.
 const (
-	CommitmentPoseidon2 = "poseidon2"
-	CommitmentMiMC      = "mimc"
-	CommitmentSHA256    = "sha256"
-	CommitmentSHA3      = "sha3"
-	CommitmentKeccak256 = "keccak256"
-	CommitmentPedersen  = "pedersen"
+	CommitmentPoseidon2     = "poseidon2"
+	CommitmentMiMC          = "mimc"
+	CommitmentSHA256        = "sha256"
+	CommitmentSHA256Compact = "sha256-compact"
+	CommitmentSHA3          = "sha3"
+	CommitmentKeccak256     = "keccak256"
+	CommitmentPedersen      = "pedersen"
 )
 
 // DefaultCommitmentScheme is the commitment scheme used unless overridden.
@@ -44,15 +45,15 @@ const (
 )
 
 // ParseCommitmentScheme normalizes and validates a commitment scheme name
-// (poseidon2, mimc, sha256, sha3, keccak256, or pedersen, case-insensitive).
+// (poseidon2, mimc, sha256, sha256-compact, sha3, keccak256, or pedersen, case-insensitive).
 func ParseCommitmentScheme(s string) (string, error) {
 	cs := strings.ToLower(strings.TrimSpace(s))
 	switch cs {
-	case CommitmentPoseidon2, CommitmentMiMC, CommitmentSHA256, CommitmentSHA3, CommitmentKeccak256, CommitmentPedersen:
+	case CommitmentPoseidon2, CommitmentMiMC, CommitmentSHA256, CommitmentSHA256Compact, CommitmentSHA3, CommitmentKeccak256, CommitmentPedersen:
 		return cs, nil
 	default:
-		return "", errors.Errorf("params: unsupported commitment scheme %q, expected one of %s, %s, %s, %s, %s, %s",
-			s, CommitmentPoseidon2, CommitmentMiMC, CommitmentSHA256, CommitmentSHA3, CommitmentKeccak256, CommitmentPedersen)
+		return "", errors.Errorf("params: unsupported commitment scheme %q, expected one of %s, %s, %s, %s, %s, %s, %s",
+			s, CommitmentPoseidon2, CommitmentMiMC, CommitmentSHA256, CommitmentSHA256Compact, CommitmentSHA3, CommitmentKeccak256, CommitmentPedersen)
 	}
 }
 
@@ -101,7 +102,7 @@ const DefaultPlonkSRSDomainSize uint64 = 1 << 15
 // pre-populate PublicParams.PlonkSRS before calling SetupAll.
 func DefaultPlonkSRSDomainSizeForScheme(scheme string) uint64 {
 	switch scheme {
-	case CommitmentSHA256, CommitmentSHA3, CommitmentKeccak256:
+	case CommitmentSHA256, CommitmentSHA256Compact, CommitmentSHA3, CommitmentKeccak256:
 		return 1 << 21
 	case CommitmentPedersen:
 		return 1 << 17
