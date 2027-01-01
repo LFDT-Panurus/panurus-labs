@@ -5,7 +5,10 @@ SPDX-License-Identifier: Apache-2.0
 */
 
 // Package ephem provides ephemeral post-quantum digital signatures (ML-DSA-65
-// and ML-DSA-44) for pqidemix spend authorization. All sign and verify entry
+// and ML-DSA-44) for pqidemix spend authorization. By default it uses
+// cloudflare/circl (AVX2-accelerated on amd64); build with -tags stdlib_mldsa
+// to use Go 1.27's standard library crypto/mldsa instead (zero circl runtime
+// code and zero >32 KB public-key unpack allocations). All sign and verify entry
 // points pre-hash messages with a domain-separated SHA-256 digest
 // ("pqidemix/ephem/sha256-prehash/v1" || SHA-256(msg)) before invoking ML-DSA
 // (non-standard wire format relative to raw FIPS 204 / HashML-DSA).
@@ -14,11 +17,10 @@ package ephem
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"runtime"
 	"sync"
 
-	"github.com/cloudflare/circl/sign/mldsa/mldsa44"
-	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
@@ -30,6 +32,12 @@ const (
 
 	// MaxContextLen is the maximum FIPS 204 ML-DSA context length in bytes.
 	MaxContextLen = 255
+
+	// prehashDomain domain-separates SHA-256 pre-hashed messages passed into
+	// ML-DSA-65 / ML-DSA-44. Pre-hashing with SHA-256 leverages hardware
+	// SHA-NI / ARMv8 SHA2 (~10x faster than scalar SHAKE256 on ~400 KiB
+	// TokenRequests) while keeping the ML-DSA input fixed at 64 bytes.
+	prehashDomain = "pqidemix/ephem/sha256-prehash/v1"
 )
 
 var (
@@ -45,6 +53,19 @@ var (
 	ErrClosed = errors.New("ephem: signer closed")
 )
 
+func prehashMsg(msg []byte) [len(prehashDomain) + sha256.Size]byte {
+	// Clear dirty AVX/AVX-512 upper register state (e.g. from circl's
+	// pk.Unpack) before entering Go's legacy-SSE SHA-NI block routine,
+	// avoiding AVX-to-SSE transition stalls on Intel x86-64 CPUs.
+	clearAVXState()
+	var out [len(prehashDomain) + sha256.Size]byte
+	copy(out[:], prehashDomain)
+	sum := sha256.Sum256(msg)
+	copy(out[len(prehashDomain):], sum[:])
+
+	return out
+}
+
 // ValidateAlgID reports whether id is a supported ephemeral signature algorithm.
 func ValidateAlgID(id uint8) error {
 	switch id {
@@ -57,39 +78,18 @@ func ValidateAlgID(id uint8) error {
 
 // PubKeyLen returns the serialized public key length in bytes for algorithm id.
 func PubKeyLen(id uint8) (int, error) {
-	switch id {
-	case AlgMLDSA65:
-		return mldsa65.PublicKeySize, nil
-	case AlgMLDSA44:
-		return mldsa44.PublicKeySize, nil
-	default:
-		return 0, errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", id)
-	}
+	return backendPubKeyLen(id)
 }
 
 // SigLen returns the serialized signature length in bytes for algorithm id.
 func SigLen(id uint8) (int, error) {
-	switch id {
-	case AlgMLDSA65:
-		return mldsa65.SignatureSize, nil
-	case AlgMLDSA44:
-		return mldsa44.SignatureSize, nil
-	default:
-		return 0, errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", id)
-	}
+	return backendSigLen(id)
 }
 
 // SeedLen returns the private seed length in bytes for algorithm id (32 bytes
 // for both ML-DSA-65 and ML-DSA-44).
 func SeedLen(id uint8) (int, error) {
-	switch id {
-	case AlgMLDSA65:
-		return mldsa65.SeedSize, nil
-	case AlgMLDSA44:
-		return mldsa44.SeedSize, nil
-	default:
-		return 0, errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", id)
-	}
+	return backendSeedLen(id)
 }
 
 // KeyGen generates a fresh 32-byte random seed and derives the corresponding
@@ -129,54 +129,26 @@ func KeyGenWithSigner(algID uint8) (seed []byte, epk []byte, signer *Signer, err
 
 		return nil, nil, nil, errors.Wrap(err, "ephem: failed to read random seed")
 	}
-	switch algID {
-	case AlgMLDSA65:
-		pk, sk, err := mldsa65ExpandKeyPair(seed)
-		if err != nil {
-			wipeBytes(seed)
-
-			return nil, nil, nil, err
-		}
-
-		return seed, pk, &Signer{algID: algID, sk65: sk}, nil
-	case AlgMLDSA44:
-		pk, sk, err := mldsa44ExpandKeyPair(seed)
-		if err != nil {
-			wipeBytes(seed)
-
-			return nil, nil, nil, err
-		}
-
-		return seed, pk, &Signer{algID: algID, sk44: sk}, nil
-	default:
+	pk, sk, err := backendExpandKeyPair(algID, seed)
+	if err != nil {
 		wipeBytes(seed)
 
-		return nil, nil, nil, errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", algID)
+		return nil, nil, nil, err
 	}
+
+	return seed, pk, &Signer{algID: algID, sk: sk}, nil
 }
 
 // NewSignerChecked expands seed once, verifies that the derived public key
 // matches expectedEPK, and returns a Signer. If the public key does not match,
 // the expanded private key is wiped and ErrInvalidKey is returned.
 func NewSignerChecked(algID uint8, seed, expectedEPK []byte) (*Signer, error) {
-	switch algID {
-	case AlgMLDSA65:
-		sk, err := mldsa65ExpandKeyPairCheck(seed, expectedEPK)
-		if err != nil {
-			return nil, err
-		}
-
-		return &Signer{algID: algID, sk65: sk}, nil
-	case AlgMLDSA44:
-		sk, err := mldsa44ExpandKeyPairCheck(seed, expectedEPK)
-		if err != nil {
-			return nil, err
-		}
-
-		return &Signer{algID: algID, sk44: sk}, nil
-	default:
-		return nil, errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", algID)
+	sk, err := backendExpandKeyPairCheck(algID, seed, expectedEPK)
+	if err != nil {
+		return nil, err
 	}
+
+	return &Signer{algID: algID, sk: sk}, nil
 }
 
 // SignCheckedTo expands seed once, verifies that the derived public key matches
@@ -187,67 +159,32 @@ func SignCheckedTo(algID uint8, seed, expectedEPK, ctx, msg, dst []byte) error {
 	if len(ctx) > MaxContextLen {
 		return errors.Wrapf(ErrInvalidContext, "len(ctx)=%d > %d", len(ctx), MaxContextLen)
 	}
-	switch algID {
-	case AlgMLDSA65:
-		sk, err := mldsa65ExpandKeyPairCheck(seed, expectedEPK)
-		if err != nil {
-			return err
-		}
-		defer wipeMLDSA65Key(sk)
-
-		return mldsa65SignWithKeyTo(sk, ctx, msg, dst)
-	case AlgMLDSA44:
-		sk, err := mldsa44ExpandKeyPairCheck(seed, expectedEPK)
-		if err != nil {
-			return err
-		}
-		defer wipeMLDSA44Key(sk)
-
-		return mldsa44SignWithKeyTo(sk, ctx, msg, dst)
-	default:
-		return errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", algID)
+	sk, err := backendExpandKeyPairCheck(algID, seed, expectedEPK)
+	if err != nil {
+		return err
 	}
+	defer backendWipeKey(sk)
+
+	return backendSignWithKeyTo(sk, ctx, msg, dst)
 }
 
 // ParsedPublicKey holds an immutable unpacked ML-DSA public key (public data
-// only, no secrets) safe for concurrent Verify calls without per-call matrix
-// expansion.
+// only, no secrets) safe for concurrent Verify calls without per-call decoding.
 type ParsedPublicKey struct {
 	algID uint8
 	raw   []byte
-	pk65  *mldsa65.PublicKey
-	pk44  *mldsa44.PublicKey
+	pk    backendPublicKey
 }
 
 // ParsePublicKey unpacks a serialized ML-DSA public key for repeated concurrent
 // verification.
 func ParsePublicKey(algID uint8, epk []byte) (*ParsedPublicKey, error) {
-	switch algID {
-	case AlgMLDSA65:
-		if len(epk) != mldsa65.PublicKeySize {
-			return nil, errors.Wrapf(ErrInvalidKey, "ML-DSA-65 public key length %d != %d", len(epk), mldsa65.PublicKeySize)
-		}
-		var pkBuf [mldsa65.PublicKeySize]byte
-		copy(pkBuf[:], epk)
-		pk := new(mldsa65.PublicKey)
-		pk.Unpack(&pkBuf)
-		clearAVXState()
-
-		return &ParsedPublicKey{algID: algID, raw: bytes.Clone(epk), pk65: pk}, nil
-	case AlgMLDSA44:
-		if len(epk) != mldsa44.PublicKeySize {
-			return nil, errors.Wrapf(ErrInvalidKey, "ML-DSA-44 public key length %d != %d", len(epk), mldsa44.PublicKeySize)
-		}
-		var pkBuf [mldsa44.PublicKeySize]byte
-		copy(pkBuf[:], epk)
-		pk := new(mldsa44.PublicKey)
-		pk.Unpack(&pkBuf)
-		clearAVXState()
-
-		return &ParsedPublicKey{algID: algID, raw: bytes.Clone(epk), pk44: pk}, nil
-	default:
-		return nil, errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", algID)
+	pk, err := backendParsePublicKey(algID, epk)
+	if err != nil {
+		return nil, err
 	}
+
+	return &ParsedPublicKey{algID: algID, raw: bytes.Clone(epk), pk: pk}, nil
 }
 
 // Matches reports whether p was parsed from the exact algorithm ID and bytes.
@@ -264,47 +201,14 @@ func (p *ParsedPublicKey) Verify(ctx, msg, sig []byte) error {
 	if len(ctx) > MaxContextLen {
 		return errors.Wrapf(ErrInvalidContext, "len(ctx)=%d > %d", len(ctx), MaxContextLen)
 	}
-	switch p.algID {
-	case AlgMLDSA65:
-		if len(sig) != mldsa65.SignatureSize {
-			return errors.Wrapf(ErrInvalidSignature, "ML-DSA-65 signature length %d != %d", len(sig), mldsa65.SignatureSize)
-		}
-		ph := prehashMsg(msg)
-		ok := mldsa65.Verify(p.pk65, ph[:], ctx, sig)
-		clearAVXState()
-		if !ok {
-			return errors.Wrap(ErrInvalidSignature, "ML-DSA-65 verification failed")
-		}
 
-		return nil
-	case AlgMLDSA44:
-		if len(sig) != mldsa44.SignatureSize {
-			return errors.Wrapf(ErrInvalidSignature, "ML-DSA-44 signature length %d != %d", len(sig), mldsa44.SignatureSize)
-		}
-		ph := prehashMsg(msg)
-		ok := mldsa44.Verify(p.pk44, ph[:], ctx, sig)
-		clearAVXState()
-		if !ok {
-			return errors.Wrap(ErrInvalidSignature, "ML-DSA-44 verification failed")
-		}
-
-		return nil
-	default:
-		return errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", p.algID)
-	}
+	return backendVerifyParsed(p.algID, p.pk, ctx, msg, sig)
 }
 
 // PublicKeyFromSeed deterministically derives the serialized public key from a
 // 32-byte ML-DSA seed.
 func PublicKeyFromSeed(algID uint8, seed []byte) ([]byte, error) {
-	switch algID {
-	case AlgMLDSA65:
-		return mldsa65PubKeyFromSeed(seed)
-	case AlgMLDSA44:
-		return mldsa44PubKeyFromSeed(seed)
-	default:
-		return nil, errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", algID)
-	}
+	return backendPubKeyFromSeed(algID, seed)
 }
 
 // Sign expands seed, signs the domain-separated SHA-256 pre-hash of msg with
@@ -313,14 +217,8 @@ func Sign(algID uint8, seed []byte, ctx, msg []byte) ([]byte, error) {
 	if len(ctx) > MaxContextLen {
 		return nil, errors.Wrapf(ErrInvalidContext, "len(ctx)=%d > %d", len(ctx), MaxContextLen)
 	}
-	switch algID {
-	case AlgMLDSA65:
-		return mldsa65Sign(seed, ctx, msg)
-	case AlgMLDSA44:
-		return mldsa44Sign(seed, ctx, msg)
-	default:
-		return nil, errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", algID)
-	}
+
+	return backendSign(algID, seed, ctx, msg)
 }
 
 // Verify checks that sig is a valid signature over the domain-separated SHA-256
@@ -329,14 +227,8 @@ func Verify(algID uint8, epk, ctx, msg, sig []byte) error {
 	if len(ctx) > MaxContextLen {
 		return errors.Wrapf(ErrInvalidContext, "len(ctx)=%d > %d", len(ctx), MaxContextLen)
 	}
-	switch algID {
-	case AlgMLDSA65:
-		return mldsa65Verify(epk, ctx, msg, sig)
-	case AlgMLDSA44:
-		return mldsa44Verify(epk, ctx, msg, sig)
-	default:
-		return errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", algID)
-	}
+
+	return backendVerify(algID, epk, ctx, msg, sig)
 }
 
 // Signer holds a cached expanded ML-DSA private key for fast repeated signing.
@@ -345,32 +237,19 @@ func Verify(algID uint8, epk, ctx, msg, sig []byte) error {
 type Signer struct {
 	mu     sync.RWMutex
 	algID  uint8
-	sk65   *mldsa65.PrivateKey
-	sk44   *mldsa44.PrivateKey
+	sk     backendPrivateKey
 	closed bool
 }
 
 // NewSigner expands seed into a Signer for algID. The caller remains
 // responsible for wiping seed after NewSigner returns.
 func NewSigner(algID uint8, seed []byte) (*Signer, error) {
-	switch algID {
-	case AlgMLDSA65:
-		sk, err := mldsa65ExpandPrivateKey(seed)
-		if err != nil {
-			return nil, err
-		}
-
-		return &Signer{algID: algID, sk65: sk}, nil
-	case AlgMLDSA44:
-		sk, err := mldsa44ExpandPrivateKey(seed)
-		if err != nil {
-			return nil, err
-		}
-
-		return &Signer{algID: algID, sk44: sk}, nil
-	default:
-		return nil, errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", algID)
+	sk, err := backendExpandPrivateKey(algID, seed)
+	if err != nil {
+		return nil, err
 	}
+
+	return &Signer{algID: algID, sk: sk}, nil
 }
 
 // SignTo signs the domain-separated SHA-256 pre-hash of msg with context ctx
@@ -388,14 +267,8 @@ func (s *Signer) SignTo(ctx, msg, dst []byte) error {
 	if s.closed {
 		return ErrClosed
 	}
-	switch s.algID {
-	case AlgMLDSA65:
-		return mldsa65SignWithKeyTo(s.sk65, ctx, msg, dst)
-	case AlgMLDSA44:
-		return mldsa44SignWithKeyTo(s.sk44, ctx, msg, dst)
-	default:
-		return errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", s.algID)
-	}
+
+	return backendSignWithKeyTo(s.sk, ctx, msg, dst)
 }
 
 // Sign signs the domain-separated SHA-256 pre-hash of msg with context ctx
@@ -412,14 +285,8 @@ func (s *Signer) Sign(ctx, msg []byte) ([]byte, error) {
 	if s.closed {
 		return nil, ErrClosed
 	}
-	switch s.algID {
-	case AlgMLDSA65:
-		return mldsa65SignWithKey(s.sk65, ctx, msg)
-	case AlgMLDSA44:
-		return mldsa44SignWithKey(s.sk44, ctx, msg)
-	default:
-		return nil, errors.Wrapf(ErrUnsupportedAlg, "algID=0x%02x", s.algID)
-	}
+
+	return backendSignWithKey(s.sk, ctx, msg)
 }
 
 // Close wipes the cached expanded private key and marks the Signer closed.
@@ -433,10 +300,8 @@ func (s *Signer) Close() {
 	if s.closed {
 		return
 	}
-	wipeMLDSA65Key(s.sk65)
-	s.sk65 = nil
-	wipeMLDSA44Key(s.sk44)
-	s.sk44 = nil
+	backendWipeKey(s.sk)
+	s.sk = backendPrivateKey{}
 	s.closed = true
 }
 

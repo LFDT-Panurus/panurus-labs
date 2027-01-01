@@ -10,6 +10,8 @@ import (
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/hyperplonk/internal/par"
 )
 
 // LocalTree0 holds a verifier's precomputed leaf-interleaved Reed–Solomon
@@ -53,37 +55,44 @@ func NewLocalTree0(c *Committed, fold int) (*LocalTree0, error) {
 	leaves := make([]fr.Element, nbLeaves*leafLen)
 	logNb := bits.TrailingZeros(uint(nbLeaves))
 
-	for i := range nbLeaves {
-		dst := leaves[i*leafLen : (i+1)*leafLen]
-		pos := 0
-		if c.bitRev {
-			base := bitRevIdx(i, logNb) << fold
-			for _, cw := range c.codewords {
-				if fold <= 4 {
-					for _, rs := range bitRevSmall[fold][:stride] {
-						dst[pos] = cw[base+rs]
-						pos++
+	fillRange := func(start, end int) {
+		for i := start; i < end; i++ {
+			dst := leaves[i*leafLen : (i+1)*leafLen]
+			pos := 0
+			if c.bitRev {
+				base := bitRevIdx(i, logNb) << fold
+				for _, cw := range c.codewords {
+					if fold <= 4 {
+						for _, rs := range bitRevSmall[fold][:stride] {
+							dst[pos] = cw[base+rs]
+							pos++
+						}
+					} else {
+						for s := range stride {
+							dst[pos] = cw[base+bitRevIdx(s, fold)]
+							pos++
+						}
 					}
-				} else {
+				}
+			} else {
+				for _, cw := range c.codewords {
 					for s := range stride {
-						dst[pos] = cw[base+bitRevIdx(s, fold)]
+						dst[pos] = cw[i+s*nbLeaves]
 						pos++
 					}
 				}
 			}
-		} else {
-			for _, cw := range c.codewords {
-				for s := range stride {
-					dst[pos] = cw[i+s*nbLeaves]
-					pos++
+			if !c.stdForm {
+				for p := range dst {
+					dst[p] = dst[p].Bits()
 				}
 			}
 		}
-		if !c.stdForm {
-			for p := range dst {
-				dst[p] = dst[p].Bits()
-			}
-		}
+	}
+	if nbLeaves < 256 || par.Workers() <= 1 {
+		fillRange(0, nbLeaves)
+	} else {
+		par.Range(nbLeaves, 64, fillRange)
 	}
 
 	return &LocalTree0{

@@ -117,6 +117,9 @@ type Index struct {
 	tableVals    []uint64 // flat uint64 values for fast validation and solver hint
 	queryTIDs    []uint32 // NbLookupQueries entries: uint32 TableID per query row
 
+	// Precomputed topological levels of SynthOps for parallel evaluation.
+	synthLevels [][]int
+
 	perm []int // σ on the 4n slots, kept for tests
 }
 

@@ -759,6 +759,7 @@ func tryPackPairedIndexWithKQ(spr *cs.SparseR1CS, spec *nativelookup.Spec, mu, k
 		NbOrigWires:     nbOrigWires,
 		SynthOps:        synthOps,
 	}
+	idx.InitSynthLevels()
 	idx.QL = make(polynomial.MultiLin, n)
 	idx.QR = make(polynomial.MultiLin, n)
 	idx.QM = make(polynomial.MultiLin, n)
@@ -940,6 +941,73 @@ func putSynthBuf(s []fr.Element) {
 	synthBufPool.Put(&s)
 }
 
+var (
+	frOneConst    = fr.NewElement(1)
+	frNegOneConst = func() fr.Element {
+		var e fr.Element
+		e.SetInt64(-1)
+
+		return e
+	}()
+)
+
+// InitSynthLevels precomputes topological levels of idx.SynthOps for parallel
+// evaluation in WiresFromValuesRotated. If SynthOps is non-topological,
+// contains duplicate destinations, or has out-of-range references, synthLevels is
+// left nil so WiresFromValuesRotated falls back to sequential evaluation.
+func (idx *Index) InitSynthLevels() {
+	idx.synthLevels = nil
+	nbSynth := len(idx.SynthOps)
+	if nbSynth == 0 {
+		return
+	}
+	nbOrig := idx.NbOrigWires
+	depths := make([]int, nbSynth)
+	seen := make([]bool, nbSynth)
+	maxDepth := 0
+	for i := range idx.SynthOps {
+		op := &idx.SynthOps[i]
+		dstOff := int(op.Dst) - nbOrig
+		if dstOff < 0 || dstOff >= nbSynth || seen[dstOff] {
+			return
+		}
+		d := 0
+		for _, src := range op.Srcs {
+			s := int(src)
+			if s < 0 {
+				return
+			}
+			if s >= nbOrig {
+				srcOff := s - nbOrig
+				if srcOff >= nbSynth || !seen[srcOff] {
+					return
+				}
+				if sd := depths[srcOff] + 1; sd > d {
+					d = sd
+				}
+			}
+		}
+		seen[dstOff] = true
+		depths[dstOff] = d
+		if d > maxDepth {
+			maxDepth = d
+		}
+	}
+	counts := make([]int, maxDepth+1)
+	for i := range idx.SynthOps {
+		counts[depths[int(idx.SynthOps[i].Dst)-nbOrig]]++
+	}
+	levels := make([][]int, maxDepth+1)
+	for l, c := range counts {
+		levels[l] = make([]int, 0, c)
+	}
+	for i := range idx.SynthOps {
+		d := depths[int(idx.SynthOps[i].Dst)-nbOrig]
+		levels[d] = append(levels[d], i)
+	}
+	idx.synthLevels = levels
+}
+
 // WiresFromValuesRotated builds the 4*n wire slab (and optional column-last
 // rotated slab) directly from solved SparseR1CS wire values for a PairedGate
 // Index: evaluates SynthOps in topological order, fills random slots, scatters
@@ -961,30 +1029,55 @@ func (idx *Index) WiresFromValuesRotated(slab, rotSlab, origValues []fr.Element)
 		return w, errors.Errorf("hyperplonk: rotated wire slab must have %d entries", 4*n)
 	}
 
-	totalWires := idx.NbOrigWires + len(idx.SynthOps)
-	allVals := origValues
-	var synthScratch []fr.Element
-	if len(idx.SynthOps) > 0 {
-		synthScratch = getSynthBuf(totalWires)
-		defer putSynthBuf(synthScratch)
-		copy(synthScratch[:idx.NbOrigWires], origValues[:idx.NbOrigWires])
-		var prod, acc fr.Element
-		for i := range idx.SynthOps {
-			op := &idx.SynthOps[i]
-			acc.SetZero()
+	nbOrig := idx.NbOrigWires
+	var synthVals []fr.Element
+	if nbSynth := len(idx.SynthOps); nbSynth > 0 {
+		synthVals = getSynthBuf(nbSynth)
+		defer putSynthBuf(synthVals)
+		evalOp := func(op *SynthLinearOp) {
+			var acc, prod fr.Element
 			for k, src := range op.Srcs {
-				prod.Mul(&op.Coefs[k], &synthScratch[src])
-				acc.Add(&acc, &prod)
+				var val fr.Element
+				if s := int(src); s < nbOrig {
+					val = origValues[s]
+				} else {
+					val = synthVals[s-nbOrig]
+				}
+				c := &op.Coefs[k]
+				switch *c {
+				case frOneConst:
+					acc.Add(&acc, &val)
+				case frNegOneConst:
+					acc.Sub(&acc, &val)
+				default:
+					prod.Mul(c, &val)
+					acc.Add(&acc, &prod)
+				}
 			}
-			synthScratch[op.Dst] = acc
+			synthVals[int(op.Dst)-nbOrig] = acc
 		}
-		allVals = synthScratch
+		levels := idx.synthLevels
+		if levels != nil && par.Workers() > 1 {
+			for _, level := range levels {
+				if len(level) >= 256 {
+					par.Range(len(level), 64, func(start, end int) {
+						for j := start; j < end; j++ {
+							evalOp(&idx.SynthOps[level[j]])
+						}
+					})
+				} else {
+					for _, opIdx := range level {
+						evalOp(&idx.SynthOps[opIdx])
+					}
+				}
+			}
+		} else {
+			for i := range idx.SynthOps {
+				evalOp(&idx.SynthOps[i])
+			}
+		}
 	}
 
-	// Fill entire slab with fresh randomness; wired slots overwrite below.
-	if err := rnd.Fill(slab); err != nil {
-		return w, err
-	}
 	w[0] = slab[0:n:n]
 	w[1] = slab[n : 2*n : 2*n]
 	w[2] = slab[2*n : 3*n : 3*n]
@@ -992,51 +1085,191 @@ func (idx *Index) WiresFromValuesRotated(slab, rotSlab, origValues []fr.Element)
 
 	slotVar := idx.SlotVar
 	w0, w1, w2, w3 := w[0], w[1], w[2], w[3]
-	scatterRange := func(start, end int) {
-		if rotSlab == nil {
-			for i := start; i < end; i++ {
-				if v := slotVar[i]; v >= 0 {
-					w0[i] = allVals[v]
-				}
-				if v := slotVar[n+i]; v >= 0 {
-					w1[i] = allVals[v]
-				}
-				if v := slotVar[2*n+i]; v >= 0 {
-					w2[i] = allVals[v]
-				}
-				if v := slotVar[3*n+i]; v >= 0 {
-					w3[i] = allVals[v]
-				}
-			}
 
-			return
-		}
-		for i := start; i < end; i++ {
-			a, b, c, d := w0[i], w1[i], w2[i], w3[i]
-			if v := slotVar[i]; v >= 0 {
-				a = allVals[v]
-				w0[i] = a
-			}
-			if v := slotVar[n+i]; v >= 0 {
-				b = allVals[v]
-				w1[i] = b
-			}
-			if v := slotVar[2*n+i]; v >= 0 {
-				c = allVals[v]
-				w2[i] = c
-			}
-			if v := slotVar[3*n+i]; v >= 0 {
-				d = allVals[v]
-				w3[i] = d
-			}
-			base := 4 * i
-			rotSlab[base], rotSlab[base+1], rotSlab[base+2], rotSlab[base+3] = a, b, c, d
-		}
+	// When using crypto/rand.Reader, fuse AES-CTR randomness generation into
+	// scatterRange so unwired slots receive fresh exact-uniform elements while
+	// wired slots are written once without wasted RNG or double memory writes.
+	aesStream, err := rnd.NewParallelAESStream()
+	if err != nil {
+		return w, err
 	}
-	if n < 2*1024 || par.Workers() <= 1 {
-		scatterRange(0, n)
+	if aesStream != nil {
+		scatterFused := func(start, end int) {
+			rw := aesStream.Worker(uint64(start)) //nolint:gosec // start >= 0
+			defer rw.Close()
+			if rotSlab == nil {
+				for i := start; i < end; i++ {
+					if v := int(slotVar[i]); v >= 0 {
+						if v < nbOrig {
+							w0[i] = origValues[v]
+						} else {
+							w0[i] = synthVals[v-nbOrig]
+						}
+					} else {
+						w0[i] = rw.Next()
+					}
+					if v := int(slotVar[n+i]); v >= 0 {
+						if v < nbOrig {
+							w1[i] = origValues[v]
+						} else {
+							w1[i] = synthVals[v-nbOrig]
+						}
+					} else {
+						w1[i] = rw.Next()
+					}
+					if v := int(slotVar[2*n+i]); v >= 0 {
+						if v < nbOrig {
+							w2[i] = origValues[v]
+						} else {
+							w2[i] = synthVals[v-nbOrig]
+						}
+					} else {
+						w2[i] = rw.Next()
+					}
+					if v := int(slotVar[3*n+i]); v >= 0 {
+						if v < nbOrig {
+							w3[i] = origValues[v]
+						} else {
+							w3[i] = synthVals[v-nbOrig]
+						}
+					} else {
+						w3[i] = rw.Next()
+					}
+				}
+
+				return
+			}
+			for i := start; i < end; i++ {
+				var a, b, c, d fr.Element
+				if v := int(slotVar[i]); v >= 0 {
+					if v < nbOrig {
+						a = origValues[v]
+					} else {
+						a = synthVals[v-nbOrig]
+					}
+				} else {
+					a = rw.Next()
+				}
+				if v := int(slotVar[n+i]); v >= 0 {
+					if v < nbOrig {
+						b = origValues[v]
+					} else {
+						b = synthVals[v-nbOrig]
+					}
+				} else {
+					b = rw.Next()
+				}
+				if v := int(slotVar[2*n+i]); v >= 0 {
+					if v < nbOrig {
+						c = origValues[v]
+					} else {
+						c = synthVals[v-nbOrig]
+					}
+				} else {
+					c = rw.Next()
+				}
+				if v := int(slotVar[3*n+i]); v >= 0 {
+					if v < nbOrig {
+						d = origValues[v]
+					} else {
+						d = synthVals[v-nbOrig]
+					}
+				} else {
+					d = rw.Next()
+				}
+				w0[i], w1[i], w2[i], w3[i] = a, b, c, d
+				base := 4 * i
+				rotSlab[base], rotSlab[base+1], rotSlab[base+2], rotSlab[base+3] = a, b, c, d
+			}
+		}
+		if n < 2*1024 || par.Workers() <= 1 {
+			scatterFused(0, n)
+		} else {
+			par.Range(n, 1024, scatterFused)
+		}
 	} else {
-		par.Range(n, 1024, scatterRange)
+		// Custom deterministic test Reader: preserve exact Fill(slab) stream order.
+		if err := rnd.Fill(slab); err != nil {
+			return w, err
+		}
+		scatterRange := func(start, end int) {
+			if rotSlab == nil {
+				for i := start; i < end; i++ {
+					if v := int(slotVar[i]); v >= 0 {
+						if v < nbOrig {
+							w0[i] = origValues[v]
+						} else {
+							w0[i] = synthVals[v-nbOrig]
+						}
+					}
+					if v := int(slotVar[n+i]); v >= 0 {
+						if v < nbOrig {
+							w1[i] = origValues[v]
+						} else {
+							w1[i] = synthVals[v-nbOrig]
+						}
+					}
+					if v := int(slotVar[2*n+i]); v >= 0 {
+						if v < nbOrig {
+							w2[i] = origValues[v]
+						} else {
+							w2[i] = synthVals[v-nbOrig]
+						}
+					}
+					if v := int(slotVar[3*n+i]); v >= 0 {
+						if v < nbOrig {
+							w3[i] = origValues[v]
+						} else {
+							w3[i] = synthVals[v-nbOrig]
+						}
+					}
+				}
+
+				return
+			}
+			for i := start; i < end; i++ {
+				a, b, c, d := w0[i], w1[i], w2[i], w3[i]
+				if v := int(slotVar[i]); v >= 0 {
+					if v < nbOrig {
+						a = origValues[v]
+					} else {
+						a = synthVals[v-nbOrig]
+					}
+					w0[i] = a
+				}
+				if v := int(slotVar[n+i]); v >= 0 {
+					if v < nbOrig {
+						b = origValues[v]
+					} else {
+						b = synthVals[v-nbOrig]
+					}
+					w1[i] = b
+				}
+				if v := int(slotVar[2*n+i]); v >= 0 {
+					if v < nbOrig {
+						c = origValues[v]
+					} else {
+						c = synthVals[v-nbOrig]
+					}
+					w2[i] = c
+				}
+				if v := int(slotVar[3*n+i]); v >= 0 {
+					if v < nbOrig {
+						d = origValues[v]
+					} else {
+						d = synthVals[v-nbOrig]
+					}
+					w3[i] = d
+				}
+				base := 4 * i
+				rotSlab[base], rotSlab[base+1], rotSlab[base+2], rotSlab[base+3] = a, b, c, d
+			}
+		}
+		if n < 2*1024 || par.Workers() <= 1 {
+			scatterRange(0, n)
+		} else {
+			par.Range(n, 1024, scatterRange)
+		}
 	}
 
 	// Compute lookup multiplicities M[0..nT-1] from idx.LookupRows.

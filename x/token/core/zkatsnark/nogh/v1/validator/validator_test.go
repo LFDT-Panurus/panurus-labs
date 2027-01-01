@@ -1249,9 +1249,11 @@ func newTestutilsEnv(configurations map[uint64]*testutils.SetupConfigurations, c
 	if err != nil {
 		return nil, err
 	}
-	// Release retained prover-side WHIR pools created during fixture proving so
-	// verifier benchmarks do not pin multi-gigabyte prover buffers in heap_live.
+	// Release retained prover-side WHIR/PIOP/SCS pools created during fixture
+	// proving so verifier benchmarks do not pin multi-gigabyte prover buffers
+	// in heap_live. Two GC cycles flush Go's sync.Pool victim cache as well.
 	backend.DrainHyperPlonkProverPools()
+	runtime.GC()
 	runtime.GC()
 
 	return env, nil

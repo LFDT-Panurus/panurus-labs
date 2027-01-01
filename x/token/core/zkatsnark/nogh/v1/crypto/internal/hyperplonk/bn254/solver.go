@@ -220,11 +220,176 @@ func canFastSolve(spr *cs.SparseR1CS) bool {
 	return true
 }
 
+// buildPrunedSolverLevels computes a pruned copy of spr.Levels for PairedGate
+// indices by reverse-reachability: any bpKindAdd instruction whose output wire
+// is never consumed by SlotVar, SynthOps, any non-Add instruction (hints,
+// boolean/generic/mul/batchInv checks), or any live downstream bpKindAdd is
+// omitted. All satisfaction checks and hint inputs are strictly preserved.
+func buildPrunedSolverLevels(spr *cs.SparseR1CS, idx *piop.Index) [][]uint32 {
+	if spr == nil || idx == nil || !idx.PairedGate {
+		return nil
+	}
+	nbPub := len(spr.Public)
+	nbWires := nbPub + len(spr.Secret) + spr.NbInternalVariables
+	if nbWires <= 0 || len(spr.Levels) == 0 {
+		return nil
+	}
+
+	bpKinds := make([]uint8, len(spr.Blueprints))
+	for i, bp := range spr.Blueprints {
+		switch bp.(type) {
+		case *constraint.BlueprintSparseR1CAdd[constraint.U64]:
+			bpKinds[i] = bpKindAdd
+		case *constraint.BlueprintSparseR1CMul[constraint.U64]:
+			bpKinds[i] = bpKindMul
+		case *constraint.BlueprintSparseR1CBool[constraint.U64]:
+			bpKinds[i] = bpKindBool
+		case *constraint.BlueprintGenericSparseR1C[constraint.U64]:
+			bpKinds[i] = bpKindGeneric
+		case *constraint.BlueprintBatchInverse[constraint.U64]:
+			bpKinds[i] = bpKindBatchInv
+		case *constraint.BlueprintGenericHint:
+			bpKinds[i] = bpKindHint
+		}
+	}
+
+	live := make([]bool, nbWires)
+	for i := range min(nbPub+len(spr.Secret), nbWires) {
+		live[i] = true
+	}
+	for _, v := range idx.SlotVar {
+		if v >= 0 && int(v) < nbWires {
+			live[v] = true
+		}
+	}
+	for i := range idx.SynthOps {
+		for _, src := range idx.SynthOps[i].Srcs {
+			if s := int(src); s >= 0 && s < nbWires {
+				live[s] = true
+			}
+		}
+	}
+
+	instructions := spr.Instructions
+	callData := spr.CallData
+	markLE := func(cd []uint32) int {
+		n := int(cd[0])
+		j := 1
+		for range n {
+			cID, vID := cd[j], cd[j+1]
+			j += 2
+			if vID != mathMaxUint32 && cID != constraint.CoeffIdZero && int(vID) < nbWires {
+				live[vID] = true
+			}
+		}
+
+		return j
+	}
+
+	// Mark all variables referenced by non-Add instructions as live roots so
+	// every hint input, quadratic/mul gate, and boolean/generic satisfaction
+	// check receives identical inputs.
+	for _, level := range spr.Levels {
+		for _, iID := range level {
+			pi := instructions[iID]
+			cd := callData[pi.StartCallData:]
+			switch bpKinds[pi.BlueprintID] {
+			case bpKindAdd:
+				// Handled in reverse pass below.
+			case bpKindMul:
+				if int(cd[0]) < nbWires {
+					live[cd[0]] = true
+				}
+				if int(cd[1]) < nbWires {
+					live[cd[1]] = true
+				}
+				if int(cd[2]) < nbWires {
+					live[cd[2]] = true
+				}
+			case bpKindBool:
+				if int(cd[0]) < nbWires {
+					live[cd[0]] = true
+				}
+			case bpKindGeneric:
+				if int(cd[0]) < nbWires {
+					live[cd[0]] = true
+				}
+				if int(cd[1]) < nbWires {
+					live[cd[1]] = true
+				}
+				if int(cd[2]) < nbWires {
+					live[cd[2]] = true
+				}
+			case bpKindBatchInv:
+				n := int(cd[1])
+				j := 2
+				for range n {
+					j += markLE(cd[j:])
+				}
+			case bpKindHint:
+				nbIn := int(cd[2])
+				j := 3
+				for range nbIn {
+					j += markLE(cd[j:])
+				}
+			default:
+				// Unknown blueprint: abort pruning and use spr.Levels verbatim.
+				return nil
+			}
+		}
+	}
+
+	// Reverse topological pass: retain bpKindAdd iff its output wire is live.
+	pruned := make([][]uint32, len(spr.Levels))
+	nonEmpty := 0
+	for li := len(spr.Levels) - 1; li >= 0; li-- {
+		level := spr.Levels[li]
+		kept := make([]uint32, 0, len(level))
+		for k := len(level) - 1; k >= 0; k-- {
+			iID := level[k]
+			pi := instructions[iID]
+			if bpKinds[pi.BlueprintID] != bpKindAdd {
+				kept = append(kept, iID)
+
+				continue
+			}
+			cd := callData[pi.StartCallData:]
+			xc := cd[2]
+			if int(xc) < nbWires && !live[xc] {
+				continue
+			}
+			if cd[3] != constraint.CoeffIdZero && int(cd[0]) < nbWires {
+				live[cd[0]] = true
+			}
+			if cd[4] != constraint.CoeffIdZero && int(cd[1]) < nbWires {
+				live[cd[1]] = true
+			}
+			kept = append(kept, iID)
+		}
+		if len(kept) > 0 {
+			// Restore original within-level order.
+			for a, b := 0, len(kept)-1; a < b; a, b = a+1, b-1 {
+				kept[a], kept[b] = kept[b], kept[a]
+			}
+			pruned[li] = kept
+			nonEmpty++
+		}
+	}
+	out := make([][]uint32, 0, nonEmpty)
+	for _, level := range pruned {
+		if len(level) > 0 {
+			out = append(out, level)
+		}
+	}
+
+	return out
+}
+
 // fastSolveSparseR1CSWithValues solves spr into pooled scratch buffers
 // (values, l, r, o), avoiding gnark's per-call ~12.5 MB allocations and
 // goroutine/channel dispatch overhead. Caller MUST call release(lroCleared)
 // after copying the wire values into wSlab.
-func fastSolveSparseR1CSWithValues(spr *cs.SparseR1CS, idx *piop.Index, witness fr.Vector, scsUsed int) (values, l, r, o []fr.Element, release func(lroCleared bool), err error) {
+func fastSolveSparseR1CSWithValues(spr *cs.SparseR1CS, idx *piop.Index, prunedLevels [][]uint32, witness fr.Vector, scsUsed int) (values, l, r, o []fr.Element, release func(lroCleared bool), err error) {
 	nbPub := len(spr.Public)
 	nbWires := nbPub + len(spr.Secret) + spr.NbInternalVariables
 	expectedWitness := nbPub + len(spr.Secret)
@@ -734,7 +899,11 @@ func fastSolveSparseR1CSWithValues(spr *cs.SparseR1CS, idx *piop.Index, witness 
 	}
 
 	serialWS := func() *solverWorkerScratch { return &sc.ws }
-	for _, level := range spr.Levels {
+	levels := spr.Levels
+	if skipLRO && prunedLevels != nil {
+		levels = prunedLevels
+	}
+	for _, level := range levels {
 		if len(level) >= 256 && par.Workers() > 1 {
 			var errMu sync.Mutex
 			var firstErr error

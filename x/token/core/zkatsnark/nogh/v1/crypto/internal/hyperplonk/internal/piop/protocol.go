@@ -340,6 +340,16 @@ func putProverScratch(ps *proverScratch) {
 	proverScratchPool.Put(ps)
 }
 
+// DrainProverPools releases large PIOP prover scratch slabs retained across GC
+// cycles so verifier-only processes do not pin hundreds of megabytes of prover
+// buffers in Go's live heap.
+func DrainProverPools() {
+	largeScratchMu.Lock()
+	clear(largeScratches)
+	largeScratches = nil
+	largeScratchMu.Unlock()
+}
+
 type proverSide struct {
 	idx    *Index
 	w      polynomial.MultiLin

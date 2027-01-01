@@ -157,6 +157,86 @@ var (
 	zeroBuf [16384]byte
 )
 
+// ParallelAESStream generates exact uniform random bn254 scalar field elements
+// across disjoint worker ranges using a fresh per-call AES-256-CTR CSPRNG
+// seeded from crypto/rand.Reader.
+type ParallelAESStream struct {
+	blk cipher.Block
+}
+
+// AESWorker generates exact uniform random field elements for a single
+// disjoint worker range of a ParallelAESStream. Call Close when finished to
+// wipe and return the chunk buffer.
+type AESWorker struct {
+	bufPtr *[16384]byte
+	stream cipher.Stream
+	pos    int
+}
+
+// NewParallelAESStream returns a per-call AES-256-CTR stream when Reader is
+// crypto/rand.Reader, or (nil, nil) when a custom deterministic test Reader is
+// installed (callers should fall back to Fill in that case).
+func NewParallelAESStream() (*ParallelAESStream, error) {
+	if Reader != rand.Reader {
+		return nil, nil
+	}
+	var key [32]byte
+	defer clear(key[:])
+	if _, err := io.ReadFull(rand.Reader, key[:]); err != nil {
+		return nil, err
+	}
+	blk, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+
+	return &ParallelAESStream{blk: blk}, nil
+}
+
+// Worker returns an AESWorker whose 2^64-block counter space is disjoint for
+// distinct start values.
+func (p *ParallelAESStream) Worker(start uint64) *AESWorker {
+	bufPtr := aesChunkPool.Get().(*[16384]byte)
+	var iv [aes.BlockSize]byte
+	binary.BigEndian.PutUint64(iv[0:8], start)
+
+	return &AESWorker{
+		bufPtr: bufPtr,
+		stream: cipher.NewCTR(p.blk, iv[:]),
+		pos:    len(bufPtr),
+	}
+}
+
+// Next returns the next exact uniform random field element via 254-bit
+// rejection sampling.
+func (w *AESWorker) Next() fr.Element {
+	buf := w.bufPtr[:]
+	for {
+		if w.pos+32 > len(buf) {
+			w.stream.XORKeyStream(buf, zeroBuf[:])
+			w.pos = 0
+		}
+		w0 := binary.LittleEndian.Uint64(buf[w.pos : w.pos+8])
+		w1 := binary.LittleEndian.Uint64(buf[w.pos+8 : w.pos+16])
+		w2 := binary.LittleEndian.Uint64(buf[w.pos+16 : w.pos+24])
+		w3 := binary.LittleEndian.Uint64(buf[w.pos+24:w.pos+32]) & 0x3fffffffffffffff
+		w.pos += 32
+		if lessThanModulus(w0, w1, w2, w3) {
+			return fr.Element{w0, w1, w2, w3}
+		}
+	}
+}
+
+// Close wipes and returns the worker's chunk buffer to the pool.
+func (w *AESWorker) Close() {
+	if w == nil || w.bufPtr == nil {
+		return
+	}
+	clear(w.bufPtr[:])
+	aesChunkPool.Put(w.bufPtr)
+	w.bufPtr = nil
+}
+
 // fillAESCTR fills v with exact uniform random field elements using a fresh
 // per-call AES-256-CTR stream seeded with 256 bits from crypto/rand.Reader
 // and 254-bit rejection sampling (75.6% accept rate, zero field muls).

@@ -129,11 +129,12 @@ const (
 	securityBits = 128 // every round-by-round error ≤ 2^−128
 )
 
-// DrainProverPools releases slices retained in the global WHIR and SCS solver
-// prover pools so verifier-only processes do not pin multi-gigabyte prover
-// buffers in Go's live heap.
+// DrainProverPools releases slices retained in the global WHIR, PIOP, and SCS
+// solver prover pools so verifier-only processes do not pin multi-gigabyte
+// prover buffers in Go's live heap.
 func DrainProverPools() {
 	whir.DrainProverPools()
+	piop.DrainProverPools()
 	drainSCSScratch()
 }
 
@@ -308,6 +309,12 @@ func (vk *VerifyingKey) NbPublicWitness() int { return vk.NbPublic }
 // VerifyingKey returns the verifying key that belongs to the proving key.
 func (pk *ProvingKey) VerifyingKey() any { return pk.Vk }
 
+type prunedSolverCache struct {
+	once   sync.Once
+	spr    *cs.SparseR1CS
+	levels [][]uint32
+}
+
 // ProvingKey holds the preprocessed polynomials and their commitment.
 type ProvingKey struct {
 	Vk            *VerifyingKey
@@ -315,6 +322,23 @@ type ProvingKey struct {
 	committed     *whir.Committed
 	maskPool      *maskPool
 	pinnedLocalVK bool
+	prunedSolver  *prunedSolverCache
+}
+
+func (pk *ProvingKey) getPrunedSolverLevels(spr *cs.SparseR1CS) [][]uint32 {
+	if pk == nil || pk.index == nil || !pk.index.PairedGate || pk.prunedSolver == nil {
+		return nil
+	}
+	c := pk.prunedSolver
+	c.once.Do(func() {
+		c.spr = spr
+		c.levels = buildPrunedSolverLevels(spr, pk.index)
+	})
+	if c.spr != spr {
+		return nil
+	}
+
+	return c.levels
 }
 
 // SetPinnedLocalVK marks whether this proving key belongs to a deterministic
@@ -648,7 +672,7 @@ func SetupWithOptions(spr *cs.SparseR1CS, spec *nativelookup.Spec, opts SetupOpt
 		LookupQueryVars:             idx.EffectiveLookupQueryVars(),
 		PairedGate:                  idx.PairedGate,
 	}
-	pk := &ProvingKey{Vk: vk, index: idx}
+	pk := &ProvingKey{Vk: vk, index: idx, prunedSolver: new(prunedSolverCache)}
 	if err := pk.commit(); err != nil {
 		return nil, nil, err
 	}
@@ -1178,7 +1202,7 @@ func Prove(spr *cs.SparseR1CS, pk *ProvingKey, fullWitness witness.Witness, opts
 		var origValues, lVec, rVec, oVec []fr.Element
 		var releaseSolver func(lroCleared bool)
 		if FastSolverEnabled() && len(opt.SolverOpts) == 0 && canFastSolve(spr) {
-			origValues, lVec, rVec, oVec, releaseSolver, err = fastSolveSparseR1CSWithValues(spr, pk.index, full, scsUsed)
+			origValues, lVec, rVec, oVec, releaseSolver, err = fastSolveSparseR1CSWithValues(spr, pk.index, pk.getPrunedSolverLevels(spr), full, scsUsed)
 			if err != nil {
 				return nil, err
 			}
