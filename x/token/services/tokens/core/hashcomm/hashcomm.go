@@ -13,6 +13,7 @@ SPDX-License-Identifier: Apache-2.0
 package hashcomm
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -58,8 +59,32 @@ func UnmarshalTypedToken(token driver.Token) (*tokens.TypedToken, error) {
 	if ttoken.Type != Type {
 		return nil, errors.Errorf("invalid token type [%v]", ttoken.Type)
 	}
+	if err := requireCanonical(token, ttoken.Token); err != nil {
+		return nil, err
+	}
 
 	return ttoken, nil
+}
+
+// requireCanonical refuses a byte string that is not the canonical encoding of its token.
+// The typed wrapper tolerates a sequence whose declared length is longer than its payload,
+// so a non-canonical input also decodes; accepting it would give one token more than one
+// ledger form, and re-serializing would silently change the bytes (#28). Checking at the
+// wrapper covers Deserialize and every direct caller of UnmarshalTypedToken.
+func requireCanonical(raw, body driver.Token) error {
+	tok, err := decodeToken(body)
+	if err != nil {
+		return err
+	}
+	canonical, err := tok.Serialize()
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(canonical, raw) {
+		return errors.New("non-canonical token encoding")
+	}
+
+	return nil
 }
 
 // WrapMetadataWithType serializes the metadata and wraps it with the hash-commitment type identifier.

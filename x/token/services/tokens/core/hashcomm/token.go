@@ -55,7 +55,8 @@ func (t *Token) Serialize() ([]byte, error) {
 	return WrapTokenWithType(raw)
 }
 
-// Deserialize decodes a typed token. It rejects another type, a wrong commitment length and trailing bytes.
+// Deserialize decodes a typed token. It rejects another type, a wrong commitment length,
+// trailing bytes and a non-canonical encoding: one token has exactly one ledger form (#28).
 func (t *Token) Deserialize(raw []byte) error {
 	if t == nil {
 		return errors.New("nil token")
@@ -64,28 +65,38 @@ func (t *Token) Deserialize(raw []byte) error {
 	if err != nil {
 		return err
 	}
-	r := &reader{b: typed.Token}
-	if err := r.version(); err != nil {
-		return err
-	}
-	owner, err := r.bytes(MaxFieldLength)
+	res, err := decodeToken(typed.Token)
 	if err != nil {
-		return errors.Wrap(err, "failed reading owner")
-	}
-	data, err := r.bytes(DigestSize)
-	if err != nil {
-		return errors.Wrap(err, "failed reading data")
-	}
-	if err := r.done(); err != nil {
-		return err
-	}
-	res := &Token{Owner: owner, Data: data}
-	if err := res.Validate(); err != nil {
 		return err
 	}
 	*t = *res
 
 	return nil
+}
+
+// decodeToken reads the token body, without its type wrapper.
+func decodeToken(b []byte) (*Token, error) {
+	r := &reader{b: b}
+	if err := r.version(); err != nil {
+		return nil, err
+	}
+	owner, err := r.bytes(MaxFieldLength)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed reading owner")
+	}
+	data, err := r.bytes(DigestSize)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed reading data")
+	}
+	if err := r.done(); err != nil {
+		return nil, err
+	}
+	res := &Token{Owner: owner, Data: data}
+	if err := res.Validate(); err != nil {
+		return nil, err
+	}
+
+	return res, nil
 }
 
 // ToClear verifies the commitment of tok against md and returns the clear token.
