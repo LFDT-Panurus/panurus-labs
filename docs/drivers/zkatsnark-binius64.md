@@ -145,6 +145,46 @@ FRI query security (`q = 155`):*
 | Concurrent Proving Sweep (`W = 4`) | **49.78 proofs/s** |
 | Concurrent Proving Sweep (`W = 8`) | **89.80 proofs/s** (`6.75×` scaling) |
 
+### Measured Intel Xeon Sapphire Rapids (`linux/amd64`) Baseline (`r0`, Unprofiled 30s/step)
+
+*Measured on Intel Xeon Sapphire Rapids (32 vCPUs / 16 physical cores, `pclmulqdq`, `vpclmulqdq`, `sha_ni`, `avx512*`),
+full end-to-end 2×2 transfer with `pqidemix` owner signatures (`TestParallelBenchmarkTransferServiceTransfer` and
+`TestParallelBenchmarkValidatorTransfer`), `duration = 30s/step`, unprofiled:*
+
+#### Prover Scaling (`W = 1 .. 32`)
+
+| Configuration | `W=1` ops/s (P50, CV) | `W=8` ops/s (P50, CV) | `W=16` ops/s (P50, CV) | `W=24` ops/s (P50, CV) | `W=32` ops/s (P50, CV) |
+|---|---:|---:|---:|---:|---:|
+| **Binius64+1 `r0` (`sha256-binius`, rate `1/2`)** | 13.8 (72.0 ms, 2.0%) | 105.2 (75.5 ms, 2.9%) | 203.9 (77.8 ms, 3.2%) | 295.5 (80.5 ms, 3.3%) | **342.8 (92.1 ms, 8.9%)** |
+| **Binius64+1 `r0` (`sha256-binius`, rate `1/4`)** | 10.4 (96.0 ms, 1.6%) | 78.3 (101.2 ms, 3.0%) | 153.5 (103.5 ms, 2.5%) | 219.8 (108.4 ms, 3.2%) | **247.1 (127.8 ms, 8.7%)** |
+| **Binius64+1 `r0` (`sha256-binius`, rate `1/8` default)** | 7.2 (138.8 ms, 1.8%) | 53.9 (147.2 ms, 2.9%) | 103.1 (153.9 ms, 3.1%) | 147.9 (160.6 ms, 3.4%) | **168.2 (187.7 ms, 8.9%)** |
+| HyperPlonk `r24 PQ` (`sha256-compact`, rate `1/2`) | 20.9 (47.5 ms, 4.5%) | 127.8 (61.8 ms, 4.5%) | 164.2 (97.3 ms, 2.8%) | 188.4 (126.6 ms, 6.5%) | 213.0 (149.0 ms, 2.7%) |
+| HyperPlonk `r24 PQ` (`sha256-compact`, rate `1/4`) | 21.2 (46.7 ms, 3.2%) | 100.7 (79.1 ms, 4.3%) | 131.2 (120.0 ms, 7.1%) | 137.7 (173.7 ms, 8.5%) | 152.3 (208.9 ms, 2.2%) |
+| HyperPlonk `r24 PQ` (`sha256-full`, rate `1/2`) | 14.8 (67.2 ms, 3.4%) | 70.3 (112.1 ms, 5.7%) | 86.0 (185.6 ms, 4.1%) | 88.7 (267.9 ms, 7.7%) | 98.3 (322.7 ms, 3.7%) |
+| HyperPlonk `r24 PQ` (`sha256-full`, rate `1/4`) | 14.2 (69.7 ms, 4.0%) | 53.2 (149.4 ms, 5.0%) | 64.5 (242.8 ms, 8.1%) | 66.8 (356.6 ms, 9.4%) | 73.7 (429.9 ms, 3.5%) |
+
+![Binius64+1 vs HyperPlonk+WHIR Prover Scaling on Sapphire Rapids](images/zkatsnark-amd64-binius64-prover-w-scaling.png)
+
+#### Validator Scaling (`W = 1 .. 32`)
+
+| Configuration | `W=1` ops/s (P50, CV) | `W=8` ops/s (P50, CV) | `W=16` ops/s (P50, CV) | `W=24` ops/s (P50, CV) | `W=32` ops/s (P50, CV) |
+|---|---:|---:|---:|---:|---:|
+| **Binius64+1 `r0` (`sha256-binius`, rate `1/4`)** | 57.0 (17.4 ms, 4.5%) | 401.4 (20.0 ms, 7.3%) | 747.4 (21.3 ms, 7.4%) | 1053.6 (22.8 ms, 8.6%) | **1273.2 (24.7 ms, 14.2%)** |
+| **Binius64+1 `r0` (`sha256-binius`, rate `1/8` default)** | 57.4 (17.4 ms, 3.5%) | 405.5 (19.8 ms, 7.1%) | 749.5 (21.3 ms, 7.7%) | 1055.5 (22.8 ms, 8.9%) | **1278.6 (24.5 ms, 14.7%)** |
+| HyperPlonk `r25 PQ` (`sha256-compact`, rate `1/4`) | 140.2 (7.1 ms, 5.0%) | 1082.5 (7.3 ms, 5.7%) | 2115.2 (7.4 ms, 9.4%) | 3142.5 (7.5 ms, 10.3%) | 4050.9 (7.7 ms, 15.1%) |
+
+![Binius64+1 vs HyperPlonk+WHIR Validator Scaling on Sapphire Rapids](images/zkatsnark-amd64-binius64-verifier-w-scaling.png)
+
+#### Separate `pprof` Hotspot Breakdown (`r0` Prover, `rate=1/8`, `W=1`)
+
+- **`merkle.CommitSalted` (46.95% CPU, 56.75% heap allocs):** `33.66%` CPU is spent in Go stdlib `crypto/sha256.Sum256`
+  for `HashSaltedLeaf`/`DeriveLeafSalt`, and `hash.Compress2To1Batch4` escapes `2.11 GB` (`34.28%` of all allocations)
+  to the heap.
+- **`field.mulB128Asm` (25.76% CPU):** Scalar per-element `PCLMULQDQ` calls from Go loops (Sapphire Rapids supports
+  4-wide `VPCLMULQDQ` + AVX-512).
+- **`fri.EncodeMasked` + `inner.Prove` scratch allocations (20.7% heap allocs):** Unpooled per-proof codeword and sumcheck
+  buffers (`~56 MB/op`, `160k allocs/op`).
+
 ### Nightly Fuzz Targets
 
 All 4 untrusted-input parsers/verifiers have native Go fuzz tests wired into `.github/workflows/nightly-fuzz.yml`:
