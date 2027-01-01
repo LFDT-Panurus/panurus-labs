@@ -1,0 +1,143 @@
+// Copyright 2027 Panurus Labs Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package field
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"math/rand/v2"
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type fieldKATFile struct {
+	Vectors []struct {
+		A   string `json:"a"`
+		B   string `json:"b"`
+		Add string `json:"add"`
+		Mul string `json:"mul"`
+		Sqr string `json:"sqr"`
+		Inv string `json:"inv"`
+	} `json:"vectors"`
+	B8Samples []struct {
+		B8   uint8  `json:"b8"`
+		B128 string `json:"b128"`
+	} `json:"b8_samples"`
+}
+
+func mustHexB128(t *testing.T, s string) B128 {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	require.NoError(t, err)
+	v, err := UnmarshalBytes(b)
+	require.NoError(t, err)
+	return v
+}
+
+func TestB128RustKATs(t *testing.T) {
+	raw, err := os.ReadFile("../testdata/field_kats.json")
+	require.NoError(t, err)
+
+	var kats fieldKATFile
+	require.NoError(t, json.Unmarshal(raw, &kats))
+	require.NotEmpty(t, kats.Vectors)
+
+	for i, tc := range kats.Vectors {
+		a := mustHexB128(t, tc.A)
+		b := mustHexB128(t, tc.B)
+		wantAdd := mustHexB128(t, tc.Add)
+		wantMul := mustHexB128(t, tc.Mul)
+		wantSqr := mustHexB128(t, tc.Sqr)
+		wantInv := mustHexB128(t, tc.Inv)
+
+		assert.Equal(t, wantAdd, a.Add(b), "vector %d add", i)
+		assert.Equal(t, wantMul, a.Mul(b), "vector %d mul", i)
+		assert.Equal(t, wantMul, mulB128Generic(a, b), "vector %d mul generic", i)
+		assert.Equal(t, wantSqr, a.Square(), "vector %d sqr", i)
+		assert.Equal(t, wantSqr, squareB128Generic(a), "vector %d sqr generic", i)
+		assert.Equal(t, wantInv, a.Inv(), "vector %d inv", i)
+		if !a.IsZero() {
+			assert.Equal(t, One, a.Mul(a.Inv()), "vector %d a*a^-1 == 1", i)
+		}
+	}
+
+	for _, s := range kats.B8Samples {
+		want := mustHexB128(t, s.B128)
+		assert.Equal(t, want, FromB8(s.B8), "b8=%d", s.B8)
+	}
+}
+
+func TestTraceAndBasis(t *testing.T) {
+	assert.Equal(t, uint8(1), TraceOneElement.Trace())
+	for i := range 128 {
+		e := Basis(i)
+		// Compute trace directly by repeated squaring: sum_{k=0}^{127} e^(2^k).
+		acc := e
+		cur := e
+		for range 127 {
+			cur = cur.Square()
+			acc = acc.Add(cur)
+		}
+		var want uint8
+		if acc == One {
+			want = 1
+		}
+		assert.Equal(t, want, e.Trace(), "basis bit %d", i)
+	}
+}
+
+func TestAllOnesCornerCase(t *testing.T) {
+	allOnes := B128{Lo: ^uint64(0), Hi: ^uint64(0)}
+	assert.Equal(t, allOnes.Mul(allOnes), mulB128Generic(allOnes, allOnes))
+	assert.Equal(t, allOnes.Square(), mulB128Generic(allOnes, allOnes))
+	assert.Equal(t, allOnes.Square(), squareB128Generic(allOnes))
+}
+
+func TestSliceKernelsMatchGeneric(t *testing.T) {
+	rng := rand.New(rand.NewPCG(42, 99))
+	randB128 := func() B128 { return B128{Lo: rng.Uint64(), Hi: rng.Uint64()} }
+
+	for _, n := range []int{0, 1, 2, 3, 7, 16, 129} {
+		u1 := make([]B128, n)
+		v1 := make([]B128, n)
+		u2 := make([]B128, n)
+		v2 := make([]B128, n)
+		for i := range n {
+			u1[i] = randB128()
+			v1[i] = randB128()
+		}
+		copy(u2, u1)
+		copy(v2, v1)
+		tw := randB128()
+
+		NTTButterflySlice(u1, v1, tw)
+		nttButterflySliceGeneric(u2, v2, tw)
+		assert.Equal(t, u2, u1, "butterfly u n=%d", n)
+		assert.Equal(t, v2, v1, "butterfly v n=%d", n)
+
+		NTTInvButterflySlice(u1, v1, tw)
+		nttInvButterflySliceGeneric(u2, v2, tw)
+		assert.Equal(t, u2, u1, "inv butterfly u n=%d", n)
+		assert.Equal(t, v2, v1, "inv butterfly v n=%d", n)
+
+		NTTXorSlice(u1, v1)
+		nttXorSliceGeneric(u2, v2)
+		assert.Equal(t, v2, v1, "xor v n=%d", n)
+
+		dst1 := make([]B128, n)
+		dst2 := make([]B128, n)
+		FoldSlice(dst1, u1, v1, tw)
+		foldSliceGeneric(dst2, u2, v2, tw)
+		assert.Equal(t, dst2, dst1, "fold n=%d", n)
+
+		assert.Equal(t, innerProdGeneric(u1, v1), InnerProd(u1, v1), "innerProd n=%d", n)
+
+		MulAddSliceScalar(dst1, u1, tw)
+		mulAddSliceScalarGeneric(dst2, u2, tw)
+		assert.Equal(t, dst2, dst1, "mulAdd n=%d", n)
+	}
+}

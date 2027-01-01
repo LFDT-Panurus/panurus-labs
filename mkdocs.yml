@@ -75,6 +75,7 @@ nav:
       - PQIdemix Kestrel Feasibility: services/identity-pqidemix-kestrel-feasibility.md
       - PQIdemix Same-Owner Signature Feasibility: services/identity-pqidemix-same-owner-feasibility.md
       - ZKAT-SNARK Driver: drivers/zkatsnark.md
+      - ZKAT-SNARK Binius64+1 Proof System: drivers/zkatsnark-binius64.md
       - ZKAT-SNARK HyperPlonk Optimizations: drivers/zkatsnark-hyperplonk-optimizations.md
       - ZKAT-SNARK HyperPlonk Optimizations (History): drivers/zkatsnark-hyperplonk-optimizations-history.md
       - ZKAT-SNARK Kestrel Feasibility: drivers/zkatsnark-kestrel-feasibility.md

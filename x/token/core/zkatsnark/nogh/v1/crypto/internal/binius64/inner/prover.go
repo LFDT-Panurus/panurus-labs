@@ -1,0 +1,715 @@
+// Copyright 2027 Panurus Labs Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package inner
+
+import (
+	"math/bits"
+	"slices"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/cs"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/field"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/fri"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+)
+
+// ProverChannel is the inner IOP prover channel implemented by spartan's ZKWrappedProverChannel.
+type ProverChannel interface {
+	SendOracle(elems []field.B128) (int, error)
+	SendOne(v field.B128) error
+	SendMany(vs []field.B128) error
+	SendPublicClaim(v field.B128) error
+	Sample() field.B128
+	SampleMany(n int) []field.B128
+	ProveOracleRelation(oracleID int, transparentTable []field.B128, claim field.B128) error
+}
+
+// buildByteLUT8 builds 8 x 256 subset-sum lookup tables for evaluating a 64-bit word against a
+// 64-element B128 weight vector (len(weights) == 64).
+func buildByteLUT8(weights []field.B128) [8][256]field.B128 {
+	var tables [8][256]field.B128
+	for k := range 8 {
+		tables[k][0] = field.Zero
+		for bit := range 8 {
+			stride := 1 << uint(bit)
+			w := weights[8*k+bit]
+			for j := range stride {
+				tables[k][j+stride] = tables[k][j].Add(w)
+			}
+		}
+	}
+	return tables
+}
+
+func evalWordLUT8(tables *[8][256]field.B128, w uint64) field.B128 {
+	if w == 0 {
+		return field.Zero
+	}
+	return tables[0][byte(w)].
+		Add(tables[1][byte(w>>8)]).
+		Add(tables[2][byte(w>>16)]).
+		Add(tables[3][byte(w>>24)]).
+		Add(tables[4][byte(w>>32)]).
+		Add(tables[5][byte(w>>40)]).
+		Add(tables[6][byte(w>>48)]).
+		Add(tables[7][byte(w>>56)])
+}
+
+func evalNativeLagrange(sub *BinarySubspace, z field.B128) []field.B128 {
+	n := len(sub.Points)
+	out := make([]field.B128, n)
+	prefix := field.One
+	for i := range n {
+		out[i] = prefix
+		prefix = prefix.Mul(z.Add(sub.Points[i]))
+	}
+	suffix := sub.Weight
+	for i := n - 1; i >= 0; i-- {
+		out[i] = out[i].Mul(suffix)
+		suffix = suffix.Mul(z.Add(sub.Points[i]))
+	}
+	return out
+}
+
+// evalShiftBitMatrix builds the 64x64 bit-indicator matrix for shift s:
+// entry (i, j) is 1 iff output bit i reads input bit j under shift s.
+func evalShiftOutputBit(s cs.Shift, outBit int) (inBit int, ok bool) {
+	amt := int(s.Amount)
+	switch s.Variant {
+	case cs.ShiftSll:
+		j := outBit - amt
+		if j >= 0 && j < 64 {
+			return j, true
+		}
+		return 0, false
+	case cs.ShiftSlr:
+		j := outBit + amt
+		if j < 64 {
+			return j, true
+		}
+		return 0, false
+	case cs.ShiftSar:
+		j := outBit + amt
+		if j >= 64 {
+			return 63, true
+		}
+		return j, true
+	case cs.ShiftRotr:
+		return (outBit + amt) & 63, true
+	case cs.ShiftSll32:
+		half := outBit & 32
+		pos := outBit & 31
+		j := pos - (amt & 31)
+		if j >= 0 {
+			return half | j, true
+		}
+		return 0, false
+	case cs.ShiftSrl32:
+		half := outBit & 32
+		pos := outBit & 31
+		j := pos + (amt & 31)
+		if j < 32 {
+			return half | j, true
+		}
+		return 0, false
+	case cs.ShiftSra32:
+		half := outBit & 32
+		pos := outBit & 31
+		j := pos + (amt & 31)
+		if j >= 32 {
+			return half | 31, true
+		}
+		return half | j, true
+	case cs.ShiftRotr32:
+		half := outBit & 32
+		pos := outBit & 31
+		return half | ((pos + (amt & 31)) & 31), true
+	default:
+		return 0, false
+	}
+}
+
+// Prove executes the inner Binius64+1 IOP prover (IMUL=0, BMUL=0) for (inout, private),
+// matching IOPVerifier.Verify byte-for-byte.
+func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
+	if len(inout) != v.CS.NInOut {
+		return errors.Errorf("binius64/inner: expected %d inout words, got %d", v.CS.NInOut, len(inout))
+	}
+	if len(private) != v.CS.NPrivate {
+		return errors.Errorf("binius64/inner: expected %d private words, got %d", v.CS.NPrivate, len(private))
+	}
+
+	// 1. Pack private witness words into B128 elements (2 words per B128) and commit trace oracle.
+	witnessElems := make([]field.B128, v.NWitnessElems)
+	defer clear(witnessElems)
+	for i := range v.NWitnessElems {
+		w0 := private[2*i]
+		var w1 uint64
+		if 2*i+1 < len(private) {
+			w1 = private[2*i+1]
+		}
+		witnessElems[i] = field.FromWords(w0, w1)
+	}
+	traceOracle, err := ch.SendOracle(witnessElems)
+	if err != nil {
+		return err
+	}
+
+	// 2. AND-check univariate skip + degree-3 rerand sumcheck.
+	logNAnd := v.CS.LogAndConstraints()
+	nAndPadded := 1 << uint(logNAnd)
+	nSmall := min(logNAnd, 3)
+	zerocheckChals := make([]field.B128, 0, logNAnd)
+	for i := range nSmall {
+		zerocheckChals = append(zerocheckChals, smallFieldZerocheckChallenges[i])
+	}
+	if logNAnd > 3 {
+		zerocheckChals = append(zerocheckChals, ch.SampleMany(logNAnd-3)...)
+	}
+
+	// Evaluate AND operands A, B, C for every constraint.
+	andA := make([]uint64, len(v.CS.AndConstraints))
+	andB := make([]uint64, len(v.CS.AndConstraints))
+	andC := make([]uint64, len(v.CS.AndConstraints))
+	defer clear(andA)
+	defer clear(andB)
+	defer clear(andC)
+	for i, ac := range v.CS.AndConstraints {
+		andA[i] = cs.EvalOperand(ac.A, v.CS.Constants, inout, private)
+		andB[i] = cs.EvalOperand(ac.B, v.CS.Constants, inout, private)
+		andC[i] = cs.EvalOperand(ac.C, v.CS.Constants, inout, private)
+	}
+
+	eqZero := fri.EqIndPartialEval(zerocheckChals)
+
+	// Univariate skip: compute R_0(D_{64+u}) = sum_k eqZero[k] * (A_k(D_{64+u})*B_k(D_{64+u}) - C_k(D_{64+u})).
+	// For each upper-half point pt = AndDomain.Points[64+u], precompute 8x256 LUT over ShiftDomain.LagrangeEvals(pt).
+	upperVals := make([]field.B128, 64)
+	defer clear(upperVals)
+	for u := range 64 {
+		pt := v.AndDomain.Points[64+u]
+		lag := evalNativeLagrange(v.ShiftDomain, pt)
+		lut := buildByteLUT8(lag)
+		var acc field.B128
+		for k := range len(v.CS.AndConstraints) {
+			ak := evalWordLUT8(&lut, andA[k])
+			bk := evalWordLUT8(&lut, andB[k])
+			ck := evalWordLUT8(&lut, andC[k])
+			acc = acc.Add(eqZero[k].Mul(ak.Mul(bk).Add(ck)))
+		}
+		upperVals[u] = acc
+	}
+	if err := ch.SendMany(upperVals); err != nil {
+		return err
+	}
+
+	zChallenge := ch.Sample()
+	lagZ := evalNativeLagrange(v.ShiftDomain, zChallenge)
+	lutZ := buildByteLUT8(lagZ)
+
+	// Evaluate a_z, b_z, c_z over 2^logNAnd hypercube.
+	az := make([]field.B128, nAndPadded)
+	bz := make([]field.B128, nAndPadded)
+	cz := make([]field.B128, nAndPadded)
+	eqCur := append([]field.B128(nil), eqZero...)
+	defer clear(az)
+	defer clear(bz)
+	defer clear(cz)
+	for k := range len(v.CS.AndConstraints) {
+		az[k] = evalWordLUT8(&lutZ, andA[k])
+		bz[k] = evalWordLUT8(&lutZ, andB[k])
+		cz[k] = evalWordLUT8(&lutZ, andC[k])
+	}
+
+	// Sample batch_coeff (unused for 1 claim, still sampled to stay transcript-locked).
+	_ = ch.Sample()
+
+	// Degree-3 rerand sumcheck over logNAnd variables, binding HIGH-TO-LOW.
+	// Round polynomial p(X) = sum_i eq(X) * (a(X)*b(X) - c(X)):
+	//   p(0) = sum eq0*(a0*b0 - c0) = coeff0
+	//   p(1) = sum eq1*(a1*b1 - c1)
+	//   Evaluate at X = 0, 1, alpha, alpha^2 (Wait: use monomial expansion directly!
+	//   e(X) = e0 + de*X, a(X) = a0 + da*X, b(X) = b0 + db*X, c(X) = c0 + dc*X
+	//   q(X) = a(X)*b(X) - c(X) = q0 + q1*X + q2*X^2 where:
+	//     q0 = a0*b0 + c0
+	//     q1 = a0*db + da*b0 + dc
+	//     q2 = da*db
+	//   p(X) = (e0 + de*X)*(q0 + q1*X + q2*X^2)
+	//     coeff0 = sum e0*q0
+	//     coeff1 = sum (e0*q1 + de*q0)
+	//     coeff2 = sum (e0*q2 + de*q1)
+	//   Truncate coeff3 -> send [coeff0, coeff1, coeff2]!)
+	rerandChals := make([]field.B128, logNAnd)
+	curLen := nAndPadded
+	for round := range logNAnd {
+		half := curLen >> 1
+		var c0, c1, c2 field.B128
+		for i := range half {
+			e0, e1 := eqCur[i], eqCur[i+half]
+			a0, a1 := az[i], az[i+half]
+			b0, b1 := bz[i], bz[i+half]
+			cc0, cc1 := cz[i], cz[i+half]
+			de := e1.Add(e0)
+			da := a1.Add(a0)
+			db := b1.Add(b0)
+			dc := cc1.Add(cc0)
+
+			q0 := a0.Mul(b0).Add(cc0)
+			q1 := a0.Mul(db).Add(da.Mul(b0)).Add(dc)
+			q2 := da.Mul(db)
+
+			c0 = c0.Add(e0.Mul(q0))
+			c1 = c1.Add(e0.Mul(q1).Add(de.Mul(q0)))
+			c2 = c2.Add(e0.Mul(q2).Add(de.Mul(q1)))
+		}
+		if err := ch.SendMany([]field.B128{c0, c1, c2}); err != nil {
+			return err
+		}
+		r := ch.Sample()
+		rerandChals[round] = r
+
+		// Fold HIGH-TO-LOW: dst[i] = lo[i] + r*(hi[i] - lo[i]).
+		field.FoldSlice(eqCur[:half], eqCur[:half], eqCur[half:curLen], r)
+		field.FoldSlice(az[:half], az[:half], az[half:curLen], r)
+		field.FoldSlice(bz[:half], bz[:half], bz[half:curLen], r)
+		field.FoldSlice(cz[:half], cz[:half], cz[half:curLen], r)
+		curLen = half
+	}
+	slices.Reverse(rerandChals)
+	if err := ch.SendMany([]field.B128{az[0], bz[0], cz[0]}); err != nil {
+		return err
+	}
+
+	// Zero-check extension of r_x.
+	logNZero := v.CS.LogZeroConstraints()
+	rX := append([]field.B128(nil), rerandChals...)
+	if logNZero > logNAnd {
+		rX = append(rX, ch.SampleMany(logNZero-logNAnd)...)
+	}
+
+	// 3. Shift reduction sumcheck (36 + logSegWords + 1 rounds, degree 2, binding HIGH-TO-LOW).
+	opBatchChals := ch.SampleMany(4)
+	opTensor := fri.EqIndPartialEval(opBatchChals)
+	rXTensor := fri.EqIndPartialEval(rX)
+
+	publicWords := make([]uint64, 0, len(v.CS.Constants)+len(inout))
+	publicWords = append(publicWords, v.CS.Constants...)
+	publicWords = append(publicWords, inout...)
+
+	logSegWords := v.CS.LogSegmentWords()
+	segSize := 1 << uint(logSegWords)
+
+	// Helper for degree-2 sumcheck on two flat tables of length 2^nRounds * stride,
+	// binding the HIGH bits of the outer index (nRounds rounds) while summing over stride.
+	runDeg2StridedSumcheck := func(f, g []field.B128, nRounds, stride int) ([]field.B128, error) {
+		chals := make([]field.B128, nRounds)
+		n := len(f) / stride
+		for round := range nRounds {
+			half := n >> 1
+			var c0, p1, c2 field.B128
+			for i := range half {
+				loOff := i * stride
+				hiOff := (i + half) * stride
+				for s := range stride {
+					f0, f1 := f[loOff+s], f[hiOff+s]
+					g0, g1 := g[loOff+s], g[hiOff+s]
+					c0 = c0.Add(f0.Mul(g0))
+					p1 = p1.Add(f1.Mul(g1))
+					c2 = c2.Add(f1.Add(f0).Mul(g1.Add(g0)))
+				}
+			}
+			c1 := c0.Add(p1).Add(c2)
+			if err := ch.SendMany([]field.B128{c0, c1}); err != nil {
+				return nil, err
+			}
+			r := ch.Sample()
+			chals[round] = r
+			halfElems := half * stride
+			field.FoldSlice(f[:halfElems], f[:halfElems], f[halfElems:n*stride], r)
+			field.FoldSlice(g[:halfElems], g[:halfElems], g[halfElems:n*stride], r)
+			n = half
+		}
+		return chals, nil
+	}
+
+	// Stage 1: First 9 rounds (r_v_outer[3], r_s_outer[6]) over 512 outer shift specs x 64 k-bits.
+	//   F_out[outKey][k] = sum_i lagZ[i] * ind_{outKey}(i, k)
+	//   G_out[outKey][k] = sum_{terms with Outer == outKey} wgt * bit_k(Inner.Apply(word))
+	fOut := make([]field.B128, 512*64)
+	gOut := make([]field.B128, 512*64)
+	defer clear(gOut)
+	for vIdx := range 8 {
+		variant := cs.ShiftVariant(vIdx)
+		for amt := range 64 {
+			outKey := (vIdx << 6) | amt
+			s := cs.Shift{Variant: variant, Amount: uint8(amt)}
+			base := outKey * 64
+			for outBit := range 64 {
+				if inBit, ok := evalShiftOutputBit(s, outBit); ok {
+					fOut[base+inBit] = fOut[base+inBit].Add(lagZ[outBit])
+				}
+			}
+		}
+	}
+	addOutTerms := func(col int, cIdx int, op cs.Operand) {
+		wgt := opTensor[col].Mul(rXTensor[cIdx])
+		for _, term := range op {
+			var word uint64
+			switch term.ValueIndex.Segment() {
+			case cs.SegmentConstant:
+				word = v.CS.Constants[term.ValueIndex.Index()]
+			case cs.SegmentInOut:
+				word = inout[term.ValueIndex.Index()]
+			case cs.SegmentPrivate:
+				word = private[term.ValueIndex.Index()]
+			}
+			innerWord := term.Inner.Apply(word)
+			if innerWord == 0 {
+				continue
+			}
+			base := int(shiftIndex(term.Outer)) * 64
+			for m := innerWord; m != 0; m &= m - 1 {
+				gOut[base+bits.TrailingZeros64(m)] = gOut[base+bits.TrailingZeros64(m)].Add(wgt)
+			}
+		}
+	}
+	for i, z := range v.CS.ZeroConstraints {
+		addOutTerms(0, i, z.Val)
+	}
+	for i, a := range v.CS.AndConstraints {
+		addOutTerms(1, i, a.A)
+		addOutTerms(2, i, a.B)
+		addOutTerms(3, i, a.C)
+	}
+	outerChals, err := runDeg2StridedSumcheck(fOut, gOut, 9, 64)
+	if err != nil {
+		return err
+	}
+	rVOuter := []field.B128{outerChals[2], outerChals[1], outerChals[0]}
+	rSOuter := []field.B128{outerChals[8], outerChals[7], outerChals[6], outerChals[5], outerChals[4], outerChals[3]}
+	eqVOuter := fri.EqIndPartialEval(rVOuter)
+	eqSOuter := fri.EqIndPartialEval(rSOuter)
+
+	// lk[k] = sum_i lagZ[i] * sOut[i][k] is exactly fOut[0..64] after folding!
+	var lk [64]field.B128
+	copy(lk[:], fOut[:64])
+
+	// Stage 2: Next 9 rounds (r_v_inner[3], r_s_inner[6]) over 512 inner shift specs x 64 j-bits.
+	//   F_in[inKey][j] = sum_k lk[k] * ind_{inKey}(k, j)
+	//   G_in[inKey][j] = sum_{terms with Inner == inKey} wgt * eqOuter(term.Outer) * bit_j(word)
+	fIn := make([]field.B128, 512*64)
+	gIn := make([]field.B128, 512*64)
+	defer clear(gIn)
+	for vIdx := range 8 {
+		variant := cs.ShiftVariant(vIdx)
+		for amt := range 64 {
+			inKey := (vIdx << 6) | amt
+			s := cs.Shift{Variant: variant, Amount: uint8(amt)}
+			base := inKey * 64
+			for outBit := range 64 {
+				if inBit, ok := evalShiftOutputBit(s, outBit); ok {
+					fIn[base+inBit] = fIn[base+inBit].Add(lk[outBit])
+				}
+			}
+		}
+	}
+	addInTerms := func(col int, cIdx int, op cs.Operand) {
+		baseW := opTensor[col].Mul(rXTensor[cIdx])
+		for _, term := range op {
+			var word uint64
+			switch term.ValueIndex.Segment() {
+			case cs.SegmentConstant:
+				word = v.CS.Constants[term.ValueIndex.Index()]
+			case cs.SegmentInOut:
+				word = inout[term.ValueIndex.Index()]
+			case cs.SegmentPrivate:
+				word = private[term.ValueIndex.Index()]
+			}
+			if word == 0 {
+				continue
+			}
+			w := baseW.Mul(eqVOuter[term.Outer.Variant].Mul(eqSOuter[term.Outer.Amount]))
+			base := int(shiftIndex(term.Inner)) * 64
+			for m := word; m != 0; m &= m - 1 {
+				gIn[base+bits.TrailingZeros64(m)] = gIn[base+bits.TrailingZeros64(m)].Add(w)
+			}
+		}
+	}
+	for i, z := range v.CS.ZeroConstraints {
+		addInTerms(0, i, z.Val)
+	}
+	for i, a := range v.CS.AndConstraints {
+		addInTerms(1, i, a.A)
+		addInTerms(2, i, a.B)
+		addInTerms(3, i, a.C)
+	}
+	innerChals, err := runDeg2StridedSumcheck(fIn, gIn, 9, 64)
+	if err != nil {
+		return err
+	}
+	rVInner := []field.B128{innerChals[2], innerChals[1], innerChals[0]}
+	rSInner := []field.B128{innerChals[8], innerChals[7], innerChals[6], innerChals[5], innerChals[4], innerChals[3]}
+	eqVInner := fri.EqIndPartialEval(rVInner)
+	eqSInner := fri.EqIndPartialEval(rSInner)
+
+	// Build h_y[seg][y] = sum_{terms at (seg, y)} opTensor[col]*rXTensor[cIdx]*eqInner*eqOuter.
+	hPub := make([]field.B128, segSize)
+	hHid := make([]field.B128, segSize)
+	addHY := func(col int, cIdx int, op cs.Operand) {
+		baseW := opTensor[col].Mul(rXTensor[cIdx])
+		for _, term := range op {
+			wIn := eqVInner[term.Inner.Variant].Mul(eqSInner[term.Inner.Amount])
+			wOut := eqVOuter[term.Outer.Variant].Mul(eqSOuter[term.Outer.Amount])
+			w := baseW.Mul(wIn).Mul(wOut)
+			seg := term.ValueIndex.Segment()
+			idx := term.ValueIndex.Index()
+			switch seg {
+			case cs.SegmentConstant:
+				hPub[idx] = hPub[idx].Add(w)
+			case cs.SegmentInOut:
+				hPub[uint32(len(v.CS.Constants))+idx] = hPub[uint32(len(v.CS.Constants))+idx].Add(w)
+			case cs.SegmentPrivate:
+				hHid[idx] = hHid[idx].Add(w)
+			}
+		}
+	}
+	for i, z := range v.CS.ZeroConstraints {
+		addHY(0, i, z.Val)
+	}
+	for i, a := range v.CS.AndConstraints {
+		addHY(1, i, a.A)
+		addHY(2, i, a.B)
+		addHY(3, i, a.C)
+	}
+
+	// Build 64x64 dense matrices S_out[i][k] and S_in[k][j] evaluated at (rVOuter, rSOuter) and (rVInner, rSInner).
+	var sOut [64][64]field.B128
+	var sIn [64][64]field.B128
+	for vIdx := range 8 {
+		variant := cs.ShiftVariant(vIdx)
+		for amt := range 64 {
+			s := cs.Shift{Variant: variant, Amount: uint8(amt)}
+			wO := eqVOuter[vIdx].Mul(eqSOuter[amt])
+			wI := eqVInner[vIdx].Mul(eqSInner[amt])
+			for outBit := range 64 {
+				if inBit, ok := evalShiftOutputBit(s, outBit); ok {
+					sOut[outBit][inBit] = sOut[outBit][inBit].Add(wO)
+					sIn[outBit][inBit] = sIn[outBit][inBit].Add(wI)
+				}
+			}
+		}
+	}
+
+	// mJ and bitSum are directly fIn[0..64] and gIn[0..64] after Stage 2 folding!
+	var mJ [64]field.B128
+	var bitSum [64]field.B128
+	defer clear(bitSum[:])
+	copy(mJ[:], fIn[:64])
+	copy(bitSum[:], gIn[:64])
+
+	// Helper for 6-round degree-2 sumcheck on two 64-element tables (binding HIGH-TO-LOW).
+	runDeg2Sumcheck := func(f, g []field.B128, nRounds int) ([]field.B128, error) {
+		chals := make([]field.B128, nRounds)
+		n := len(f)
+		for round := range nRounds {
+			half := n >> 1
+			var c0, p1, c2 field.B128
+			for i := range half {
+				f0, f1 := f[i], f[i+half]
+				g0, g1 := g[i], g[i+half]
+				c0 = c0.Add(f0.Mul(g0))
+				p1 = p1.Add(f1.Mul(g1))
+				c2 = c2.Add(f1.Add(f0).Mul(g1.Add(g0)))
+			}
+			c1 := c0.Add(p1).Add(c2)
+			if err := ch.SendMany([]field.B128{c0, c1}); err != nil {
+				return nil, err
+			}
+			r := ch.Sample()
+			chals[round] = r
+			field.FoldSlice(f[:half], f[:half], f[half:n], r)
+			field.FoldSlice(g[:half], g[:half], g[half:n], r)
+			n = half
+		}
+		return chals, nil
+	}
+
+	// 6 rounds for r_j (degree 2: mJ[j] * bitSum[j]).
+	rJChals, err := runDeg2Sumcheck(mJ[:], bitSum[:], 6)
+	if err != nil {
+		return err
+	}
+	rJ := []field.B128{rJChals[5], rJChals[4], rJChals[3], rJChals[2], rJChals[1], rJChals[0]}
+	eqRJ := fri.EqIndPartialEval(rJ)
+	lutRJ := buildByteLUT8(eqRJ)
+
+	// After r_j is bound, V_val = sum_{seg, y} h[seg][y] * evalWord(rJ, word[seg][y]) is constant for r_k and r_i!
+	var vScalar field.B128
+	for y, w := range publicWords {
+		if w != 0 && !hPub[y].IsZero() {
+			vScalar = vScalar.Add(hPub[y].Mul(evalWordLUT8(&lutRJ, w)))
+		}
+	}
+	for y, w := range private {
+		if w != 0 && !hHid[y].IsZero() {
+			vScalar = vScalar.Add(hHid[y].Mul(evalWordLUT8(&lutRJ, w)))
+		}
+	}
+
+	// 6 rounds for r_k (degree 2: lk[k] * (vScalar * sInAtRJ[k])).
+	var sInAtRJ [64]field.B128
+	for k := range 64 {
+		sInAtRJ[k] = field.InnerProd(sIn[k][:], eqRJ).Mul(vScalar)
+	}
+	lkCopy := lk
+	rKChals, err := runDeg2Sumcheck(lkCopy[:], sInAtRJ[:], 6)
+	if err != nil {
+		return err
+	}
+	rK := []field.B128{rKChals[5], rKChals[4], rKChals[3], rKChals[2], rKChals[1], rKChals[0]}
+	eqRK := fri.EqIndPartialEval(rK)
+	innerIndAtK := sInAtRJ[0] // sInAtRJ was folded in place over rK and already includes vScalar!
+
+	// 6 rounds for r_i (degree 2: lagZ[i] * (sOutAtRK[i] * innerIndAtK)).
+	var sOutAtRK [64]field.B128
+	for i := range 64 {
+		sOutAtRK[i] = field.InnerProd(sOut[i][:], eqRK).Mul(innerIndAtK)
+	}
+	lagZCopy := append([]field.B128(nil), lagZ...)
+	rIChals, err := runDeg2Sumcheck(lagZCopy, sOutAtRK[:], 6)
+	if err != nil {
+		return err
+	}
+	rI := []field.B128{rIChals[5], rIChals[4], rIChals[3], rIChals[2], rIChals[1], rIChals[0]}
+	eqRI := fri.EqIndPartialEval(rI)
+
+	// Compute scalar factor lTilde * outerInd * innerInd (without vScalar).
+	lTildeVal := field.InnerProd(lagZ, eqRI)
+	var outerIndVal, innerIndVal field.B128
+	for i := range 64 {
+		outerIndVal = outerIndVal.Add(eqRI[i].Mul(field.InnerProd(sOut[i][:], eqRK)))
+	}
+	for k := range 64 {
+		innerIndVal = innerIndVal.Add(eqRK[k].Mul(field.InnerProd(sIn[k][:], eqRJ)))
+	}
+	monsterFactor := lTildeVal.Mul(outerIndVal).Mul(innerIndVal)
+
+	// Last (1 + logSegWords) rounds: r_segment (top bit) then r_y (high-to-low)!
+	// Table A (len 2*segSize): [evalWord(rJ, pub[0..segSize]) | evalWord(rJ, hid[0..segSize])]
+	// Table B (len 2*segSize): [monsterFactor * hPub[0..segSize] | monsterFactor * hHid[0..segSize]]
+	tblA := make([]field.B128, 2*segSize)
+	tblB := make([]field.B128, 2*segSize)
+	defer clear(tblA)
+	defer clear(tblB)
+	for y, w := range publicWords {
+		tblA[y] = evalWordLUT8(&lutRJ, w)
+	}
+	for y, w := range private {
+		tblA[segSize+y] = evalWordLUT8(&lutRJ, w)
+	}
+	field.MulAddSliceScalar(tblB[:segSize], hPub, monsterFactor)
+	field.MulAddSliceScalar(tblB[segSize:], hHid, monsterFactor)
+
+	segAndYChals, err := runDeg2Sumcheck(tblA, tblB, 1+logSegWords)
+	if err != nil {
+		return err
+	}
+	rSegment := segAndYChals[0]
+	rY := make([]field.B128, logSegWords)
+	for i := range logSegWords {
+		rY[i] = segAndYChals[logSegWords-i]
+	}
+
+	// Compute witness_eval, public_eval, wiring_eval.
+	eqRY := fri.EqIndPartialEval(rY)
+	var witnessEval field.B128
+	for y, w := range private {
+		if w != 0 {
+			witnessEval = witnessEval.Add(eqRY[y].Mul(evalWordLUT8(&lutRJ, w)))
+		}
+	}
+	if err := ch.SendOne(witnessEval); err != nil {
+		return err
+	}
+
+	logPubWords := v.CS.LogPublicWords()
+	logPubElems := 0
+	if logPubWords > 0 {
+		logPubElems = logPubWords - 1
+	}
+	logPackedWords := min(logPubElems+1, len(rY))
+	eqRYPub := fri.EqIndPartialEval(rY[:logPackedWords])
+	var publicEval field.B128
+	for y, w := range publicWords {
+		if w != 0 {
+			publicEval = publicEval.Add(eqRYPub[y].Mul(evalWordLUT8(&lutRJ, w)))
+		}
+	}
+	if err := ch.SendPublicClaim(publicEval); err != nil {
+		return err
+	}
+
+	// wiring_eval = extrapolate_line(inner(hPub, eqRY), inner(hHid, eqRY), rSegment)
+	hPubAtRY := field.InnerProd(hPub, eqRY)
+	hHidAtRY := field.InnerProd(hHid, eqRY)
+	wiringEval := hPubAtRY.Add(rSegment.Mul(hHidAtRY.Add(hPubAtRY)))
+	if err := ch.SendPublicClaim(wiringEval); err != nil {
+		return err
+	}
+
+	// 4. Ring-switching prover.
+	evalPoint := make([]field.B128, 0, len(rJ)+len(rY))
+	evalPoint = append(evalPoint, rJ...)
+	evalPoint = append(evalPoint, rY...)
+	evalPointHigh := evalPoint[7:]
+
+	logWitnessElems := 0
+	for (1 << uint(logWitnessElems)) < v.NWitnessElems {
+		logWitnessElems++
+	}
+	suffix := evalPointHigh[:logWitnessElems]
+	surplus := evalPointHigh[logWitnessElems:]
+	surplusScale := field.One
+	for _, s := range surplus {
+		surplusScale = surplusScale.Mul(field.One.Add(s))
+	}
+	eqSuffix := fri.EqIndPartialEval(suffix)
+	for i := range eqSuffix {
+		eqSuffix[i] = eqSuffix[i].Mul(surplusScale)
+	}
+
+	// s_hat_v[b] = sum_{k < nWitnessElems} bit_b(witnessElems[k]) * eqSuffix[k]
+	var sHatV tensor128
+	defer clear(sHatV[:])
+	for k, w := range witnessElems {
+		eqK := eqSuffix[k]
+		for m := w.Lo; m != 0; m &= m - 1 {
+			b := bits.TrailingZeros64(m)
+			sHatV[b] = sHatV[b].Add(eqK)
+		}
+		for m := w.Hi; m != 0; m &= m - 1 {
+			b := 64 + bits.TrailingZeros64(m)
+			sHatV[b] = sHatV[b].Add(eqK)
+		}
+	}
+	if err := ch.SendMany(sHatV[:]); err != nil {
+		return err
+	}
+
+	rDoublePrime := ch.SampleMany(7)
+	eqRDoublePrime := fri.EqIndPartialEval(rDoublePrime)
+	sHatU := transposeTensor(&sHatV)
+	sumcheckClaim := field.InnerProd(sHatU[:], eqRDoublePrime)
+
+	// Build trace transparent table rs_eq_ind (len 2^logWitnessElems, zero for k >= NWitnessElems):
+	// rs_eq_ind[k] = sum_{b : bit_b(eqSuffix[k]) == 1} eqRDoublePrime[b] via 16x256 byte LUT!
+	lutLo := buildByteLUT8(eqRDoublePrime[:64])
+	lutHi := buildByteLUT8(eqRDoublePrime[64:])
+	traceTrans := make([]field.B128, 1<<uint(logWitnessElems))
+	for k := range v.NWitnessElems {
+		e := eqSuffix[k]
+		traceTrans[k] = evalWordLUT8(&lutLo, e.Lo).Add(evalWordLUT8(&lutHi, e.Hi))
+	}
+
+	return ch.ProveOracleRelation(traceOracle, traceTrans, sumcheckClaim)
+}

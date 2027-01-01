@@ -12,6 +12,7 @@ SPDX-License-Identifier: Apache-2.0
 //   - "mimc": gnark-crypto MiMC over the curve's scalar field
 //   - "sha256": SHA-256 over canonical 32-byte big-endian field elements, digest reduced mod r
 //   - "sha256-compact": 1-block (<=55B) domain-separated SHA-256 over value(8B), low 26B of tokenType (208 bits, 104-bit collision resistance; top bits ignored), and low 20B of randomness/salt (160 bits), digest reduced mod r
+//   - "sha256-binius": Corollary-56 97B/65B domain-separated SHA-256 with raw unreduced 32-byte digests for ProofSystem "binius64"
 //   - "sha3": SHA3-256 over canonical 32-byte big-endian field elements, digest reduced mod r
 //   - "keccak256": legacy Keccak-256 over canonical 32-byte big-endian field elements, digest reduced mod r
 //
@@ -20,9 +21,11 @@ SPDX-License-Identifier: Apache-2.0
 package hash
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	stdhash "hash"
+	"io"
 	"math/big"
 
 	"github.com/consensys/gnark-crypto/ecc"
@@ -34,6 +37,7 @@ import (
 	"golang.org/x/crypto/sha3"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
+	biniusaction "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/action"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/poseidon2"
 )
@@ -75,6 +79,10 @@ func For(curve ecc.ID, hashFunc string) (Suite, error) {
 		}
 
 		return pedersenSuite{es: es}, nil
+	}
+
+	if hf == params.CommitmentSHA256Binius {
+		return sha256BiniusSuite{}, nil
 	}
 
 	if hf == params.CommitmentSHA256Compact {
@@ -370,4 +378,78 @@ func (s sha256CompactSuite[E, PE]) ZeroValueHash() ([]byte, error) {
 	buf[0] = compactTagValueHash
 
 	return s.hashDigest(buf[:]), nil
+}
+
+// sha256BiniusSuite implements Suite for CommitmentSHA256Binius ("sha256-binius"):
+// raw unreduced 32-byte SHA-256 commitments matching Binius64+1 ActionCircuit
+// (Corollary-56 97-byte NoteCommitment and 65-byte TypeCommitment).
+type sha256BiniusSuite struct{}
+
+func toRaw32(b []byte) [32]byte {
+	var out [32]byte
+	switch {
+	case len(b) == 32:
+		copy(out[:], b)
+	case len(b) < 32:
+		copy(out[32-len(b):], b)
+	default:
+		out = sha256.Sum256(b)
+	}
+
+	return out
+}
+
+func (sha256BiniusSuite) FieldElement(b []byte) []byte {
+	raw := toRaw32(b)
+
+	return raw[:]
+}
+
+func (sha256BiniusSuite) RandomFieldElement() ([]byte, error) {
+	out := make([]byte, 32)
+	if _, err := io.ReadFull(rand.Reader, out); err != nil {
+		return nil, errors.Wrap(err, "hash: binius64 randomness generation failed")
+	}
+
+	return out, nil
+}
+
+func (sha256BiniusSuite) EncodeTokenType(tokenType string) []byte {
+	raw := toRaw32(poseidon2.TokenTypeBytes(tokenType))
+
+	return raw[:]
+}
+
+func (sha256BiniusSuite) TypeCommitment(tokenType string, randomness []byte) ([]byte, error) {
+	d := biniusaction.TypeCommitmentBytes(toRaw32(poseidon2.TokenTypeBytes(tokenType)), toRaw32(randomness))
+
+	return d[:], nil
+}
+
+func (sha256BiniusSuite) NoteCommitment(value uint64, tokenType string, randomness []byte) ([]byte, error) {
+	d := biniusaction.NoteCommitmentBytes(value, toRaw32(poseidon2.TokenTypeBytes(tokenType)), toRaw32(randomness))
+
+	return d[:], nil
+}
+
+func (sha256BiniusSuite) ValueHash(value []byte, salt []byte) ([]byte, error) {
+	h := sha256.New()
+	_, _ = h.Write([]byte{0x13})
+	v := toRaw32(value)
+	sl := toRaw32(salt)
+	_, _ = h.Write(v[:])
+	_, _ = h.Write(sl[:])
+
+	return h.Sum(nil), nil
+}
+
+func (sha256BiniusSuite) ValueHashUint64(value uint64, salt []byte) ([]byte, error) {
+	var v [32]byte
+	binary.BigEndian.PutUint64(v[24:32], value)
+
+	return (sha256BiniusSuite{}).ValueHash(v[:], salt)
+}
+
+func (sha256BiniusSuite) ZeroValueHash() ([]byte, error) {
+	return (sha256BiniusSuite{}).ValueHashUint64(0, nil)
 }

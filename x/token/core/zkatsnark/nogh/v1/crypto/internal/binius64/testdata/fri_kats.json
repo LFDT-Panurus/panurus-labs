@@ -1,0 +1,44 @@
+{
+  "queries": [
+    {
+      "log_inv_rate": 1,
+      "n_test_queries": 232,
+      "security_bits": 96
+    },
+    {
+      "log_inv_rate": 2,
+      "n_test_queries": 142,
+      "security_bits": 96
+    },
+    {
+      "log_inv_rate": 3,
+      "n_test_queries": 116,
+      "security_bits": 96
+    },
+    {
+      "log_inv_rate": 4,
+      "n_test_queries": 106,
+      "security_bits": 96
+    },
+    {
+      "log_inv_rate": 1,
+      "n_test_queries": 309,
+      "security_bits": 128
+    },
+    {
+      "log_inv_rate": 2,
+      "n_test_queries": 189,
+      "security_bits": 128
+    },
+    {
+      "log_inv_rate": 3,
+      "n_test_queries": 155,
+      "security_bits": 128
+    },
+    {
+      "log_inv_rate": 4,
+      "n_test_queries": 141,
+      "security_bits": 128
+    }
+  ]
+}

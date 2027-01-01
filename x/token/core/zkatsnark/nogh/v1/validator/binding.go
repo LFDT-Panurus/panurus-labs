@@ -15,9 +15,11 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/circuit"
+	biniusaction "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/binius64"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 )
 
@@ -69,6 +71,49 @@ func verifyActionProof(
 	}
 
 	actionHash := prover.ComputeActionHash(actionType, actionTCBytes, publicValueDelta, allInputResults, outputResults)
+
+	if v.PP().ProofSystem == setup.ProofSystemBinius64 {
+		if len(migInputs) > 0 {
+			return errors.Wrap(ErrInvalidBalanceProof, "binius64 does not support ZKAT-DLOG migration inputs")
+		}
+		if len(actionTCBytes) != 32 || len(actionHash) != 32 {
+			return errors.Wrap(ErrInvalidBalanceProof, "binius64 requires 32-byte TypeCommitment and ActionHash")
+		}
+		cmIn := make([][32]byte, len(snarkInputs))
+		for i, d := range snarkInputs {
+			if len(d.CommitmentBytes) != 32 {
+				return errors.Wrapf(ErrInvalidBalanceProof, "binius64 input %d commitment length %d != 32", i, len(d.CommitmentBytes))
+			}
+			copy(cmIn[i][:], d.CommitmentBytes)
+		}
+		cmOut := make([][32]byte, len(decodedOutputs))
+		for j, d := range decodedOutputs {
+			if len(d.CommitmentBytes) != 32 {
+				return errors.Wrapf(ErrInvalidBalanceProof, "binius64 output %d commitment length %d != 32", j, len(d.CommitmentBytes))
+			}
+			copy(cmOut[j][:], d.CommitmentBytes)
+		}
+		var tc32, ah32 [32]byte
+		copy(tc32[:], actionTCBytes)
+		copy(ah32[:], actionHash)
+
+		bundle, err := v.BiniusBundle(len(snarkInputs), len(decodedOutputs))
+		if err != nil {
+			return errors.Wrapf(ErrInvalidBalanceProof, "binius64 bundle (%d, %d): %s", len(snarkInputs), len(decodedOutputs), err)
+		}
+		if err := bundle.Verify(&biniusaction.PublicInputs{
+			CommitmentsIn:    cmIn,
+			CommitmentsOut:   cmOut,
+			TypeCommitment:   tc32,
+			PublicValueDelta: publicValueDelta,
+			ActionHash:       ah32,
+		}, bp.Proof); err != nil {
+			return errors.Wrapf(ErrInvalidBalanceProof, "binius64 action proof: %s", err)
+		}
+
+		return nil
+	}
+
 	hashHi, hashLo := prover.SplitActionHash(actionHash)
 
 	var pw witness.Witness

@@ -1,0 +1,163 @@
+// Copyright 2027 Panurus Labs Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package merkle
+
+import (
+	"crypto/rand"
+	"io"
+	"math/bits"
+	"slices"
+
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/field"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/hash"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+)
+
+// SaltedTree holds a committed 256-bit salted binary Merkle tree and its per-tree CSPRNG salt seed.
+type SaltedTree struct {
+	Depth    int
+	LeafSize int
+	SaltSeed [32]byte
+	Layers   [][][32]byte // Layers[0] = leaves, Layers[Depth] = [root]
+}
+
+// CommitSalted commits to data (length nLeaves * leafSize, nLeaves power of two) with fresh 256-bit
+// per-leaf salts derived from a fresh 32-byte CSPRNG salt seed, using 4-lane hardware-accelerated
+// SHA-256 inner-node compression.
+func CommitSalted(data []field.B128, leafSize int, rng io.Reader) (*SaltedTree, [32]byte, error) {
+	if leafSize <= 0 || len(data) == 0 || len(data)%leafSize != 0 {
+		return nil, [32]byte{}, errors.Errorf("binius64/merkle: invalid data len %d for leafSize %d", len(data), leafSize)
+	}
+	nLeaves := len(data) / leafSize
+	if (nLeaves & (nLeaves - 1)) != 0 {
+		return nil, [32]byte{}, errors.Errorf("binius64/merkle: leaf count %d must be a power of two", nLeaves)
+	}
+	if rng == nil {
+		rng = rand.Reader
+	}
+	var seed [32]byte
+	defer clear(seed[:])
+	if _, err := io.ReadFull(rng, seed[:]); err != nil {
+		return nil, [32]byte{}, errors.Wrap(err, "binius64/merkle: failed to sample CSPRNG salt_seed")
+	}
+
+	depth := bits.TrailingZeros(uint(nLeaves))
+	layers := make([][][32]byte, depth+1)
+	leaves := make([][32]byte, nLeaves)
+	for i := range nLeaves {
+		salt := DeriveLeafSalt(seed, uint64(i))
+		leaves[i] = HashSaltedLeaf(salt, data[i*leafSize:(i+1)*leafSize])
+	}
+	layers[0] = leaves
+
+	cur := leaves
+	for lvl := range depth {
+		half := len(cur) / 2
+		next := make([][32]byte, half)
+		i := 0
+		for ; i+4 <= half; i += 4 {
+			var l4, r4, dst4 [4][32]byte
+			for lane := range 4 {
+				l4[lane] = cur[2*(i+lane)]
+				r4[lane] = cur[2*(i+lane)+1]
+			}
+			hash.Compress2To1Batch4(&dst4, &l4, &r4)
+			for lane := range 4 {
+				next[i+lane] = dst4[lane]
+			}
+		}
+		for ; i < half; i++ {
+			next[i] = hash.Compress2To1(cur[2*i], cur[2*i+1])
+		}
+		layers[lvl+1] = next
+		cur = next
+	}
+
+	tree := &SaltedTree{
+		Depth:    depth,
+		LeafSize: leafSize,
+		SaltSeed: seed,
+		Layers:   layers,
+	}
+	return tree, layers[depth][0], nil
+}
+
+// Root returns the 32-byte Merkle root digest.
+func (t *SaltedTree) Root() [32]byte {
+	return t.Layers[t.Depth][0]
+}
+
+// OpenCanonicalMultiproof writes the canonical deduplicated salted Merkle multiproof for rawIndices
+// into pt's decommitment tape, matching crates/iop-prover/src/merkle_channel.rs::send_openings.
+func (t *SaltedTree) OpenCanonicalMultiproof(pt *hash.ProverTranscript, data []field.B128, rawIndices []uint64) error {
+	if len(rawIndices) == 0 {
+		return nil
+	}
+	nLeaves := uint64(1) << uint(t.Depth)
+	if len(data) != int(nLeaves)*t.LeafSize {
+		return errors.Errorf("binius64/merkle: data length %d != %d leaves * %d leafSize", len(data), nLeaves, t.LeafSize)
+	}
+	for _, idx := range rawIndices {
+		if idx >= nLeaves {
+			return errors.Errorf("binius64/merkle: open index %d out of range [0, %d)", idx, nLeaves)
+		}
+	}
+
+	unique := append([]uint64(nil), rawIndices...)
+	slices.Sort(unique)
+	unique = slices.Compact(unique)
+
+	// 1. Write unique salted leaves [salt0, salt1, payload...] in ascending index order.
+	for _, idx := range unique {
+		salt := DeriveLeafSalt(t.SaltSeed, idx)
+		pt.WriteDecommitmentB128(salt[0])
+		pt.WriteDecommitmentB128(salt[1])
+		start := int(idx) * t.LeafSize
+		for j := range t.LeafSize {
+			pt.WriteDecommitmentB128(data[start+j])
+		}
+	}
+
+	// 2. Write canonical deduplicated sibling digests bottom-up.
+	cur := unique
+	next := make([]uint64, 0, len(cur))
+	for lvl := range t.Depth {
+		next = next[:0]
+		layer := t.Layers[lvl]
+		i := 0
+		for i < len(cur) {
+			idx := cur[i]
+			if idx&1 == 0 && i+1 < len(cur) && cur[i+1] == idx+1 {
+				i += 2
+			} else {
+				sib := layer[idx^1]
+				pt.WriteDecommitment(sib[:])
+				i++
+			}
+			next = append(next, idx>>1)
+		}
+		cur, next = next, cur
+	}
+	return nil
+}
+
+// SendCommittedInfoset writes the terminal tree's 32-byte salt_seed and information-set prefix
+// into pt's decommitment tape, matching crates/iop-prover/src/merkle_channel.rs::send_committed_infoset.
+func (t *SaltedTree) SendCommittedInfoset(pt *hash.ProverTranscript, infoset []field.B128) {
+	pt.WriteDecommitment(t.SaltSeed[:])
+	for _, elem := range infoset {
+		pt.WriteDecommitmentB128(elem)
+	}
+}
+
+// Wipe zeroes the tree's salt seed and internal digest layers.
+func (t *SaltedTree) Wipe() {
+	if t == nil {
+		return
+	}
+	clear(t.SaltSeed[:])
+	for i := range t.Layers {
+		clear(t.Layers[i])
+	}
+}

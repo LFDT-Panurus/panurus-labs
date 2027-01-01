@@ -20,8 +20,8 @@ issuance, transfer, redemption, and legacy migration as **arithmetic circuits** 
 Key architectural properties of the current implementation:
 
 1. **Unified Monolithic `ActionCircuit`:** Every issuance, transfer, or redeem emits **one single variable-arity SNARK proof** (`BalanceProof`) covering input note openings, output note openings, value range checks in $[1, 2^{\text{MaxBits}})$, exact value conservation, type homogeneity via a shared `TokenType` wire, and direct public-input binding to a canonical 256-bit `ActionHash`. Ledger outputs (`OutputDescription`) store only a commitment and a recipient identity—no per-output proofs and no separate value commitments or binding signatures.
-2. **Pluggable Proof Systems:** A single `crypto/backend.ProofSystemBackend` abstraction supports pairing-based **`plonk`** (universal KZG SRS over BLS12-381 or BN254, ~520 B proofs) alongside four **transparent, post-quantum-friendly (hash-based) backends** over BN254: **`plonkfri`** (PLONK + FRI), **`hyperplonk`** (HyperPlonk + WHIR in the unique-decoding regime), **`hyperplonk-johnson`** (HyperPlonk + WHIR in the Johnson list-decoding regime), and **`hyperplonk-capacity`** (HyperPlonk + WHIR in the conjectured list-decoding capacity regime), with ARM64 assembly and opt-in Apple Silicon Metal GPU acceleration.
-3. **Configurable Commitments & Lookup Acceleration:** Setup-time selection across seven commitment schemes—algebraic (`poseidon2` default, `mimc`), embedded twisted Edwards (`pedersen` on Jubjub / Baby Jubjub), and bit-oriented (`sha256`, `sha256-compact`, `sha3`, `keccak256`)—with opt-in, mutually exclusive LogUp lookup modes (`UseLookups` via BSB22 `api.Commit`, or `NativeLookups` via protocol-level LogUp-GKR inside HyperPlonk).
+2. **Pluggable Proof Systems:** A single proof-system abstraction supports pairing-based **`plonk`** (universal KZG SRS over BLS12-381 or BN254, ~520 B proofs) alongside five **transparent, post-quantum-friendly (hash-based) backends**: **`plonkfri`** (PLONK + FRI), **`hyperplonk`** (HyperPlonk + WHIR in the unique-decoding regime), **`hyperplonk-johnson`** (HyperPlonk + WHIR in the Johnson list-decoding regime), **`hyperplonk-capacity`** (HyperPlonk + WHIR in the conjectured list-decoding capacity regime), and pure-Go **`binius64`** (Binius64+1 over $\mathrm{GF}(2^{128})$ with BaseFold + salted SHA-256 FRI and Plan 9 `arm64`/`amd64` assembly + `-tags purego` fallback).
+3. **Configurable Commitments & Lookup Acceleration:** Setup-time selection across eight commitment schemes—algebraic (`poseidon2` default, `mimc`), embedded twisted Edwards (`pedersen` on Jubjub / Baby Jubjub), and bit-oriented (`sha256`, `sha256-compact`, `sha256-binius`, `sha3`, `keccak256`)—with opt-in, mutually exclusive LogUp lookup modes (`UseLookups` via BSB22 `api.Commit`, or `NativeLookups` via protocol-level LogUp-GKR inside HyperPlonk).
 4. **Separation of Cryptographic Verification and Auditing:** On-chain validators verify zero-knowledge proofs and owner/issuer signatures without seeing cleartext amounts or types. Designated auditors hold cleartext note metadata and verify off-chain that metadata matches on-chain commitments, identities, and conservation rules before endorsing.
 5. **Post-Quantum Identities & Seamless Legacy Upgrades:** Owner wallets natively use pure-Go lattice-based post-quantum [PQIdemix](../services/identity-pqidemix-performance-design.md) credentials (type `7`, `CGO_ENABLED=0`) alongside X.509 and composite escrow identities. Legacy `fabtoken` and BLS12-381 `zkatdlog` tokens can be upgraded either **in place** during an ordinary transfer or via **issuer burn-and-re-issue**, bridged by an optimized `MigrationCircuit` (~130.8k SCS constraints at 64 bits), with legacy classical `idemix`/`idemixnym` support derived strictly from `LegacyDLogPublicParams`.
 
@@ -552,6 +552,7 @@ flowchart LR
     B -->|"hyperplonk"| P3["in-tree HyperPlonk + WHIR<br/>BN254, UniqueDecoding<br/>Transparent"]
     B -->|"hyperplonk-johnson"| P4["in-tree HyperPlonk + WHIR<br/>BN254, Johnson Regime<br/>Transparent"]
     B -->|"hyperplonk-capacity"| P5["in-tree HyperPlonk + WHIR<br/>BN254, Capacity Regime<br/>Transparent (Conjectured)"]
+    B -->|"binius64"| P6["in-tree Binius64+1 (GF(2^128))<br/>BaseFold + Salted SHA-256 FRI<br/>Transparent, CGO_ENABLED=0"]
 
     P3 & P4 & P5 --> HW["Optional Acceleration:<br/>ARM64 asm (default on arm64)<br/>Metal GPU (-tags metal)"]
 ```
@@ -565,6 +566,7 @@ flowchart LR
 | `hyperplonk` | BN254 only | SparseR1CS | WHIR (UniqueDecoding) | None (transparent) | Yes | Yes | ~1001 KiB | No |
 | `hyperplonk-johnson` | BN254 only | SparseR1CS | WHIR (Johnson) | None (transparent) | Yes | Yes | ~407 KiB (2¹¹) | No |
 | `hyperplonk-capacity` | BN254 only | SparseR1CS | WHIR (Capacity, conjectured) | None (transparent) | Yes | Yes | ~208 KiB (2¹¹) | No |
+| `binius64` | Curve-agnostic (`GF(2^128)`) | Binary-word (`AND`/`ZERO`, `IMUL=0`) | BaseFold + FRI (256b salted SHA-256) | None (transparent) | No | No | ~203.5 KiB (`sha256-binius`) | No |
 
 ### `plonk` (Universal KZG SRS)
 
@@ -639,6 +641,40 @@ p := pp.DefaultPublicParams()
 p.ProofSystem = "hyperplonk"
 p.Curve = ecc.BN254
 p, err := setup.SetupAll(p)
+```
+
+### `binius64` (Transparent Pure-Go Binius64+1)
+
+Implements the zero-knowledge Binius64+1 proof system ($\Pi^*$, ePrint 2026/3591) natively in pure Go
+(`CGO_ENABLED=0`) under `nogh/v1/crypto/internal/binius64/` (public facade `nogh/v1/crypto/binius64`), supported
+additively alongside `plonk`, `plonkfri`, and `hyperplonk*`. See the dedicated
+[ZKAT-SNARK Binius64+1 Proof System](zkatsnark-binius64.md) guide for full architecture, security invariants,
+benchmark results, and remaining roadmap.
+
+- **Binary-word arithmetization & Corollary-56 commitments (`sha256-binius`):** `ProofSystem = "binius64"` is
+  strictly coupled with `CommitmentScheme = "sha256-binius"` in `PublicParams.Validate()`. Note commitments use a
+  97-byte domain-separated SHA-256 preimage (`0x11` tag) and type commitments use a 65-byte preimage (`0x12` tag),
+  both strictly outside the protocol's forbidden transcript/Merkle length set $L_\Pi$ (ePrint 2026/3591 Cor. 56).
+  `ActionCircuit` enforces 128-bit carry-propagating unsigned value conservation (`IAdd64` + `PublicValueDelta`),
+  strict output non-zero (`OutValues[j] != 0`), `MaxBits` range checks, and 256-bit `ActionHash` binding.
+- **Hardware acceleration & pure-Go fallback:** Uses Go Plan 9 assembly for `GF(2^128)` (`PCLMULQDQ` on `amd64`,
+  `VPMULL` on `arm64`) and 4-lane SHA-256 compression (`CPUID`-guarded SHA-NI on `amd64`, 2-lane interleaved NEON
+  `SHA256H`/`SHA256H2` on `arm64`), with bit-exact portable Go fallbacks selectable via `-tags purego`.
+- **Measured Apple M1 Max performance (`CGO_ENABLED=0`, `arm64` asm, 2×2 transfer, rate 1/8, 128-bit security):**
+  - Proof size: **208,400 B (203.5 KiB)**
+  - Single-threaded prove: **80.1 ms/op** (`13.30 proofs/s` at `W=1`); verify: **5.11 ms/op**
+  - Concurrent proving throughput: `W=2`: **25.45 proofs/s**, `W=4`: **49.78 proofs/s**, `W=8`: **89.80 proofs/s**
+- **Cross-language wire parity:** Byte-for-byte compatible with the audited Rust Gate-2B `binius64` implementation
+  (verified bidirectionally: Rust proves → Go verifies, and Go proves → Rust verifies).
+
+```go
+p, err := setup.GeneratePublicParams(setup.GenerateOptions{
+    ProofSystem:              setup.ProofSystemBinius64,
+    CommitmentScheme:         setup.CommitmentSHA256Binius,
+    WHIRLogInvRate:           3, // rate 1/8, 128-bit FRI query security
+    MaxBits:                  64,
+    PQIdemixIssuerPublicKeys: pqKeys,
+})
 ```
 
 ### HyperPlonk and WHIR Engineering Optimizations

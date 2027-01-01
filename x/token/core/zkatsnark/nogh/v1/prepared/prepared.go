@@ -18,6 +18,7 @@ import (
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/backend"
+	biniusaction "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/binius64"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
 )
@@ -32,6 +33,7 @@ type Params struct {
 	backend     backend.ProofSystemBackend
 	plonkSRS    *backend.UniversalSRS // non-nil iff pp.ProofSystem == "plonk"
 	migrationCS constraint.ConstraintSystem
+	biniusCache *biniusaction.ArityCache // non-nil iff pp.ProofSystem == "binius64"
 }
 
 // PP returns the underlying public parameters.
@@ -55,6 +57,16 @@ func (b *Params) MigrationCS() constraint.ConstraintSystem { return b.migrationC
 func NewParams(p *pp.PublicParams) (*Params, error) {
 	if p == nil {
 		return nil, errors.New("prepared: public parameters must not be nil")
+	}
+	if p.ProofSystem == setup.ProofSystemBinius64 {
+		if err := p.Validate(); err != nil {
+			return nil, errors.Wrapf(err, "prepared: invalid binius64 public parameters")
+		}
+
+		return &Params{
+			pp:          p,
+			biniusCache: biniusaction.NewArityCache(defaultMaxActionVerifierCacheEntries),
+		}, nil
 	}
 	b, err := backend.NewProofSystemBackendWithOptions(p.ProofSystem, p.Curve, backend.BackendOptions{
 		WHIRLogInvRate: p.WHIRLogInvRate,
@@ -156,9 +168,46 @@ type Verifier struct {
 	actionCache *actionVerifierCache
 }
 
+// BiniusBundle returns (building and caching on demand) the pure-Go Binius64+1
+// ActionCircuit bundle for (snarkIn, out).
+func (b *Params) BiniusBundle(snarkIn, out int) (*biniusaction.Bundle, error) {
+	if b == nil || b.biniusCache == nil {
+		return nil, errors.New("prepared: binius64 cache not initialized")
+	}
+	logInvRate := b.pp.WHIRLogInvRate
+	if logInvRate == 0 {
+		logInvRate = biniusaction.DefaultLogInvRate
+	}
+
+	return b.biniusCache.GetOrBuild(biniusaction.ArityKey{
+		SnarkIn:      snarkIn,
+		Out:          out,
+		MaxBits:      b.pp.MaxBits,
+		LogInvRate:   logInvRate,
+		SecurityBits: biniusaction.DefaultSecurityBits,
+	})
+}
+
 // HasActionVerifyingKey reports whether the verifying key for
 // ActionCircuit(snarkIn, migIn, out) is already compiled and cached.
 func (v *Verifier) HasActionVerifyingKey(snarkIn, migIn, out int) bool {
+	if v.pp != nil && v.pp.ProofSystem == setup.ProofSystemBinius64 {
+		if migIn != 0 || v.biniusCache == nil {
+			return false
+		}
+		logInvRate := v.pp.WHIRLogInvRate
+		if logInvRate == 0 {
+			logInvRate = biniusaction.DefaultLogInvRate
+		}
+
+		return v.biniusCache.Has(biniusaction.ArityKey{
+			SnarkIn:      snarkIn,
+			Out:          out,
+			MaxBits:      v.pp.MaxBits,
+			LogInvRate:   logInvRate,
+			SecurityBits: biniusaction.DefaultSecurityBits,
+		})
+	}
 	key := actionArityKey{snarkIn: snarkIn, migIn: migIn, out: out}
 	v.actionCache.mu.RLock()
 	entry, ok := v.actionCache.entries[key]
@@ -261,7 +310,7 @@ func NewVerifier(p *pp.PublicParams) (*Verifier, error) {
 
 // NewVerifierFrom builds a Verifier over an already-prepared Params.
 func NewVerifierFrom(base *Params) (*Verifier, error) {
-	if base == nil || base.pp == nil || base.backend == nil {
+	if base == nil || base.pp == nil || (base.backend == nil && base.biniusCache == nil) {
 		return nil, errors.New("prepared: base params must not be nil")
 	}
 
@@ -270,14 +319,16 @@ func NewVerifierFrom(base *Params) (*Verifier, error) {
 		actionCache: newActionVerifierCache(),
 	}
 
-	vkMigration, err := loadVerifyingKey(base, setup.CircuitMigration)
-	switch {
-	case errors.Is(err, setup.ErrMissingKey):
-		// No migration verifying key configured.
-	case err != nil:
-		return nil, errors.Wrapf(err, "prepared: loading migration verifying key")
-	default:
-		v.vkMigration = vkMigration
+	if base.backend != nil {
+		vkMigration, err := loadVerifyingKey(base, setup.CircuitMigration)
+		switch {
+		case errors.Is(err, setup.ErrMissingKey):
+			// No migration verifying key configured.
+		case err != nil:
+			return nil, errors.Wrapf(err, "prepared: loading migration verifying key")
+		default:
+			v.vkMigration = vkMigration
+		}
 	}
 
 	return v, nil
@@ -362,7 +413,7 @@ func NewProver(p *pp.PublicParams) (*Prover, error) {
 
 // NewProverFrom builds a Prover over an already-prepared Params.
 func NewProverFrom(base *Params) (*Prover, error) {
-	if base == nil || base.pp == nil || base.backend == nil {
+	if base == nil || base.pp == nil || (base.backend == nil && base.biniusCache == nil) {
 		return nil, errors.New("prepared: base params must not be nil")
 	}
 
@@ -414,6 +465,9 @@ func compileMigration(p *pp.PublicParams) (constraint.ConstraintSystem, error) {
 }
 
 func loadVerifyingKey(base *Params, name setup.CircuitName) (*backend.VerifyingKey, error) {
+	if base.backend == nil {
+		return nil, errors.New("prepared: backend is nil")
+	}
 	raw, err := setup.LoadVerifyingKeyBytes(base.pp, name)
 	if err != nil {
 		return nil, err
@@ -423,6 +477,9 @@ func loadVerifyingKey(base *Params, name setup.CircuitName) (*backend.VerifyingK
 }
 
 func loadProvingKey(base *Params, name setup.CircuitName) (*backend.ProvingKey, error) {
+	if base.backend == nil {
+		return nil, errors.New("prepared: backend is nil")
+	}
 	raw, err := setup.LoadProvingKeyBytes(base.pp, name)
 	if err != nil {
 		return nil, err

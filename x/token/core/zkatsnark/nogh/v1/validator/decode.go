@@ -61,6 +61,22 @@ func decodeScalar(curve ecc.ID, b []byte) (*big.Int, error) {
 	return v, nil
 }
 
+// decodeRandomness validates randomness bytes according to scheme: raw 32 bytes
+// for raw-32 schemes (sha256-binius), or a canonical scalar field element
+// strictly below the curve's scalar modulus for all other schemes.
+func decodeRandomness(curve ecc.ID, scheme string, b []byte) error {
+	if params.IsRaw32CommitmentScheme(scheme) {
+		if len(b) != params.HashCommitmentByteLen {
+			return errors.Wrapf(ErrInvalidEncoding, "expected %d bytes, got %d", params.HashCommitmentByteLen, len(b))
+		}
+
+		return nil
+	}
+	_, err := decodeScalar(curve, b)
+
+	return err
+}
+
 // decodeCommitment decodes a wire commitment according to scheme: a 32-byte
 // canonical scalar for hash schemes, or a 64-byte on-curve twisted Edwards
 // point X || Y for "pedersen".
@@ -76,6 +92,13 @@ func decodeCommitment(curve ecc.ID, scheme string, b []byte) (*big.Int, *big.Int
 		}
 
 		return x, y, nil
+	}
+	if params.IsRaw32CommitmentScheme(scheme) {
+		if len(b) != params.HashCommitmentByteLen {
+			return nil, nil, errors.Wrapf(ErrInvalidEncoding, "expected %d bytes, got %d", params.HashCommitmentByteLen, len(b))
+		}
+
+		return new(big.Int).SetBytes(b), nil, nil
 	}
 	v, err := decodeScalar(curve, b)
 	if err != nil {
