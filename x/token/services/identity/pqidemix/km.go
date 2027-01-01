@@ -536,9 +536,13 @@ func (k *KeyManager) Identity(ctx context.Context, auditInfo []byte) (*idriver.I
 		NymRH:      comRH.Nym,
 		Pres:       pres,
 	}
-	aiRaw, signerInfoRaw, err := marshalIdentityInfosCanonical(ai, si)
+	aiRaw, err := ai.Bytes()
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to serialize the audit/signer info")
+		return nil, errors.Wrap(err, "failed to serialize the audit info")
+	}
+	signerInfoRaw, err := marshalSignerInfoCanonical(si)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to serialize the signer info")
 	}
 
 	var sigCtxBuf [ctxSigLen]byte

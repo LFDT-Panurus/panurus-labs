@@ -664,15 +664,25 @@ func TestMalformedInputs(t *testing.T) {
 	_, err = NewDeserializer([]byte("short"))
 	require.Error(t, err)
 
-	// unknown field in audit info
+	// unknown field in legacy JSON audit info
 	var m map[string]any
 	d, err := w.km.Identity(ctx, nil)
 	require.NoError(t, err)
-	require.NoError(t, json.Unmarshal(d.AuditInfo, &m))
+	// Binary AuditInfo must stay below Panurus's 50,000-byte MaxAuditInfoLength.
+	require.LessOrEqual(t, len(d.AuditInfo), 50000)
+	ai, err := DeserializeAuditInfo(d.AuditInfo)
+	require.NoError(t, err)
+	jsonAI, err := json.Marshal(ai)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(jsonAI, &m))
 	m["extra"] = 1
 	raw, err := json.Marshal(m)
 	require.NoError(t, err)
 	_, err = DeserializeAuditInfo(raw)
+	require.Error(t, err)
+
+	// truncated binary audit info is rejected
+	_, err = DeserializeAuditInfo(d.AuditInfo[:len(d.AuditInfo)-1])
 	require.Error(t, err)
 }
 
@@ -791,11 +801,9 @@ func TestMarshalCanonicalMatchesJSONMarshal(t *testing.T) {
 
 	ai, err := DeserializeAuditInfo(desc.AuditInfo)
 	require.NoError(t, err)
-	wantAI, err := json.Marshal(ai)
+	gotAI, err := ai.Bytes()
 	require.NoError(t, err)
-	gotAI, err := marshalAuditInfoCanonical(ai)
-	require.NoError(t, err)
-	assert.Equal(t, wantAI, gotAI)
+	assert.Equal(t, desc.AuditInfo, gotAI)
 
 	si, err := decodeSignerInfo(desc.SignerInfo)
 	require.NoError(t, err)

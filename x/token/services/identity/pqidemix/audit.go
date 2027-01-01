@@ -9,6 +9,7 @@ package pqidemix
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"runtime"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/anoncreds"
@@ -22,9 +23,14 @@ const (
 	AuditInfoVersionV1 = 1
 
 	// maxAuditInfoLen bounds the size of an audit info before parsing it: the
-	// base64 encoded presentation, openings, and EPK take ~65-72 KB for Profile128.
+	// binary encoding is ~43 KB (under Panurus's 50,000-byte MaxAuditInfoLength)
+	// and legacy base64-JSON encoding is ~57-72 KB for Profile128.
 	maxAuditInfoLen = 1 << 17
+
+	auditInfoBinaryHeaderLen = 4 + 4 + 1 + 1 // magic + version + profile_id + ephem_alg_id
 )
+
+var auditInfoBinaryMagic = [4]byte{'P', 'Q', 'A', 'I'}
 
 // AuditInfo lets an auditor learn the enrollment id and the revocation handle
 // behind a pseudonym nymEID, and check them.
@@ -60,9 +66,157 @@ type AuditInfo struct {
 	Pres []byte `json:"pres"`
 }
 
-// Bytes serializes the audit info.
+// Bytes serializes the audit info in the compact canonical binary format
+// (~43 KB for Profile128, staying below Panurus's 50,000-byte audit info limit).
 func (a *AuditInfo) Bytes() ([]byte, error) {
-	return marshalAuditInfoCanonical(a)
+	return marshalAuditInfoBinary(a)
+}
+
+func marshalAuditInfoBinary(a *AuditInfo) ([]byte, error) {
+	if a == nil {
+		return nil, errors.New("nil audit info")
+	}
+	if a.Version < 0 || a.Version > 0xffffffff {
+		return nil, errors.Errorf("invalid audit info version [%d]", a.Version)
+	}
+	total := auditInfoBinaryHeaderLen + 8*4 +
+		len(a.EID) + len(a.RH) +
+		len(a.NymEID) + len(a.NymRH) +
+		len(a.OpeningEID) + len(a.OpeningRH) +
+		len(a.EPK) + len(a.Pres)
+	if total > maxAuditInfoLen {
+		return nil, errors.Errorf("audit info too large [%d]", total)
+	}
+	dst := make([]byte, 0, total)
+	dst = append(dst, auditInfoBinaryMagic[:]...)
+	dst = binary.BigEndian.AppendUint32(dst, uint32(a.Version))
+	dst = append(dst, a.ProfileID, a.EphemAlgID)
+	dst = appendLenPrefixedString(dst, a.EID)
+	dst = appendLenPrefixedString(dst, a.RH)
+	dst = appendLenPrefixedBytes(dst, a.NymEID)
+	dst = appendLenPrefixedBytes(dst, a.NymRH)
+	dst = appendLenPrefixedBytes(dst, a.OpeningEID)
+	dst = appendLenPrefixedBytes(dst, a.OpeningRH)
+	dst = appendLenPrefixedBytes(dst, a.EPK)
+	dst = appendLenPrefixedBytes(dst, a.Pres)
+
+	return dst, nil
+}
+
+func appendLenPrefixedBytes(dst, b []byte) []byte {
+	dst = binary.BigEndian.AppendUint32(dst, uint32(len(b))) //nolint:gosec // caller bounds total <= maxAuditInfoLen
+
+	return append(dst, b...)
+}
+
+func appendLenPrefixedString(dst []byte, s string) []byte {
+	dst = binary.BigEndian.AppendUint32(dst, uint32(len(s))) //nolint:gosec // caller bounds total <= maxAuditInfoLen
+
+	return append(dst, s...)
+}
+
+func isAuditInfoBinary(raw []byte) bool {
+	return len(raw) >= 4 &&
+		raw[0] == auditInfoBinaryMagic[0] &&
+		raw[1] == auditInfoBinaryMagic[1] &&
+		raw[2] == auditInfoBinaryMagic[2] &&
+		raw[3] == auditInfoBinaryMagic[3]
+}
+
+func unmarshalAuditInfoBinaryInto(raw []byte, a *AuditInfo, scratch []byte) error {
+	if len(raw) < auditInfoBinaryHeaderLen {
+		return errors.New("truncated binary audit info header")
+	}
+	a.Version = int(binary.BigEndian.Uint32(raw[4:8]))
+	a.ProfileID = raw[8]
+	a.EphemAlgID = raw[9]
+
+	off := auditInfoBinaryHeaderLen
+	scratchUsed := 0
+	readField := func() ([]byte, error) {
+		if len(raw)-off < 4 {
+			return nil, errors.New("truncated binary audit info field length")
+		}
+		n := int(binary.BigEndian.Uint32(raw[off : off+4]))
+		off += 4
+		if n < 0 || n > len(raw)-off {
+			return nil, errors.New("truncated binary audit info field payload")
+		}
+		src := raw[off : off+n]
+		off += n
+
+		return src, nil
+	}
+	copyInto := func(src []byte) []byte {
+		if len(src) == 0 {
+			return []byte{}
+		}
+		if scratch != nil && scratchUsed+len(src) <= len(scratch) {
+			dst := scratch[scratchUsed : scratchUsed+len(src)]
+			copy(dst, src)
+			scratchUsed += len(src)
+
+			return dst
+		}
+
+		return bytes.Clone(src)
+	}
+
+	var err error
+	var f []byte
+	fail := func(err error) error {
+		if scratchUsed > 0 {
+			wipeBytes(scratch[:scratchUsed])
+		}
+
+		return err
+	}
+
+	if f, err = readField(); err != nil {
+		return fail(err)
+	}
+	a.EID = string(f)
+
+	if f, err = readField(); err != nil {
+		return fail(err)
+	}
+	a.RH = string(f)
+
+	if f, err = readField(); err != nil {
+		return fail(err)
+	}
+	a.NymEID = copyInto(f)
+
+	if f, err = readField(); err != nil {
+		return fail(err)
+	}
+	a.NymRH = copyInto(f)
+
+	if f, err = readField(); err != nil {
+		return fail(err)
+	}
+	a.OpeningEID = copyInto(f)
+
+	if f, err = readField(); err != nil {
+		return fail(err)
+	}
+	a.OpeningRH = copyInto(f)
+
+	if f, err = readField(); err != nil {
+		return fail(err)
+	}
+	a.EPK = copyInto(f)
+
+	if f, err = readField(); err != nil {
+		return fail(err)
+	}
+	a.Pres = copyInto(f)
+
+	if off != len(raw) {
+		return fail(errors.New("trailing bytes in binary audit info"))
+	}
+
+	return nil
 }
 
 // EnrollmentID returns the enrollment id.
@@ -96,8 +250,14 @@ func deserializeAuditInfoInto(raw []byte, a *AuditInfo, scratch []byte) error {
 	if len(raw) == 0 || len(raw) > maxAuditInfoLen {
 		return errors.Errorf("invalid audit info length [%d]", len(raw))
 	}
-	if err := unmarshalAuditInfoCanonicalInto(raw, a, scratch); err != nil {
-		return errors.Wrap(err, "failed to unmarshal audit info")
+	if isAuditInfoBinary(raw) {
+		if err := unmarshalAuditInfoBinaryInto(raw, a, scratch); err != nil {
+			return errors.Wrap(err, "failed to unmarshal audit info")
+		}
+	} else {
+		if err := unmarshalAuditInfoCanonicalInto(raw, a, scratch); err != nil {
+			return errors.Wrap(err, "failed to unmarshal audit info")
+		}
 	}
 	if a.Version != AuditInfoVersionV1 {
 		return errors.Errorf("unsupported audit info version [%d]", a.Version)
