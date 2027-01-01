@@ -164,7 +164,7 @@ func (c *wrappedProverChannel) commitRound(round int, constituents [][]field.B12
 	if err != nil {
 		clear(msg)
 		clear(mask)
-		clear(cw)
+		field.PutB128Buf(cw)
 		return err
 	}
 	c.roundMsgs[round] = msg
@@ -179,9 +179,13 @@ func (c *wrappedProverChannel) wipeRounds() {
 	for r := range 2 {
 		clear(c.roundMsgs[r])
 		clear(c.roundMasks[r])
-		clear(c.roundCodewords[r])
+		if c.roundCodewords[r] != nil {
+			field.PutB128Buf(c.roundCodewords[r])
+			c.roundCodewords[r] = nil
+		}
 		if c.roundTrees[r] != nil {
 			c.roundTrees[r].Wipe()
+			c.roundTrees[r] = nil
 		}
 	}
 }

@@ -254,3 +254,29 @@ func MulAddTriple(eq, a, b, c []B128) B128 {
 	}
 	return mulAddTriple(eq, a, b, c)
 }
+
+// EqIndStep performs one tensor expansion step: for i in 0..len(src),
+// v := src[i]*r; dst[i] = v; src[i] ^= v.
+// Panics if len(dst) != len(src).
+func EqIndStep(dst, src []B128, r B128) {
+	if len(dst) != len(src) {
+		panic("binius64/field: EqIndStep mismatched slice lengths")
+	}
+	if len(src) == 0 {
+		return
+	}
+	eqIndStep(dst, src, r)
+}
+
+// FRIFoldLayer folds one contiguous FRI layer: for i in 0..len(dst),
+// u := src[2*i]; v := src[2*i+1] ^ u; u ^= v*tw[i]; dst[i] = u ^ (v ^ u)*r.
+// Panics if len(src) != 2*len(dst) or len(tw) < len(dst).
+func FRIFoldLayer(dst, src, tw []B128, r B128) {
+	if len(src) != 2*len(dst) || len(tw) < len(dst) {
+		panic("binius64/field: FRIFoldLayer mismatched slice lengths")
+	}
+	if len(dst) == 0 {
+		return
+	}
+	friFoldLayer(dst, src, tw[:len(dst)], r)
+}

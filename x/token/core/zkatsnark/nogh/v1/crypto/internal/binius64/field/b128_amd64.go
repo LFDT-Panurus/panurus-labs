@@ -9,7 +9,7 @@ import "golang.org/x/sys/cpu"
 
 var (
 	usePCLMUL     = cpu.X86.HasPCLMULQDQ && cpu.X86.HasSSE41
-	useVPCLMULQDQ = usePCLMUL && cpu.X86.HasAVX512F && cpu.X86.HasAVX512VL && hasVPCLMULQDQ()
+	useVPCLMULQDQ = usePCLMUL && cpu.X86.HasAVX512F && cpu.X86.HasAVX512BW && cpu.X86.HasAVX512VL && hasVPCLMULQDQ()
 )
 
 //go:noescape
@@ -115,6 +115,22 @@ func mulAddTriple(eq, a, b, c []B128) B128 {
 	return mulAddTripleGeneric(eq, a, b, c)
 }
 
+func eqIndStep(dst, src []B128, r B128) {
+	if useVPCLMULQDQ && len(src) >= 4 {
+		eqIndStepAVX512(dst, src, r)
+		return
+	}
+	eqIndStepGeneric(dst, src, r)
+}
+
+func friFoldLayer(dst, src, tw []B128, r B128) {
+	if useVPCLMULQDQ && len(dst) >= 4 {
+		friFoldLayerAVX512(dst, src, tw, r)
+		return
+	}
+	friFoldLayerGeneric(dst, src, tw, r)
+}
+
 //go:noescape
 func mulB128Asm(a, b B128) B128
 
@@ -162,3 +178,9 @@ func sumcheckDeg2AVX512(res *[3]B128, fLo, fHi, gLo, gHi []B128)
 
 //go:noescape
 func mulAddTripleAVX512(eq, a, b, c []B128) B128
+
+//go:noescape
+func eqIndStepAVX512(dst, src []B128, r B128)
+
+//go:noescape
+func friFoldLayerAVX512(dst, src, tw []B128, r B128)

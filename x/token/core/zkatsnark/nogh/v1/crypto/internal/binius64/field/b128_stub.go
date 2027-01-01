@@ -17,3 +17,7 @@ func sumcheckDeg2(fLo, fHi, gLo, gHi []B128) (B128, B128, B128) {
 	return sumcheckDeg2Generic(fLo, fHi, gLo, gHi)
 }
 func mulAddTriple(eq, a, b, c []B128) B128 { return mulAddTripleGeneric(eq, a, b, c) }
+func eqIndStep(dst, src []B128, r B128)    { eqIndStepGeneric(dst, src, r) }
+func friFoldLayer(dst, src, tw []B128, r B128) {
+	friFoldLayerGeneric(dst, src, tw, r)
+}

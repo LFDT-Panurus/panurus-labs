@@ -140,3 +140,20 @@ func mulAddTripleGeneric(eq, a, b, c []B128) B128 {
 	}
 	return acc
 }
+
+func eqIndStepGeneric(dst, src []B128, r B128) {
+	for i := range src {
+		v := src[i].Mul(r)
+		dst[i] = v
+		src[i] = src[i].Add(v)
+	}
+}
+
+func friFoldLayerGeneric(dst, src, tw []B128, r B128) {
+	for i := range dst {
+		u := src[2*i]
+		v := src[2*i+1].Add(u)
+		u = u.Add(v.Mul(tw[i]))
+		dst[i] = u.Add(v.Add(u).Mul(r))
+	}
+}

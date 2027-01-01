@@ -9,6 +9,14 @@ import "golang.org/x/sys/cpu"
 
 var useARM64SHA2 = cpu.ARM64.HasSHA2
 
+func hasAVX512SHA256() bool {
+	return false
+}
+
+func compressBlocks16SoA(states *[8][16]uint32, blocks *[16][16]uint32) {
+	compressBlocks16SoAGeneric(states, blocks)
+}
+
 func compressBlock(state *[8]uint32, block *[64]byte) {
 	if useARM64SHA2 {
 		sha256BlockARM64(state, block, &sha256K[0])

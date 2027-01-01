@@ -152,7 +152,6 @@ type wrappedChannel struct {
 	// Public wire table (constants | inout | alive derived | 0-pad) + all derived values for PublicValue.
 	public         []field.B128
 	derivedVals    []field.B128
-	constMap       map[field.B128]uint32
 	inoutAlloc     uint32
 	derivedAlloc   uint32
 	precommitAlloc uint32
@@ -201,18 +200,11 @@ func (w *wrappedChannel) PublicValue(e inner.SymElem) (field.B128, error) {
 	return field.Zero, errors.New("binius64/spartan: PublicValue called on private/precommit wire")
 }
 
-func (w *wrappedChannel) internConst(v field.B128) inner.Wire {
-	if id, ok := w.constMap[v]; ok {
-		return inner.Wire{Kind: inner.WireConstant, ID: id}
+func (w *wrappedChannel) elemPublicVal(e inner.SymElem) (field.B128, bool) {
+	if !e.IsWire {
+		return e.Val, true
 	}
-	panic("binius64/spartan: runtime constant missing from compiled C_0^out constant table")
-}
-
-func (w *wrappedChannel) toWire(e inner.SymElem) inner.Wire {
-	if e.IsWire {
-		return e.Wire
-	}
-	return w.internConst(e.Val)
+	return w.wireVal(e.Wire)
 }
 
 func (w *wrappedChannel) allocInOut(val field.B128) inner.SymElem {
@@ -250,11 +242,9 @@ func (w *wrappedChannel) Add(a, b inner.SymElem) inner.SymElem {
 	if !a.IsWire && !b.IsWire {
 		return inner.ConstElem(a.Val.Add(b.Val))
 	}
-	wa := w.toWire(a)
-	wb := w.toWire(b)
-	if wa.Kind.IsPublic() && wb.Kind.IsPublic() {
-		va, _ := w.wireVal(wa)
-		vb, _ := w.wireVal(wb)
+	va, aPub := w.elemPublicVal(a)
+	vb, bPub := w.elemPublicVal(b)
+	if aPub && bPub {
 		return w.allocDerived(va.Add(vb))
 	}
 	return w.allocPrivate()
@@ -267,11 +257,9 @@ func (w *wrappedChannel) Mul(a, b inner.SymElem) inner.SymElem {
 	if (!a.IsWire && a.Val.IsZero()) || (!b.IsWire && b.Val.IsZero()) {
 		return inner.ConstElem(field.Zero)
 	}
-	wa := w.toWire(a)
-	wb := w.toWire(b)
-	if wa.Kind.IsPublic() && wb.Kind.IsPublic() {
-		va, _ := w.wireVal(wa)
-		vb, _ := w.wireVal(wb)
+	va, aPub := w.elemPublicVal(a)
+	vb, bPub := w.elemPublicVal(b)
+	if aPub && bPub {
 		return w.allocDerived(va.Mul(vb))
 	}
 	return w.allocPrivate()
@@ -395,18 +383,13 @@ func (v *ZKVerifier) Verify(inout []uint64, proofBytes []byte) error {
 	}
 
 	// 3. Initialize ZKWrappedVerifierChannel (precommit oracle is 1st of Round 0).
-	constMap := make(map[field.B128]uint32, len(v.Outer.Constants))
 	public := make([]field.B128, v.Outer.NPublic)
-	for i, c := range v.Outer.Constants {
-		constMap[c] = uint32(i)
-		public[i] = c
-	}
+	copy(public, v.Outer.Constants)
 	wc := &wrappedChannel{
 		v:           v,
 		vt:          vt,
 		public:      public,
 		derivedVals: make([]field.B128, 0, len(v.Outer.DerivedToPub)),
-		constMap:    constMap,
 		relations:   make([]queuedRelation, 0, 4),
 	}
 

@@ -665,3 +665,104 @@ done:
 	LEAQ	ret_Lo+96(FP), R8
 	MOVOU	X8, (R8)
 	RET
+
+// func eqIndStepAVX512(dst, src []B128, r B128)
+TEXT ·eqIndStepAVX512(SB), NOSPLIT, $0-64
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), CX
+	MOVQ	src_base+24(FP), SI
+	LEAQ	r_Lo+48(FP), R8
+	VBROADCASTI32X4 (R8), Z7
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	tail
+loop4:
+	VMOVDQU64 (SI), Z0
+	MUL_B128_ZMM(Z0, Z7, Z2, Z3, Z4, Z5, Z6, Z15)
+	VMOVDQU64 Z2, (DI)
+	VPXORQ	Z2, Z0, Z0
+	VMOVDQU64 Z0, (SI)
+	ADDQ	$64, DI
+	ADDQ	$64, SI
+	DECQ	R9
+	JNZ	loop4
+tail:
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVOU	(R8), X7
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+tloop:
+	MOVOU	(SI), X0
+	MUL_B128(X0, X7, X2, X3, X4, X5, X6, X15)
+	MOVOU	X2, (DI)
+	PXOR	X2, X0
+	MOVOU	X0, (SI)
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	DECQ	CX
+	JNZ	tloop
+done:
+	RET
+
+// func friFoldLayerAVX512(dst, src, tw []B128, r B128)
+TEXT ·friFoldLayerAVX512(SB), NOSPLIT, $0-88
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), CX
+	MOVQ	src_base+24(FP), SI
+	MOVQ	tw_base+48(FP), DX
+	LEAQ	r_Lo+72(FP), R8
+	VBROADCASTI32X4 (R8), Z7
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	tail
+loop4:
+	VMOVDQU64 0(SI), Z0
+	VMOVDQU64 64(SI), Z1
+	VSHUFI64X2 $0x88, Z1, Z0, Z8   // Z8 = [u0, u1, u2, u3]
+	VSHUFI64X2 $0xDD, Z1, Z0, Z9   // Z9 = [hi0, hi1, hi2, hi3]
+	VPXORQ	Z8, Z9, Z9             // Z9 = v = hi ^ u
+	VMOVDQU64 (DX), Z1             // Z1 = tw[i..i+3]
+	MUL_B128_ZMM(Z9, Z1, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z8, Z8             // Z8 = u' = u ^ (v * tw)
+	VPXORQ	Z8, Z9, Z9             // Z9 = v ^ u'
+	MUL_B128_ZMM(Z9, Z7, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z8, Z8             // Z8 = u' ^ (v ^ u') * r
+	VMOVDQU64 Z8, (DI)
+	ADDQ	$64, DI
+	ADDQ	$128, SI
+	ADDQ	$64, DX
+	DECQ	R9
+	JNZ	loop4
+tail:
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVOU	(R8), X7
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+tloop:
+	MOVOU	0(SI), X8
+	MOVOU	16(SI), X9
+	PXOR	X8, X9
+	MOVOU	(DX), X1
+	MUL_B128(X9, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X8
+	PXOR	X8, X9
+	MUL_B128(X9, X7, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X8
+	MOVOU	X8, (DI)
+	ADDQ	$16, DI
+	ADDQ	$32, SI
+	ADDQ	$16, DX
+	DECQ	CX
+	JNZ	tloop
+done:
+	RET

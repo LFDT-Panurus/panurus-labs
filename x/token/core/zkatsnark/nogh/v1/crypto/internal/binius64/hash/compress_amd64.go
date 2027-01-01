@@ -7,10 +7,28 @@ package hash
 
 import "golang.org/x/sys/cpu"
 
-var useSHANI = hasSHANI() && cpu.X86.HasSSE41 && cpu.X86.HasSSSE3
+var (
+	useSHANI        = hasSHANI() && cpu.X86.HasSSE41 && cpu.X86.HasSSSE3
+	useAVX512SHA256 = cpu.X86.HasAVX512F
+)
+
+func hasAVX512SHA256() bool {
+	return useAVX512SHA256
+}
+
+func compressBlocks16SoA(states *[8][16]uint32, blocks *[16][16]uint32) {
+	if useAVX512SHA256 {
+		sha256Blocks16AVX512(states, blocks, &sha256K[0])
+		return
+	}
+	compressBlocks16SoAGeneric(states, blocks)
+}
 
 //go:noescape
 func hasSHANI() bool
+
+//go:noescape
+func sha256Blocks16AVX512(states *[8][16]uint32, blocks *[16][16]uint32, k *uint32)
 
 func compressBlock(state *[8]uint32, block *[64]byte) {
 	if useSHANI {

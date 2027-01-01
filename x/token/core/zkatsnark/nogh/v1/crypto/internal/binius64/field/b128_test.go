@@ -165,3 +165,36 @@ func TestSumcheckDeg2AndMulAddTripleParity(t *testing.T) {
 		require.Equal(t, wantT, gotT, "n=%d triple", n)
 	}
 }
+
+func TestEqIndStepAndFRIFoldLayerParity(t *testing.T) {
+	rng := rand.New(rand.NewPCG(77, 88))
+	for _, n := range []int{0, 1, 2, 3, 4, 5, 7, 8, 13, 16, 33} {
+		src := make([]B128, n)
+		srcRef := make([]B128, n)
+		dst := make([]B128, n)
+		dstRef := make([]B128, n)
+		for i := range n {
+			v := B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+			src[i], srcRef[i] = v, v
+		}
+		r := B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+		EqIndStep(dst, src, r)
+		eqIndStepGeneric(dstRef, srcRef, r)
+		assert.Equal(t, dstRef, dst, "EqIndStep dst n=%d", n)
+		assert.Equal(t, srcRef, src, "EqIndStep src n=%d", n)
+
+		friSrc := make([]B128, 2*n)
+		tw := make([]B128, n)
+		friDst := make([]B128, n)
+		friDstRef := make([]B128, n)
+		for i := range friSrc {
+			friSrc[i] = B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+		}
+		for i := range tw {
+			tw[i] = B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+		}
+		FRIFoldLayer(friDst, friSrc, tw, r)
+		friFoldLayerGeneric(friDstRef, friSrc, tw, r)
+		assert.Equal(t, friDstRef, friDst, "FRIFoldLayer n=%d", n)
+	}
+}

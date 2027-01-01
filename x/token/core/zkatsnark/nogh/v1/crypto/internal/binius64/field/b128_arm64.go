@@ -78,6 +78,14 @@ func mulAddTriple(eq, a, b, c []B128) B128 {
 	return mulAddTripleGeneric(eq, a, b, c)
 }
 
+func eqIndStep(dst, src []B128, r B128) {
+	eqIndStepGeneric(dst, src, r)
+}
+
+func friFoldLayer(dst, src, tw []B128, r B128) {
+	friFoldLayerGeneric(dst, src, tw, r)
+}
+
 //go:noescape
 func mulB128Asm(a, b B128) B128
 

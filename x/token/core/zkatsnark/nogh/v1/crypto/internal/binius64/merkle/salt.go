@@ -7,6 +7,7 @@ package merkle
 
 import (
 	"encoding/binary"
+	"math/bits"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/field"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/hash"
@@ -87,4 +88,121 @@ func HashSaltedLeaf(salt [LeafSaltElems]field.B128, payload []field.B128) [32]by
 		binary.BigEndian.PutUint32(out[4*i:4*(i+1)], state[i])
 	}
 	return out
+}
+
+// saltedLeafBaseWords precomputes the 13 constant big-endian message words W[0..12]
+// (leafSaltDomain[0:23] || seed[0:29]) and the 3-byte prefix of W[13] (seed[29:32])
+// shared across all leaves in a tree.
+type saltedLeafBaseWords struct {
+	w         [13]uint32
+	w13Prefix uint32
+}
+
+func newSaltedLeafBaseWords(seed [32]byte) saltedLeafBaseWords {
+	var blk [56]byte
+	copy(blk[0:23], leafSaltDomain)
+	copy(blk[23:55], seed[:])
+	var b saltedLeafBaseWords
+	for w := range 13 {
+		b.w[w] = binary.BigEndian.Uint32(blk[4*w : 4*(w+1)])
+	}
+	b.w13Prefix = (uint32(seed[29]) << 24) | (uint32(seed[30]) << 16) | (uint32(seed[31]) << 8)
+	clear(blk[:])
+	return b
+}
+
+// hashSaltedLeaves16 derives 16 per-leaf salts and hashes 16 consecutive salted leaves
+// [baseLeafIdx, baseLeafIdx+16) in parallel using 16-way SoA SHA-256 compression.
+// data must have length >= 16 * leafSize.
+func hashSaltedLeaves16(dst *[16][32]byte, base *saltedLeafBaseWords, baseLeafIdx uint64, data []field.B128, leafSize int) {
+	var saltStates [8][16]uint32
+	var blk [16][16]uint32
+	defer func() {
+		clear(saltStates[:])
+		clear(blk[:])
+	}()
+
+	// 1. DeriveLeafSalt Block 0 for all 16 lanes.
+	for w := range 8 {
+		iv := hash.SHA256StdIV[w]
+		for lane := range 16 {
+			saltStates[w][lane] = iv
+		}
+	}
+	for w := range 13 {
+		bw := base.w[w]
+		for lane := range 16 {
+			blk[w][lane] = bw
+		}
+	}
+	for lane := range 16 {
+		idx := baseLeafIdx + uint64(lane)
+		blk[13][lane] = base.w13Prefix | uint32(idx&0xFF)
+		blk[14][lane] = (uint32(byte(idx>>8)) << 24) |
+			(uint32(byte(idx>>16)) << 16) |
+			(uint32(byte(idx>>24)) << 8) |
+			uint32(byte(idx>>32))
+		blk[15][lane] = (uint32(byte(idx>>40)) << 24) |
+			(uint32(byte(idx>>48)) << 16) |
+			(uint32(byte(idx>>56)) << 8) |
+			0x80
+	}
+	hash.CompressBlocks16SoA(&saltStates, &blk)
+
+	// 2. DeriveLeafSalt Block 1: 15 zero words + 63*8 = 504 bit length.
+	clear(blk[:15])
+	for lane := range 16 {
+		blk[15][lane] = 63 * 8
+	}
+	hash.CompressBlocks16SoA(&saltStates, &blk)
+
+	// 3. HashSaltedLeaf for all 16 lanes.
+	// Note: saltStates[0..7][lane] are already the exact big-endian uint32 words of the
+	// serialized 32-byte salt [salt0, salt1] because BE32(LE64(BE32(s0)||BE32(s1))) == (s0, s1).
+	var leafStates [8][16]uint32
+	for w := range 8 {
+		iv := hash.SHA256StdIV[w]
+		for lane := range 16 {
+			leafStates[w][lane] = iv
+		}
+		blk[w] = saltStates[w]
+	}
+	pos := 8
+	for e := range leafSize {
+		for lane := range 16 {
+			elem := data[lane*leafSize+e]
+			blk[pos][lane] = bits.ReverseBytes32(uint32(elem.Lo))
+			blk[pos+1][lane] = bits.ReverseBytes32(uint32(elem.Lo >> 32))
+			blk[pos+2][lane] = bits.ReverseBytes32(uint32(elem.Hi))
+			blk[pos+3][lane] = bits.ReverseBytes32(uint32(elem.Hi >> 32))
+		}
+		pos += 4
+		if pos == 16 {
+			hash.CompressBlocks16SoA(&leafStates, &blk)
+			pos = 0
+		}
+	}
+
+	// FIPS 180-4 padding: pos is always in {0, 4, 8, 12} (< 14), so padding always fits in one block.
+	totalBits := uint64(LeafSaltElems+leafSize) * 128
+	hiBits := uint32(totalBits >> 32)
+	loBits := uint32(totalBits)
+	for lane := range 16 {
+		blk[pos][lane] = 0x80000000
+	}
+	if pos+1 < 14 {
+		clear(blk[pos+1 : 14])
+	}
+	for lane := range 16 {
+		blk[14][lane] = hiBits
+		blk[15][lane] = loBits
+	}
+	hash.CompressBlocks16SoA(&leafStates, &blk)
+
+	for lane := range 16 {
+		d := &dst[lane]
+		for w := range 8 {
+			binary.BigEndian.PutUint32(d[4*w:4*(w+1)], leafStates[w][lane])
+		}
+	}
 }

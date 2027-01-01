@@ -98,6 +98,10 @@ func EqIndPartialEval(r []field.B128) []field.B128 {
 	out[0] = field.One
 	for k, rk := range r {
 		stride := 1 << uint(k)
+		if stride >= 4 {
+			field.EqIndStep(out[stride:2*stride], out[:stride], rk)
+			continue
+		}
 		for i := range stride {
 			v := out[i].Mul(rk)
 			out[i+stride] = v

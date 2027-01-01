@@ -12,3 +12,11 @@ func compressBlock(state *[8]uint32, block *[64]byte) {
 func compressBlocks4(states *[4][8]uint32, blocks *[4][64]byte) {
 	compressBlocks4Generic(states, blocks)
 }
+
+func hasAVX512SHA256() bool {
+	return false
+}
+
+func compressBlocks16SoA(states *[8][16]uint32, blocks *[16][16]uint32) {
+	compressBlocks16SoAGeneric(states, blocks)
+}

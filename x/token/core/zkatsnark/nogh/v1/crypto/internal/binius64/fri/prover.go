@@ -24,7 +24,7 @@ func EncodeMasked(dom *ntt.Domain, msg, mask []field.B128, logInvRate int) ([]fi
 	}
 	combLen := len(msg) * 2
 	fullLen := combLen << uint(logInvRate)
-	cw := make([]field.B128, fullLen)
+	cw := field.GetB128Buf(fullLen)
 	// Interleave (msg[i], mask[i]) into block 0, then replicate 2^logInvRate times.
 	for i := range msg {
 		cw[2*i] = msg[i]
@@ -34,6 +34,7 @@ func EncodeMasked(dom *ntt.Domain, msg, mask []field.B128, logInvRate int) ([]fi
 		copy(cw[rep*combLen:(rep+1)*combLen], cw[:combLen])
 	}
 	if err := dom.ForwardTransform(cw, logInvRate, 1); err != nil {
+		field.PutB128Buf(cw)
 		return nil, err
 	}
 	return cw, nil
@@ -101,6 +102,8 @@ func (p *FoldProver) ProcessRound(pt *hash.ProverTranscript, rng io.Reader) erro
 
 			tree, root, err := merkle.CommitSalted(p.curCodeword, exp.leafSize, rng)
 			if err != nil {
+				field.PutB128Buf(p.curCodeword)
+				p.curCodeword = nil
 				return err
 			}
 			pt.WriteMessage(root[:])
@@ -133,7 +136,7 @@ func (p *FoldProver) foldInputOracles() []field.B128 {
 	outerTensor := EqIndPartialEval(outerChals)
 
 	outLen := 1 << uint(p.params.IndexBits())
-	combined := make([]field.B128, outLen)
+	combined := field.GetB128Buf(outLen)
 	for i, spec := range p.params.InputOracles {
 		foldChals := make([]field.B128, 0, spec.LogBatchSize())
 		foldChals = append(foldChals, earlyChals[maxEarly-spec.LogEarlyBatchSize:]...)
@@ -144,31 +147,54 @@ func (p *FoldProver) foldInputOracles() []field.B128 {
 		nCosets := len(cw) / cosetSize
 		liftFactor := 1 << uint(spec.LogLift)
 		scalar := outerTensor[i]
-		cosetBuf := make([]field.B128, cosetSize)
+		eqFold := EqIndPartialEval(foldChals)
+		for j := range eqFold {
+			eqFold[j] = eqFold[j].Mul(scalar)
+		}
 		for c := range nCosets {
-			copy(cosetBuf, cw[c*cosetSize:(c+1)*cosetSize])
-			val := EvalMultilinearInPlace(cosetBuf, foldChals).Mul(scalar)
+			val := field.InnerProd(cw[c*cosetSize:(c+1)*cosetSize], eqFold)
 			base := c * liftFactor
 			for l := range liftFactor {
 				combined[base+l] = combined[base+l].Add(val)
 			}
 		}
-		clear(cosetBuf)
 	}
 	return combined
 }
 
-func (p *FoldProver) foldFRILayer(cw []field.B128, logLen int, roundChals []field.B128) []field.B128 {
+func (p *FoldProver) foldFRILayer(cw []field.B128, _ int, roundChals []field.B128) []field.B128 {
 	arity := len(roundChals)
-	cosetSize := 1 << uint(arity)
-	nCosets := len(cw) / cosetSize
-	out := make([]field.B128, nCosets)
-	cosetBuf := make([]field.B128, cosetSize)
-	defer clear(cosetBuf)
-	for c := range nCosets {
-		copy(cosetBuf, cw[c*cosetSize:(c+1)*cosetSize])
-		out[c] = FoldCoset(p.dom, logLen, uint64(c), roundChals, cosetBuf)
+	if arity == 0 {
+		out := make([]field.B128, len(cw))
+		copy(out, cw)
+		return out
 	}
+	// Each round k halves the contiguous codeword in lockstep with dom.Expanded[:half],
+	// matching FoldCoset across all cosets bit-for-bit using 4-wide AVX-512 VPCLMULQDQ.
+	half := len(cw) >> 1
+	bufA := field.GetB128Buf(half)
+	field.FRIFoldLayer(bufA, cw, p.dom.Expanded[:half], roundChals[0])
+	if arity == 1 {
+		return bufA
+	}
+	bufB := field.GetB128Buf(half >> 1)
+	if arity == 2 {
+		field.FRIFoldLayer(bufB, bufA, p.dom.Expanded[:half>>1], roundChals[1])
+		field.PutB128Buf(bufA)
+		return bufB
+	}
+	cur := bufA
+	nxt := bufB
+	for k := 1; k < arity; k++ {
+		half >>= 1
+		field.FRIFoldLayer(nxt[:half], cur[:2*half], p.dom.Expanded[:half], roundChals[k])
+		cur, nxt = nxt[:half], cur
+	}
+	// Copy final layer into a tightly-sized pooled slice and wipe+return both scratch buffers.
+	out := field.GetB128Buf(len(cur))
+	copy(out, cur)
+	field.PutB128Buf(bufA)
+	field.PutB128Buf(bufB)
 	return out
 }
 
@@ -216,12 +242,20 @@ func (p *FoldProver) FinishQueries(pt *hash.ProverTranscript) error {
 	return nil
 }
 
-// Wipe zeroes all secret salt seeds and tree layers held by FoldProver.
+// Wipe zeroes all secret salt seeds, tree layers, and folded codewords held by FoldProver,
+// returning pooled backing buffers.
 func (p *FoldProver) Wipe() {
-	for _, t := range p.roundTrees {
-		t.Wipe()
+	for i, t := range p.roundTrees {
+		if t != nil {
+			t.Wipe()
+			p.roundTrees[i] = nil
+		}
 	}
-	for _, cw := range p.roundCodewords {
-		clear(cw)
+	for i, cw := range p.roundCodewords {
+		if cw != nil {
+			field.PutB128Buf(cw)
+			p.roundCodewords[i] = nil
+		}
 	}
+	p.curCodeword = nil
 }

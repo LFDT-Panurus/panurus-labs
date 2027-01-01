@@ -6,6 +6,7 @@ package merkle
 import (
 	"encoding/hex"
 	"encoding/json"
+	"math/rand/v2"
 	"os"
 	"testing"
 
@@ -86,4 +87,28 @@ func FuzzVerifyCanonicalMultiproofNoPanic(f *testing.F) {
 		}
 		_, _ = VerifyCanonicalMultiproof(vt, root, d, ls, indices)
 	})
+}
+
+func TestHashSaltedLeaves16Parity(t *testing.T) {
+	rng := rand.New(rand.NewPCG(42, 99))
+	var seed [32]byte
+	for i := range seed {
+		seed[i] = byte(rng.Uint32())
+	}
+	base := newSaltedLeafBaseWords(seed)
+	for _, leafSize := range []int{1, 2, 3, 4, 8, 16, 32, 64} {
+		data := make([]field.B128, 16*leafSize)
+		for i := range data {
+			data[i] = field.B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+		}
+		for _, baseIdx := range []uint64{0, 16, 0x01020304050607F0} {
+			var got [16][32]byte
+			hashSaltedLeaves16(&got, &base, baseIdx, data, leafSize)
+			for lane := range 16 {
+				salt := DeriveLeafSalt(seed, baseIdx+uint64(lane))
+				want := HashSaltedLeaf(salt, data[lane*leafSize:(lane+1)*leafSize])
+				assert.Equal(t, want, got[lane], "leafSize=%d baseIdx=%x lane=%d", leafSize, baseIdx, lane)
+			}
+		}
+	}
 }

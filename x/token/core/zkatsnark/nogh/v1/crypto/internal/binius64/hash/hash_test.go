@@ -64,6 +64,21 @@ func TestHashAndChallengerRustKATs(t *testing.T) {
 		assert.Equal(t, Compress2To1(l4[lane], r4[lane]), dst4[lane], "lane %d", lane)
 	}
 
+	// Verify 16-lane AVX-512 / fallback batch matches single-lane bit-for-bit.
+	var l16, r16, dst16 [16][32]byte
+	l16[0], r16[0] = left, right
+	for lane := 1; lane < 16; lane++ {
+		for i := range 32 {
+			l16[lane][i] = byte(rng.Uint32())
+			r16[lane][i] = byte(rng.Uint32())
+		}
+	}
+	Compress2To1Batch16(&dst16, &l16, &r16)
+	assert.Equal(t, want, dst16[0])
+	for lane := range 16 {
+		assert.Equal(t, Compress2To1(l16[lane], r16[lane]), dst16[lane], "lane16 %d", lane)
+	}
+
 	// Verify StreamHasherChallenger exact multi-round sequence (including 33B counter ext).
 	ch := NewStreamHasherChallenger()
 	var sInit [16]byte

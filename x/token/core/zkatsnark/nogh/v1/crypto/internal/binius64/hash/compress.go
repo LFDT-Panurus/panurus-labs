@@ -38,6 +38,85 @@ func CompressBlocks4(states *[4][8]uint32, blocks *[4][64]byte) {
 	compressBlocks4(states, blocks)
 }
 
+// HasAVX512SHA256 reports whether the 16-way AVX-512F SHA-256 compression kernel is active.
+func HasAVX512SHA256() bool {
+	return hasAVX512SHA256()
+}
+
+// CompressBlocks16SoA runs sixteen independent 64-round FIPS 180-4 SHA-256 compressions in
+// Structure-of-Arrays (SoA) layout: states[w][lane] is state word w (0..7) for lane (0..15),
+// and blocks[w][lane] is big-endian message word W[w] (0..15) for lane (0..15).
+func CompressBlocks16SoA(states *[8][16]uint32, blocks *[16][16]uint32) {
+	compressBlocks16SoA(states, blocks)
+}
+
+func compressBlocks16SoAGeneric(states *[8][16]uint32, blocks *[16][16]uint32) {
+	var st4 [4][8]uint32
+	var blk4 [4][64]byte
+	for g := range 4 {
+		base := g * 4
+		for l := range 4 {
+			lane := base + l
+			for w := range 8 {
+				st4[l][w] = states[w][lane]
+			}
+			for w := range 16 {
+				binary.BigEndian.PutUint32(blk4[l][4*w:4*(w+1)], blocks[w][lane])
+			}
+		}
+		compressBlocks4(&st4, &blk4)
+		for l := range 4 {
+			lane := base + l
+			for w := range 8 {
+				states[w][lane] = st4[l][w]
+			}
+		}
+	}
+}
+
+// Compress2To1Batch16 computes sixteen independent 2-to-1 Merkle inner-node compressions using
+// the 16-way AVX-512F kernel when available (or 4-lane fallback otherwise).
+func Compress2To1Batch16(dst *[16][32]byte, left, right *[16][32]byte) {
+	if !hasAVX512SHA256() {
+		for g := range 4 {
+			base := g * 4
+			var l4, r4, d4 [4][32]byte
+			for l := range 4 {
+				l4[l] = left[base+l]
+				r4[l] = right[base+l]
+			}
+			Compress2To1Batch4(&d4, &l4, &r4)
+			for l := range 4 {
+				dst[base+l] = d4[l]
+			}
+		}
+		return
+	}
+	var states [8][16]uint32
+	var blocks [16][16]uint32
+	for w := range 8 {
+		iv := BiniusCompressIV[w]
+		for lane := range 16 {
+			states[w][lane] = iv
+		}
+	}
+	for lane := range 16 {
+		l := &left[lane]
+		r := &right[lane]
+		for w := range 8 {
+			blocks[w][lane] = binary.BigEndian.Uint32(l[4*w : 4*(w+1)])
+			blocks[8+w][lane] = binary.BigEndian.Uint32(r[4*w : 4*(w+1)])
+		}
+	}
+	compressBlocks16SoA(&states, &blocks)
+	for lane := range 16 {
+		d := &dst[lane]
+		for w := range 8 {
+			binary.LittleEndian.PutUint32(d[4*w:4*(w+1)], states[w][lane])
+		}
+	}
+}
+
 // Compress2To1 computes Binius64+1's domain-separated 2-to-1 SHA-256 Merkle inner-node compression.
 // Output is the 8-word state reinterpreted as 32 bytes in little-endian word order.
 func Compress2To1(left, right [32]byte) [32]byte {

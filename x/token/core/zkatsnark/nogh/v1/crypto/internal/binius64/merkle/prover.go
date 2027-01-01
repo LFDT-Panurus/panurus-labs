@@ -8,11 +8,50 @@ import (
 	"io"
 	"math/bits"
 	"slices"
+	"sync"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/field"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/hash"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
 )
+
+const (
+	minMerklePoolLog2 = 10 // 1024 digests = 32 KiB
+	maxMerklePoolLog2 = 22 // 4M digests = 128 MiB
+)
+
+var merkleNodePools [maxMerklePoolLog2 - minMerklePoolLog2 + 1]sync.Pool
+
+func getMerkleNodes(n int) [][32]byte {
+	if n <= 0 {
+		return nil
+	}
+	bucket := bits.Len(uint(n - 1))
+	if bucket < minMerklePoolLog2 || bucket > maxMerklePoolLog2 {
+		return make([][32]byte, n)
+	}
+	if ptr, ok := merkleNodePools[bucket-minMerklePoolLog2].Get().(*[][32]byte); ok && cap(*ptr) >= n {
+		return (*ptr)[:n]
+	}
+	return make([][32]byte, n, 1<<uint(bucket))
+}
+
+func putMerkleNodes(nodes [][32]byte) {
+	c := cap(nodes)
+	if c == 0 {
+		return
+	}
+	full := nodes[:c]
+	clear(full)
+	if (c & (c - 1)) != 0 {
+		return
+	}
+	bucket := bits.TrailingZeros(uint(c))
+	if bucket < minMerklePoolLog2 || bucket > maxMerklePoolLog2 {
+		return
+	}
+	merkleNodePools[bucket-minMerklePoolLog2].Put(&full)
+}
 
 // SaltedTree holds a committed 256-bit salted binary Merkle tree and its per-tree CSPRNG salt seed.
 type SaltedTree struct {
@@ -20,6 +59,7 @@ type SaltedTree struct {
 	LeafSize int
 	SaltSeed [32]byte
 	Layers   [][][32]byte // Layers[0] = leaves, Layers[Depth] = [root]
+	nodes    [][32]byte   // flat backing buffer for Layers; wiped & returned to pool in Wipe()
 }
 
 // CommitSalted commits to data (length nLeaves * leafSize, nLeaves power of two) with fresh 256-bit
@@ -44,11 +84,22 @@ func CommitSalted(data []field.B128, leafSize int, rng io.Reader) (*SaltedTree, 
 
 	depth := bits.TrailingZeros(uint(nLeaves))
 	layers := make([][][32]byte, depth+1)
-	nodes := make([][32]byte, 2*nLeaves-1)
+	nodes := getMerkleNodes(2*nLeaves - 1)
 	leaves := nodes[:nLeaves]
-	for i := range nLeaves {
-		salt := DeriveLeafSalt(seed, uint64(i))
-		leaves[i] = HashSaltedLeaf(salt, data[i*leafSize:(i+1)*leafSize])
+	use16 := hash.HasAVX512SHA256()
+	if use16 && nLeaves >= 16 {
+		base := newSaltedLeafBaseWords(seed)
+		defer func() { clear(base.w[:]); base.w13Prefix = 0 }()
+		var dst16 [16][32]byte
+		for i := 0; i < nLeaves; i += 16 {
+			hashSaltedLeaves16(&dst16, &base, uint64(i), data[i*leafSize:(i+16)*leafSize], leafSize)
+			copy(leaves[i:i+16], dst16[:])
+		}
+	} else {
+		for i := range nLeaves {
+			salt := DeriveLeafSalt(seed, uint64(i))
+			leaves[i] = HashSaltedLeaf(salt, data[i*leafSize:(i+1)*leafSize])
+		}
 	}
 	layers[0] = leaves
 
@@ -59,6 +110,17 @@ func CommitSalted(data []field.B128, leafSize int, rng io.Reader) (*SaltedTree, 
 		next := nodes[offset : offset+half]
 		offset += half
 		i := 0
+		if use16 {
+			for ; i+16 <= half; i += 16 {
+				var l16, r16, dst16 [16][32]byte
+				for lane := range 16 {
+					l16[lane] = cur[2*(i+lane)]
+					r16[lane] = cur[2*(i+lane)+1]
+				}
+				hash.Compress2To1Batch16(&dst16, &l16, &r16)
+				copy(next[i:i+16], dst16[:])
+			}
+		}
 		for ; i+4 <= half; i += 4 {
 			var l4, r4, dst4 [4][32]byte
 			for lane := range 4 {
@@ -82,6 +144,7 @@ func CommitSalted(data []field.B128, leafSize int, rng io.Reader) (*SaltedTree, 
 		LeafSize: leafSize,
 		SaltSeed: seed,
 		Layers:   layers,
+		nodes:    nodes,
 	}
 	return tree, layers[depth][0], nil
 }
@@ -154,13 +217,20 @@ func (t *SaltedTree) SendCommittedInfoset(pt *hash.ProverTranscript, infoset []f
 	}
 }
 
-// Wipe zeroes the tree's salt seed and internal digest layers.
+// Wipe zeroes the tree's salt seed and internal digest layers, and returns the flat backing
+// buffer to the internal pool.
 func (t *SaltedTree) Wipe() {
 	if t == nil {
 		return
 	}
 	clear(t.SaltSeed[:])
-	for i := range t.Layers {
-		clear(t.Layers[i])
+	if t.nodes != nil {
+		putMerkleNodes(t.nodes)
+		t.nodes = nil
+	} else {
+		for i := range t.Layers {
+			clear(t.Layers[i])
+		}
 	}
+	t.Layers = nil
 }

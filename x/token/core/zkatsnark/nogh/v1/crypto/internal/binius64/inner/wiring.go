@@ -165,80 +165,6 @@ func BuildWiringInfo(sys *cs.ConstraintSystem) *WiringInfo {
 	}
 }
 
-// evalSparseEq evaluates sum_{idx in indices} eq(point, idx) using a 3-way factored split-table
-// (low / mid / high) so each unique (hi, mid) group performs only 1 B128 multiply instead of
-// O(nVars) per-bit multiplies.
-func evalSparseEq(indices []uint64, point []field.B128) field.B128 {
-	if len(indices) == 0 {
-		return field.Zero
-	}
-	nVars := len(point)
-	if nVars == 0 {
-		return field.One
-	}
-	if nVars <= 16 {
-		tbl := fri.EqIndPartialEval(point)
-		var acc field.B128
-		for _, idx := range indices {
-			acc = acc.Add(tbl[idx])
-		}
-		return acc
-	}
-	if nVars <= 32 {
-		lowBits := nVars / 2
-		lowTable := fri.EqIndPartialEval(point[:lowBits])
-		hiTable := fri.EqIndPartialEval(point[lowBits:])
-		lowMask := (uint64(1) << uint(lowBits)) - 1
-		var acc field.B128
-		for i := 0; i < len(indices); {
-			hi := indices[i] >> uint(lowBits)
-			var sub field.B128
-			for i < len(indices) && (indices[i]>>uint(lowBits)) == hi {
-				sub = sub.Add(lowTable[indices[i]&lowMask])
-				i++
-			}
-			if !sub.IsZero() {
-				acc = acc.Add(sub.Mul(hiTable[hi]))
-			}
-		}
-		return acc
-	}
-
-	// 3-way split for nVars in 33..48 (typical Binius64+1 ActionCircuit is 44..46 vars):
-	// Split evenly: b0 = nVars/3, b1 = (nVars - b0)/2, b2 = nVars - b0 - b1 (each <= 16 bits).
-	b0 := nVars / 3
-	b1 := (nVars - b0) / 2
-	t0 := fri.EqIndPartialEval(point[:b0])
-	t1 := fri.EqIndPartialEval(point[b0 : b0+b1])
-	t2 := fri.EqIndPartialEval(point[b0+b1:])
-	m0 := (uint64(1) << uint(b0)) - 1
-	m1 := (uint64(1) << uint(b1)) - 1
-	shift1 := uint(b0)
-	shift2 := uint(b0 + b1)
-
-	var acc field.B128
-	for i := 0; i < len(indices); {
-		k2 := indices[i] >> shift2
-		var acc1 field.B128
-		for i < len(indices) && (indices[i]>>shift2) == k2 {
-			k1 := (indices[i] >> shift1) & m1
-			prefix := indices[i] >> shift1
-			var acc0 field.B128
-			for i < len(indices) && (indices[i]>>shift1) == prefix {
-				acc0 = acc0.Add(t0[indices[i]&m0])
-				i++
-			}
-			if !acc0.IsZero() {
-				acc1 = acc1.Add(acc0.Mul(t1[k1]))
-			}
-		}
-		if !acc1.IsZero() {
-			acc = acc.Add(acc1.Mul(t2[k2]))
-		}
-	}
-	return acc
-}
-
 // WiringEvalClaim defers verification of the shift wiring MLE to run natively outside C_0^out.
 type WiringEvalClaim struct {
 	Wiring       *WiringInfo
@@ -304,29 +230,34 @@ func (c *WiringEvalClaim) CheckNative(ch Channel) error {
 		return err
 	}
 
+	// Semantic factored evaluation:
 	// Point layout low-to-high: opBatch(4) | rSInner(6) | rVInner(3) | rSOuter(6) | rVOuter(3) | rY | rX.
-	termPt := make([]field.B128, 0, 22)
-	termPt = append(termPt, opBatch...)
-	termPt = append(termPt, rSI...)
-	termPt = append(termPt, rVI...)
-	termPt = append(termPt, rSO...)
-	termPt = append(termPt, rVO...)
-
-	pubPt := make([]field.B128, 0, 22+c.Wiring.LogPublicWords+len(rX))
-	pubPt = append(pubPt, termPt...)
-	pubPt = append(pubPt, rY[:c.Wiring.LogPublicWords]...)
-	pubPt = append(pubPt, rX...)
-
-	hidPt := make([]field.B128, 0, 22+len(rY)+len(rX))
-	hidPt = append(hidPt, termPt...)
-	hidPt = append(hidPt, rY...)
-	hidPt = append(hidPt, rX...)
-
-	pubVal := evalSparseEq(c.Wiring.PublicIndices, pubPt)
-	for _, y := range rY[c.Wiring.LogPublicWords:] {
-		pubVal = pubVal.Mul(field.One.Add(y))
+	// Because col is always in {0,1,2,3} (bits 2..3 are 0), we factor into 4 small shared tables:
+	//   tColInner (2048 entries: col(2b) | inner(9b), pre-scaled by (1+opBatch[2])*(1+opBatch[3]))
+	//   tOuter    (512 entries: outer(9b))
+	//   tRY       (2^len(rY) entries; tRY[0:2^LogPublicWords] already includes prod_{k>=LogPublicWords}(1+rY[k]))
+	//   tRX       (2^len(rX) entries)
+	// This reduces table compute & memory by ~21x vs. generic 3-way splits of 47-var tensors.
+	colInnerPt := make([]field.B128, 0, 11)
+	colInnerPt = append(colInnerPt, opBatch[0], opBatch[1])
+	colInnerPt = append(colInnerPt, rSI...)
+	colInnerPt = append(colInnerPt, rVI...)
+	tColInner := fri.EqIndPartialEval(colInnerPt) // 2048 entries
+	colHiScale := field.One.Add(opBatch[2]).Mul(field.One.Add(opBatch[3]))
+	for i := range tColInner {
+		tColInner[i] = tColInner[i].Mul(colHiScale)
 	}
-	hidVal := evalSparseEq(c.Wiring.HiddenIndices, hidPt)
+
+	outerPt := make([]field.B128, 0, 9)
+	outerPt = append(outerPt, rSO...)
+	outerPt = append(outerPt, rVO...)
+	tOuter := fri.EqIndPartialEval(outerPt) // 512 entries
+
+	tRY := fri.EqIndPartialEval(rY)
+	tRX := fri.EqIndPartialEval(rX)
+
+	pubVal := evalWiringFactored(c.Wiring.PublicIndices, c.Wiring.LogPublicWords, tColInner, tOuter, tRY, tRX)
+	hidVal := evalWiringFactored(c.Wiring.HiddenIndices, c.Wiring.LogSegmentWords, tColInner, tOuter, tRY, tRX)
 
 	// extrapolate_line(pubVal, hidVal, rSeg) = pubVal + rSeg*(hidVal + pubVal).
 	got := pubVal.Add(rSeg.Mul(hidVal.Add(pubVal)))
@@ -334,4 +265,46 @@ func (c *WiringEvalClaim) CheckNative(ch Channel) error {
 		return errors.New("binius64/inner: native shift wiring MLE evaluation mismatch")
 	}
 	return nil
+}
+
+// evalWiringFactored evaluates sum_{idx in indices} eq(point, idx) where indices are sorted
+// ascending with bit layout: col(0..1) | 0(2..3) | inner(4..12) | outer(13..21) | y(22..22+logY-1) | x(22+logY..).
+func evalWiringFactored(indices []uint64, logY int, tColInner, tOuter, tRY, tRX []field.B128) field.B128 {
+	if len(indices) == 0 {
+		return field.Zero
+	}
+	shiftX := uint(22 + logY)
+	yMask := (uint64(1) << uint(logY)) - 1
+	var acc field.B128
+	for i := 0; i < len(indices); {
+		x := indices[i] >> shiftX
+		var accY field.B128
+		for i < len(indices) && (indices[i]>>shiftX) == x {
+			xy := indices[i] >> 22
+			y := xy & yMask
+			var accOut field.B128
+			for i < len(indices) && (indices[i]>>22) == xy {
+				xyOut := indices[i] >> 13
+				outIdx := xyOut & 0x1FF
+				var accCI field.B128
+				for i < len(indices) && (indices[i]>>13) == xyOut {
+					idx := indices[i]
+					// col is bits 0..1 (bits 2..3 are 0), inner is bits 4..12 -> pack into 11-bit key.
+					ciKey := (idx & 0x3) | ((idx >> 2) & 0x7FC)
+					accCI = accCI.Add(tColInner[ciKey])
+					i++
+				}
+				if !accCI.IsZero() {
+					accOut = accOut.Add(accCI.Mul(tOuter[outIdx]))
+				}
+			}
+			if !accOut.IsZero() {
+				accY = accY.Add(accOut.Mul(tRY[y]))
+			}
+		}
+		if !accY.IsZero() {
+			acc = acc.Add(accY.Mul(tRX[x]))
+		}
+	}
+	return acc
 }
