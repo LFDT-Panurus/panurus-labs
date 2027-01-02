@@ -173,15 +173,19 @@ full end-to-end 2×2 transfer with `pqidemix` owner signatures (`TestParallelBen
   pre-sized `ProverTranscript`, pooled `ZKProver.Prove` scratch + in-place `rawTrans` bit-complement, cache-line-padded
   bounded GC-resilient zero-on-`Put` freelists (`field/pool.go`, `merkle/prover.go`), batched 16-way AVX-512
   `VerifyCanonicalMultiproof`, precomputed CSR segment tables (`segCSR`), and `recordSigResult` CAS guard.
+- **Wave 7 (`r7`):** Subfield `GF(2^8)` GFNI+AVX-512 univariate skip (`VGF2P8AFFINEQB` + `VGF2P8MULB` + bit-sliced
+  `VPMOVB2M`/masked `VPXORQ` accumulators), sparse `fOut`/`fIn` shift reduction + factored `addInTermsSparse`, fused
+  16-lane AVX-512 leaf transpose (`TransposeBlock16BE`/`TransposeHalfBlock16BE`), and fused bottom-2-layers AVX-512 NTT
+  (`nttForwardLast2AVX512`).
 
 #### Prover Scaling (`W = 1 .. 32`)
 
 | Configuration | `W=1` ops/s (P50, CV) | `W=8` ops/s (P50, CV) | `W=16` ops/s (P50, CV) | `W=24` ops/s (P50, CV) | `W=32` ops/s (P50, CV) |
 |---|---:|---:|---:|---:|---:|
-| **Binius64+1 `r6` (`sha256-binius`, rate `1/2`)** | **43.8 (22.7 ms, 2.9%)** | **338.6 (23.3 ms, 4.7%)** | **667.6 (23.5 ms, 5.8%)** | **989.6 (23.6 ms, 5.6%)** | **1239.9 (24.3 ms, 13.6%)** |
-| **Binius64+1 `r6` (`sha256-binius`, rate `1/4`)** | **33.1 (30.0 ms, 1.7%)** | **257.4 (30.8 ms, 4.2%)** | **505.8 (31.2 ms, 5.0%)** | **749.4 (31.5 ms, 4.5%)** | **964.4 (31.9 ms, 11.0%)** |
-| **Binius64+1 `r6` (`sha256-binius`, rate `1/8` default)** | **22.7 (43.7 ms, 1.9%)** | **174.0 (45.8 ms, 3.2%)** | **343.4 (46.3 ms, 2.5%)** | **509.1 (46.7 ms, 2.7%)** | **664.2 (47.0 ms, 8.4%)** |
-| Binius64+1 `r5` (`sha256-binius`, rate `1/2`) | 41.1 (24.1 ms, 2.7%) | 313.4 (24.9 ms, 7.1%) | 612.1 (25.3 ms, 6.1%) | 888.5 (26.4 ms, 7.4%) | 1085.6 (28.4 ms, 14.3%) |
+| **Binius64+1 `r7` (`sha256-binius`, rate `1/2`)** | **55.7 (17.8 ms, 2.5%)** | **423.3 (18.5 ms, 6.6%)** | **837.2 (18.6 ms, 6.4%)** | **1236.5 (18.8 ms, 6.7%)** | **1529.8 (19.5 ms, 15.3%)** |
+| **Binius64+1 `r7` (`sha256-binius`, rate `1/4`)** | **40.6 (24.5 ms, 2.4%)** | **312.6 (25.3 ms, 4.6%)** | **617.2 (25.6 ms, 3.6%)** | **909.2 (25.9 ms, 4.3%)** | **1153.4 (26.5 ms, 12.0%)** |
+| **Binius64+1 `r7` (`sha256-binius`, rate `1/8` default)** | **26.7 (37.2 ms, 1.8%)** | **204.6 (38.8 ms, 3.6%)** | **398.5 (39.9 ms, 2.2%)** | **589.0 (40.3 ms, 3.4%)** | **759.7 (40.9 ms, 9.4%)** |
+| Binius64+1 `r6` (`sha256-binius`, rate `1/2`) | 43.8 (22.7 ms, 2.9%) | 338.6 (23.3 ms, 4.7%) | 667.6 (23.5 ms, 5.8%) | 989.6 (23.6 ms, 5.6%) | 1239.9 (24.3 ms, 13.6%) |
 | Binius64+1 `r0` (`sha256-binius`, rate `1/2` baseline) | 13.8 (72.0 ms, 2.0%) | 105.2 (75.5 ms, 2.9%) | 203.9 (77.8 ms, 3.2%) | 295.5 (80.5 ms, 3.3%) | 342.8 (92.1 ms, 8.9%) |
 | Binius64+1 `r0` (`sha256-binius`, rate `1/8` baseline) | 7.2 (138.8 ms, 1.8%) | 53.9 (147.2 ms, 2.9%) | 103.1 (153.9 ms, 3.1%) | 147.9 (160.6 ms, 3.4%) | 168.2 (187.7 ms, 8.9%) |
 | HyperPlonk `r24 PQ` (`sha256-compact`, rate `1/2`) | 20.9 (47.5 ms, 4.5%) | 127.8 (61.8 ms, 4.5%) | 164.2 (97.3 ms, 2.8%) | 188.4 (126.6 ms, 6.5%) | 213.0 (149.0 ms, 2.7%) |
@@ -195,25 +199,25 @@ full end-to-end 2×2 transfer with `pqidemix` owner signatures (`TestParallelBen
 
 | Configuration | `W=1` ops/s (P50, CV) | `W=8` ops/s (P50, CV) | `W=16` ops/s (P50, CV) | `W=24` ops/s (P50, CV) | `W=32` ops/s (P50, CV) |
 |---|---:|---:|---:|---:|---:|
-| **Binius64+1 `r6` (`sha256-binius`, rate `1/8` default)** | **163.8 (6.1 ms, 4.0%)** | **1256.6 (6.3 ms, 4.5%)** | **2480.9 (6.4 ms, 6.6%)** | **3662.4 (6.4 ms, 8.6%)** | **4681.2 (6.6 ms, 16.4%)** |
-| **Binius64+1 `r6` (`sha256-binius`, rate `1/4`)** | **164.0 (6.1 ms, 3.6%)** | **1249.3 (6.3 ms, 6.2%)** | **2464.2 (6.4 ms, 7.4%)** | **3657.9 (6.4 ms, 9.0%)** | **4673.9 (6.5 ms, 17.1%)** |
+| **Binius64+1 `r7` (`sha256-binius`, rate `1/8` default)** | **171.7 (5.8 ms, 3.2%)** | **1305.4 (6.1 ms, 7.3%)** | **2606.0 (6.1 ms, 7.4%)** | **3878.7 (6.1 ms, 8.2%)** | **5054.4 (6.2 ms, 15.0%)** |
+| Binius64+1 `r6` (`sha256-binius`, rate `1/8`) | 163.8 (6.1 ms, 4.0%) | 1256.6 (6.3 ms, 4.5%) | 2480.9 (6.4 ms, 6.6%) | 3662.4 (6.4 ms, 8.6%) | 4681.2 (6.6 ms, 16.4%) |
 | Binius64+1 `r5` (`sha256-binius`, rate `1/8`) | 136.4 (7.3 ms, 3.5%) | 1044.1 (7.5 ms, 7.0%) | 2014.1 (7.6 ms, 10.4%) | 2921.8 (7.7 ms, 12.7%) | 3449.7 (8.1 ms, 27.5%) |
 | Binius64+1 `r0` (`sha256-binius`, rate `1/8` baseline) | 57.4 (17.4 ms, 3.5%) | 405.5 (19.8 ms, 7.1%) | 749.5 (21.3 ms, 7.7%) | 1055.5 (22.8 ms, 8.9%) | 1278.6 (24.5 ms, 14.7%) |
 | HyperPlonk `r25 PQ` (`sha256-compact`, rate `1/4`) | 140.2 (7.1 ms, 5.0%) | 1082.5 (7.3 ms, 5.7%) | 2115.2 (7.4 ms, 9.4%) | 3142.5 (7.5 ms, 10.3%) | 4050.9 (7.7 ms, 15.1%) |
 
 ![Binius64+1 vs HyperPlonk+WHIR Validator Scaling on Sapphire Rapids](images/zkatsnark-amd64-binius64-verifier-w-scaling.png)
 
-#### Summary of `r0 → r6` Gains (Measured on Sapphire Rapids)
+#### Summary of `r0 → r7` Gains (Measured on Sapphire Rapids)
 
-- **Prover `rate=1/2`:** `W=1` **`72.0 ms → 22.7 ms`** (`3.17×`), `W=32` **`342.8 → 1,239.9 ops/s`** (`0.81 ms/tx`,
-  **`3.62×`** `r0`, **`5.82×`** HyperPlonk `sha256-compact`, **`12.61×`** HyperPlonk `sha256-full`).
-- **Prover `rate=1/4`:** `W=1` **`96.0 ms → 30.0 ms`** (`3.20×`), `W=32` **`247.1 → 964.4 ops/s`** (`1.04 ms/tx`,
-  **`3.90×`** `r0`, **`6.33×`** HyperPlonk `sha256-compact`, **`13.09×`** HyperPlonk `sha256-full`).
-- **Prover `rate=1/8` (default, `203.5 KiB` proof):** `W=1` **`138.8 ms → 43.7 ms`** (`3.18×`), `W=32`
-  **`168.2 → 664.2 ops/s`** (`1.51 ms/tx`, **`3.95×`** `r0`, `CV 8.4%`).
-- **Validator `rate=1/8` (default):** `W=1` **`17.4 ms → 6.1 ms`** (`2.86×`, `1.0 ms` faster than HyperPlonk `r25 PQ`
-  `7.1 ms`), `W=32` **`1,278.6 → 4,681.2 ops/s`** (**`3.66×`** `r0`, **`1.36×`** `r5`, **`1.16×`** HyperPlonk `r25 PQ`
-  `4,050.9 ops/s`, with `W=32` CV cut from `27.5% → 16.4%`).
+- **Prover `rate=1/2`:** `W=1` **`72.0 ms → 17.8 ms`** (`4.04×`), `W=32` **`342.8 → 1,529.8 ops/s`** (`0.65 ms/tx`,
+  **`4.46×`** `r0`, **`1.41×`** `r5`, **`7.18×`** HyperPlonk `sha256-compact`, **`15.56×`** HyperPlonk `sha256-full`).
+- **Prover `rate=1/4`:** `W=1` **`96.0 ms → 24.5 ms`** (`3.92×`), `W=32` **`247.1 → 1,153.4 ops/s`** (`0.87 ms/tx`,
+  **`4.67×`** `r0`, **`1.31×`** `r5`, **`7.57×`** HyperPlonk `sha256-compact`, **`15.65×`** HyperPlonk `sha256-full`).
+- **Prover `rate=1/8` (default, `203.5 KiB` proof):** `W=1` **`138.8 ms → 37.2 ms`** (`3.73×`), `W=32`
+  **`168.2 → 759.7 ops/s`** (`1.32 ms/tx`, **`4.52×`** `r0`, **`1.21×`** `r5`, `CV 9.4%`).
+- **Validator `rate=1/8` (default):** `W=1` **`17.4 ms → 5.8 ms`** (`3.00×`, `1.3 ms` faster than HyperPlonk `r25 PQ`
+  `7.1 ms`), `W=32` **`1,278.6 → 5,054.4 ops/s`** (**`3.95×`** `r0`, **`1.47×`** `r5`, **`1.25×`** HyperPlonk `r25 PQ`
+  `4,050.9 ops/s`, with `W=32` CV cut from `27.5% → 15.0%`).
 
 ### Nightly Fuzz Targets
 

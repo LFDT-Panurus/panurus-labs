@@ -17,6 +17,18 @@ func hasAVX512SHA256() bool {
 	return useAVX512SHA256
 }
 
+func hasAVX512SHA256BW() bool {
+	return useAVX512SHA256BW
+}
+
+func transposeBlock16BE(dst *[16][16]uint32, base *byte, strideBytes uintptr) {
+	transposeBlock16BEAVX512(dst, base, strideBytes)
+}
+
+func transposeHalfBlock16BE(dst *[8][16]uint32, base *byte, strideBytes uintptr) {
+	transposeHalfBlock16BEAVX512(dst, base, strideBytes)
+}
+
 func compressBlocks16SoA(states *[8][16]uint32, blocks *[16][16]uint32) {
 	if useAVX512SHA256 {
 		sha256Blocks16AVX512(states, blocks, &sha256K[0])
@@ -57,6 +69,12 @@ func sha256Blocks16AVX512(states *[8][16]uint32, blocks *[16][16]uint32, k *uint
 
 //go:noescape
 func compress2To1Slice16AVX512(dst *[16][32]byte, pairs *[32][32]byte, iv *[8]uint32, k *uint32)
+
+//go:noescape
+func transposeBlock16BEAVX512(dst *[16][16]uint32, base *byte, strideBytes uintptr)
+
+//go:noescape
+func transposeHalfBlock16BEAVX512(dst *[8][16]uint32, base *byte, strideBytes uintptr)
 
 //go:noescape
 func storeDigest16BEAVX512(dst *[16][32]byte, states *[8][16]uint32)

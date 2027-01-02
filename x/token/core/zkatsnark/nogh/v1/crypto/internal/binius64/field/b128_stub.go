@@ -30,3 +30,7 @@ func foldInterleaved(dst, src []B128, r B128) {
 func sumcheckDeg3Rerand(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi []B128) (B128, B128, B128) {
 	return sumcheckDeg3RerandGeneric(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi)
 }
+
+func nttForwardLast2(_, _, _ []B128) bool {
+	return false
+}

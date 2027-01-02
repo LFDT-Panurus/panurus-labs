@@ -1039,3 +1039,77 @@ done:
 	MOVOU	X9, 16(R10)
 	MOVOU	X10, 32(R10)
 	RET
+
+// func nttForwardLast2AVX512(data *B128, tw2 *B128, tw1 *B128, nGroups int)
+// Fuses the final two NeighborsLast forward NTT layers (half=2 and half=1) in AVX-512 registers,
+// processing 4 blocks (16 B128s = 256 bytes) per iteration with 4-wide VPCLMULQDQ.
+TEXT ·nttForwardLast2AVX512(SB), NOSPLIT, $0-32
+	MOVQ	data+0(FP), DI
+	MOVQ	tw2+8(FP), SI
+	MOVQ	tw1+16(FP), DX
+	MOVQ	nGroups+24(FP), CX
+	TESTQ	CX, CX
+	JLE	done
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+loop:
+	// Load 4 consecutive 4-element blocks: Z0..Z3.
+	VMOVDQU64 0(DI), Z0
+	VMOVDQU64 64(DI), Z1
+	VMOVDQU64 128(DI), Z2
+	VMOVDQU64 192(DI), Z3
+
+	// 4x4 transpose of 128-bit lanes -> Z0=[x0], Z1=[x1], Z2=[x2], Z3=[x3] across 4 blocks.
+	VSHUFI64X2 $0x44, Z1, Z0, Z8
+	VSHUFI64X2 $0xEE, Z1, Z0, Z9
+	VSHUFI64X2 $0x44, Z3, Z2, Z10
+	VSHUFI64X2 $0xEE, Z3, Z2, Z11
+	VSHUFI64X2 $0x88, Z10, Z8, Z0
+	VSHUFI64X2 $0xDD, Z10, Z8, Z1
+	VSHUFI64X2 $0x88, Z11, Z9, Z2
+	VSHUFI64X2 $0xDD, Z11, Z9, Z3
+
+	// Layer half=2: (Z0, Z2) and (Z1, Z3) with tw2[b..b+3].
+	VMOVDQU64 (SI), Z12
+	MUL_B128_ZMM(Z2, Z12, Z4, Z5, Z6, Z7, Z8, Z15)
+	VPXORQ	Z4, Z0, Z0
+	VPXORQ	Z0, Z2, Z2
+	MUL_B128_ZMM(Z3, Z12, Z4, Z5, Z6, Z7, Z8, Z15)
+	VPXORQ	Z4, Z1, Z1
+	VPXORQ	Z1, Z3, Z3
+
+	// Layer half=1 (fused in registers): (Z0, Z1) with even tw1, (Z2, Z3) with odd tw1.
+	VMOVDQU64 0(DX), Z13
+	VMOVDQU64 64(DX), Z14
+	VSHUFI64X2 $0x88, Z14, Z13, Z12
+	VSHUFI64X2 $0xDD, Z14, Z13, Z13
+	MUL_B128_ZMM(Z1, Z12, Z4, Z5, Z6, Z7, Z8, Z15)
+	VPXORQ	Z4, Z0, Z0
+	VPXORQ	Z0, Z1, Z1
+	MUL_B128_ZMM(Z3, Z13, Z4, Z5, Z6, Z7, Z8, Z15)
+	VPXORQ	Z4, Z2, Z2
+	VPXORQ	Z2, Z3, Z3
+
+	// 4x4 transpose back (involution) and store.
+	VSHUFI64X2 $0x44, Z1, Z0, Z8
+	VSHUFI64X2 $0xEE, Z1, Z0, Z9
+	VSHUFI64X2 $0x44, Z3, Z2, Z10
+	VSHUFI64X2 $0xEE, Z3, Z2, Z11
+	VSHUFI64X2 $0x88, Z10, Z8, Z0
+	VSHUFI64X2 $0xDD, Z10, Z8, Z1
+	VSHUFI64X2 $0x88, Z11, Z9, Z2
+	VSHUFI64X2 $0xDD, Z11, Z9, Z3
+
+	VMOVDQU64 Z0, 0(DI)
+	VMOVDQU64 Z1, 64(DI)
+	VMOVDQU64 Z2, 128(DI)
+	VMOVDQU64 Z3, 192(DI)
+
+	ADDQ	$256, DI
+	ADDQ	$64, SI
+	ADDQ	$128, DX
+	DECQ	CX
+	JNZ	loop
+	VZEROUPPER
+done:
+	RET

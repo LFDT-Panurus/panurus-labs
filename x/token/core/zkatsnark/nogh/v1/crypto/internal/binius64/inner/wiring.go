@@ -116,6 +116,12 @@ type WiringInfo struct {
 	LogPublicWords  int
 	LogSegmentWords int
 	LogConstraintPt int
+
+	// Shift sparsity metadata (from all raw constraint terms, before mod-2 cancellation).
+	AllOuterZero bool
+	ActiveInMask [8]uint64
+	ActiveInKeys []uint16
+	InKeyToDense [512]int16 // -1 if inactive, else index into ActiveInKeys
 }
 
 func buildWiringPlan(indices []uint64, logY int, termToID map[uint32]uint32) wiringPlan {
@@ -212,9 +218,17 @@ func BuildWiringInfo(sys *cs.ConstraintSystem) *WiringInfo {
 	const logTermBits = 4 + 9 + 9 // 22: column(4) | inner(9) | outer(9)
 
 	var pubIdx, hidIdx []uint64
+	allOuterZero := true
+	var activeInMask [8]uint64
 	addOp := func(col uint64, cIdx uint64, op cs.Operand) {
 		for _, term := range op {
-			termBits := col | (shiftIndex(term.Inner) << 4) | (shiftIndex(term.Outer) << 13)
+			inIdx := shiftIndex(term.Inner)
+			outIdx := shiftIndex(term.Outer)
+			if outIdx != 0 {
+				allOuterZero = false
+			}
+			activeInMask[inIdx>>6] |= uint64(1) << (inIdx & 63)
+			termBits := col | (inIdx << 4) | (outIdx << 13)
 			seg := term.ValueIndex.Segment()
 			idx := uint64(term.ValueIndex.Index())
 			if seg == cs.SegmentConstant || seg == cs.SegmentInOut {
@@ -261,6 +275,18 @@ func BuildWiringInfo(sys *cs.ConstraintSystem) *WiringInfo {
 		termToID[tb] = uint32(id)
 	}
 
+	var inKeyToDense [512]int16
+	for i := range inKeyToDense {
+		inKeyToDense[i] = -1
+	}
+	var activeInKeys []uint16
+	for k := range 512 {
+		if (activeInMask[k>>6]>>uint(k&63))&1 != 0 {
+			inKeyToDense[k] = int16(len(activeInKeys))
+			activeInKeys = append(activeInKeys, uint16(k))
+		}
+	}
+
 	return &WiringInfo{
 		PublicIndices:   pub,
 		HiddenIndices:   hid,
@@ -270,6 +296,10 @@ func BuildWiringInfo(sys *cs.ConstraintSystem) *WiringInfo {
 		LogPublicWords:  logPub,
 		LogSegmentWords: logSeg,
 		LogConstraintPt: logC,
+		AllOuterZero:    allOuterZero,
+		ActiveInMask:    activeInMask,
+		ActiveInKeys:    activeInKeys,
+		InKeyToDense:    inKeyToDense,
 	}
 }
 

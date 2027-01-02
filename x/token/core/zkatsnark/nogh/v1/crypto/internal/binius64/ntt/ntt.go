@@ -24,7 +24,12 @@ func (d *Domain) ForwardTransform(data []field.B128, skipEarly, skipLate int) er
 	if skipEarly < 0 || skipLate < 0 || skipEarly+skipLate > logD {
 		return errors.Errorf("binius64/ntt: invalid skips (%d, %d) for logD=%d", skipEarly, skipLate, logD)
 	}
-	for layer := skipEarly; layer < logD-skipLate; layer++ {
+	endLayer := logD - skipLate
+	for layer := skipEarly; layer < endLayer; layer++ {
+		if skipLate == 0 && layer == logD-2 && n >= 16 &&
+			field.NTTForwardLast2(data, d.Expanded[:n>>2], d.Expanded[:n>>1]) {
+			break
+		}
 		numBlocks := 1 << layer
 		half := 1 << (logD - layer - 1)
 		// Block 0 always has twiddle == 0.

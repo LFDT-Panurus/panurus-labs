@@ -58,6 +58,23 @@ func HasAVX512SHA256() bool {
 	return hasAVX512SHA256()
 }
 
+// HasAVX512SHA256BW reports whether the AVX-512F+BW+VL 16-way transpose kernels are active.
+func HasAVX512SHA256BW() bool {
+	return hasAVX512SHA256BW()
+}
+
+// TransposeBlock16BE loads 16 strided 64-byte chunks into SoA big-endian uint32 layout.
+// Callers must guard with HasAVX512SHA256BW().
+func TransposeBlock16BE(dst *[16][16]uint32, base *byte, strideBytes uintptr) {
+	transposeBlock16BE(dst, base, strideBytes)
+}
+
+// TransposeHalfBlock16BE loads 16 strided 32-byte chunks into SoA big-endian uint32 layout.
+// Callers must guard with HasAVX512SHA256BW().
+func TransposeHalfBlock16BE(dst *[8][16]uint32, base *byte, strideBytes uintptr) {
+	transposeHalfBlock16BE(dst, base, strideBytes)
+}
+
 // CompressBlocks16SoA runs sixteen independent 64-round FIPS 180-4 SHA-256 compressions in
 // Structure-of-Arrays (SoA) layout: states[w][lane] is state word w (0..7) for lane (0..15),
 // and blocks[w][lane] is big-endian message word W[w] (0..15) for lane (0..15).

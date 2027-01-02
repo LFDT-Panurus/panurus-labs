@@ -6,12 +6,73 @@ package inner
 import (
 	"math/bits"
 	"slices"
+	"sync"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/cs"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/field"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/fri"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
+
+var (
+	skipGFNIOnce sync.Once
+	skipGFNIMats [64][8]uint64 // [u][byteIdx] 8x8 GF(2) affine matrices for VGF2P8AFFINEQB
+	skipGFNIOK   bool
+)
+
+func getSkipGFNIMatrices() (*[64][8]uint64, bool) {
+	skipGFNIOnce.Do(func() {
+		rev := make(map[field.B128]uint8, 256)
+		for b := range 256 {
+			rev[field.FromB8(uint8(b))] = uint8(b)
+		}
+		andDom := NewB8Subspace(7)
+		shiftDom := NewB8Subspace(6)
+		ok := true
+		for u := range 64 {
+			lag := evalNativeLagrange(shiftDom, andDom.Points[64+u])
+			for j := range 8 {
+				var m uint64
+				for t := range 8 {
+					lb, found := rev[lag[8*j+t]]
+					if !found {
+						ok = false
+						break
+					}
+					// VGF2P8AFFINEQB byte r (0..7) computes output bit (7-r) as parity(row_r & x).
+					for b := range 8 {
+						if (lb>>uint(b))&1 != 0 {
+							r := 7 - b
+							m |= uint64(1) << uint(8*r+t)
+						}
+					}
+				}
+				skipGFNIMats[u][j] = m
+			}
+		}
+		skipGFNIOK = ok
+	})
+	return &skipGFNIMats, skipGFNIOK
+}
+
+func splitWordsToBytePlanes(words []uint64, nPadded int) [8][]byte {
+	flat := make([]byte, 8*nPadded)
+	var planes [8][]byte
+	for j := range 8 {
+		planes[j] = flat[j*nPadded : (j+1)*nPadded]
+	}
+	for k, w := range words {
+		planes[0][k] = byte(w)
+		planes[1][k] = byte(w >> 8)
+		planes[2][k] = byte(w >> 16)
+		planes[3][k] = byte(w >> 24)
+		planes[4][k] = byte(w >> 32)
+		planes[5][k] = byte(w >> 40)
+		planes[6][k] = byte(w >> 48)
+		planes[7][k] = byte(w >> 56)
+	}
+	return planes
+}
 
 // ProverChannel is the inner IOP prover channel implemented by spartan's ZKWrappedProverChannel.
 type ProverChannel interface {
@@ -184,26 +245,45 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	defer field.PutB128Buf(eqZero)
 
 	// Univariate skip: compute R_0(D_{64+u}) = sum_k eqZero[k] * (A_k(D_{64+u})*B_k(D_{64+u}) - C_k(D_{64+u})).
-	// For each upper-half point pt = AndDomain.Points[64+u], precompute 8x256 LUT over ShiftDomain.LagrangeEvals(pt),
-	// fill scratch slices (akBuf, bkBuf, ckBuf), and evaluate via 4-wide SIMD field.MulAddTriple!
 	nAnd := len(v.CS.AndConstraints)
-	akBuf := field.GetB128Buf(nAnd)
-	bkBuf := field.GetB128Buf(nAnd)
-	ckBuf := field.GetB128Buf(nAnd)
-	defer field.PutB128Buf(akBuf)
-	defer field.PutB128Buf(bkBuf)
-	defer field.PutB128Buf(ckBuf)
-
 	upperVals := make([]field.B128, 64)
 	defer clear(upperVals)
-	for u := range 64 {
-		pt := v.AndDomain.Points[64+u]
-		lag := evalNativeLagrange(v.ShiftDomain, pt)
-		lut := buildByteLUT8(lag)
-		evalWordsLUT8(akBuf, &lut, andA)
-		evalWordsLUT8(bkBuf, &lut, andB)
-		evalWordsLUT8(ckBuf, &lut, andC)
-		upperVals[u] = field.MulAddTriple(eqZero[:nAnd], akBuf, bkBuf, ckBuf)
+	if mats, matsOK := getSkipGFNIMatrices(); hasGFNIUnivariateSkip() && matsOK && nAnd > 0 {
+		nPadded := ((nAnd + 63) / 64) * 64
+		nChunks := nPadded / 64
+		eqLo := make([]uint64, nPadded)
+		eqHi := make([]uint64, nPadded)
+		for k := range nAnd {
+			eqLo[k] = eqZero[k].Lo
+			eqHi[k] = eqZero[k].Hi
+		}
+		aB := splitWordsToBytePlanes(andA, nPadded)
+		bB := splitWordsToBytePlanes(andB, nPadded)
+		cB := splitWordsToBytePlanes(andC, nPadded)
+		defer func() {
+			clear(aB[0][:8*nPadded])
+			clear(bB[0][:8*nPadded])
+			clear(cB[0][:8*nPadded])
+		}()
+		for u := range 64 {
+			upperVals[u] = univariateSkipGFNI(eqLo, eqHi, &aB, &bB, &cB, &mats[u], nChunks)
+		}
+	} else {
+		akBuf := field.GetB128Buf(nAnd)
+		bkBuf := field.GetB128Buf(nAnd)
+		ckBuf := field.GetB128Buf(nAnd)
+		defer field.PutB128Buf(akBuf)
+		defer field.PutB128Buf(bkBuf)
+		defer field.PutB128Buf(ckBuf)
+		for u := range 64 {
+			pt := v.AndDomain.Points[64+u]
+			lag := evalNativeLagrange(v.ShiftDomain, pt)
+			lut := buildByteLUT8(lag)
+			evalWordsLUT8(akBuf, &lut, andA)
+			evalWordsLUT8(bkBuf, &lut, andB)
+			evalWordsLUT8(ckBuf, &lut, andC)
+			upperVals[u] = field.MulAddTriple(eqZero[:nAnd], akBuf, bkBuf, ckBuf)
+		}
 	}
 	if err := ch.SendMany(upperVals); err != nil {
 		return err
@@ -319,9 +399,7 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	//   F_out[outKey][k] = sum_i lagZ[i] * ind_{outKey}(i, k)
 	//   G_out[outKey][k] = sum_{terms with Outer == outKey} wgt * bit_k(Inner.Apply(word))
 	fOut := field.GetB128Buf(512 * 64)
-	gOut := field.GetB128Buf(512 * 64)
 	defer field.PutB128Buf(fOut)
-	defer field.PutB128Buf(gOut)
 	for vIdx := range 8 {
 		variant := cs.ShiftVariant(vIdx)
 		for amt := range 64 {
@@ -335,48 +413,112 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 			}
 		}
 	}
-	addOutTerms := func(col int, cIdx int, op cs.Operand) {
-		wgt := opTensor[col].Mul(rXTensor[cIdx])
-		var xorMask0 uint64
-		for _, term := range op {
-			var word uint64
-			switch term.ValueIndex.Segment() {
-			case cs.SegmentConstant:
-				word = v.CS.Constants[term.ValueIndex.Index()]
-			case cs.SegmentInOut:
-				word = inout[term.ValueIndex.Index()]
-			case cs.SegmentPrivate:
-				word = private[term.ValueIndex.Index()]
+
+	var outerChals []field.B128
+	if v.Wiring.AllOuterZero {
+		// Fast path: 100% of terms have outIdx == 0, so G_out[1..511] == 0 identically.
+		var gOut0 [64]field.B128
+		defer clear(gOut0[:])
+		addOutTermsZero := func(col int, cIdx int, op cs.Operand) {
+			var xorMask uint64
+			for _, term := range op {
+				var word uint64
+				switch term.ValueIndex.Segment() {
+				case cs.SegmentConstant:
+					word = v.CS.Constants[term.ValueIndex.Index()]
+				case cs.SegmentInOut:
+					word = inout[term.ValueIndex.Index()]
+				case cs.SegmentPrivate:
+					word = private[term.ValueIndex.Index()]
+				}
+				xorMask ^= term.Inner.Apply(word)
 			}
-			innerWord := term.Inner.Apply(word)
-			if innerWord == 0 {
-				continue
+			if xorMask == 0 {
+				return
 			}
-			outIdx := shiftIndex(term.Outer)
-			if outIdx == 0 {
-				xorMask0 ^= innerWord
-				continue
-			}
-			base := int(outIdx) * 64
-			for m := innerWord; m != 0; m &= m - 1 {
-				gOut[base+bits.TrailingZeros64(m)] = gOut[base+bits.TrailingZeros64(m)].Add(wgt)
+			wgt := opTensor[col].Mul(rXTensor[cIdx])
+			for m := xorMask; m != 0; m &= m - 1 {
+				gOut0[bits.TrailingZeros64(m)] = gOut0[bits.TrailingZeros64(m)].Add(wgt)
 			}
 		}
-		for m := xorMask0; m != 0; m &= m - 1 {
-			gOut[bits.TrailingZeros64(m)] = gOut[bits.TrailingZeros64(m)].Add(wgt)
+		for i, z := range v.CS.ZeroConstraints {
+			addOutTermsZero(0, i, z.Val)
 		}
-	}
-	for i, z := range v.CS.ZeroConstraints {
-		addOutTerms(0, i, z.Val)
-	}
-	for i, a := range v.CS.AndConstraints {
-		addOutTerms(1, i, a.A)
-		addOutTerms(2, i, a.B)
-		addOutTerms(3, i, a.C)
-	}
-	outerChals, err := runDeg2StridedSumcheck(fOut, gOut, 9, 64)
-	if err != nil {
-		return err
+		for i, a := range v.CS.AndConstraints {
+			addOutTermsZero(1, i, a.A)
+			addOutTermsZero(2, i, a.B)
+			addOutTermsZero(3, i, a.C)
+		}
+		// Sparse 9-round sumcheck where only row 0 of G is non-zero:
+		//   p(1) = 0, c0 = <F[0], G[0]>, c2 = <F[half] + F[0], G[0]>, c1 = c0 + c2,
+		//   and G[0] scales by (1 + r) each round while F folds normally.
+		outerChals = make([]field.B128, 9)
+		n := 512
+		gScale := field.One
+		for round := range 9 {
+			half := n >> 1
+			halfElems := half * 64
+			f0 := fOut[0:64]
+			fHalf := fOut[halfElems : halfElems+64]
+			c0 := field.InnerProd(f0, gOut0[:]).Mul(gScale)
+			p0Half := field.InnerProd(fHalf, gOut0[:]).Mul(gScale)
+			c2 := c0.Add(p0Half)
+			c1 := c0.Add(c2)
+			if err := ch.SendMany([]field.B128{c0, c1}); err != nil {
+				return err
+			}
+			r := ch.Sample()
+			outerChals[round] = r
+			field.FoldSlice(fOut[:halfElems], fOut[:halfElems], fOut[halfElems:n*64], r)
+			gScale = gScale.Mul(field.One.Add(r))
+			n = half
+		}
+	} else {
+		gOut := field.GetB128Buf(512 * 64)
+		defer field.PutB128Buf(gOut)
+		addOutTerms := func(col int, cIdx int, op cs.Operand) {
+			wgt := opTensor[col].Mul(rXTensor[cIdx])
+			var xorMask0 uint64
+			for _, term := range op {
+				var word uint64
+				switch term.ValueIndex.Segment() {
+				case cs.SegmentConstant:
+					word = v.CS.Constants[term.ValueIndex.Index()]
+				case cs.SegmentInOut:
+					word = inout[term.ValueIndex.Index()]
+				case cs.SegmentPrivate:
+					word = private[term.ValueIndex.Index()]
+				}
+				innerWord := term.Inner.Apply(word)
+				if innerWord == 0 {
+					continue
+				}
+				outIdx := shiftIndex(term.Outer)
+				if outIdx == 0 {
+					xorMask0 ^= innerWord
+					continue
+				}
+				base := int(outIdx) * 64
+				for m := innerWord; m != 0; m &= m - 1 {
+					gOut[base+bits.TrailingZeros64(m)] = gOut[base+bits.TrailingZeros64(m)].Add(wgt)
+				}
+			}
+			for m := xorMask0; m != 0; m &= m - 1 {
+				gOut[bits.TrailingZeros64(m)] = gOut[bits.TrailingZeros64(m)].Add(wgt)
+			}
+		}
+		for i, z := range v.CS.ZeroConstraints {
+			addOutTerms(0, i, z.Val)
+		}
+		for i, a := range v.CS.AndConstraints {
+			addOutTerms(1, i, a.A)
+			addOutTerms(2, i, a.B)
+			addOutTerms(3, i, a.C)
+		}
+		outerChals, err = runDeg2StridedSumcheck(fOut, gOut, 9, 64)
+		if err != nil {
+			return err
+		}
 	}
 	rVOuter := []field.B128{outerChals[2], outerChals[1], outerChals[0]}
 	rSOuter := []field.B128{outerChals[8], outerChals[7], outerChals[6], outerChals[5], outerChals[4], outerChals[3]}
@@ -414,55 +556,164 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 			}
 		}
 	}
-	addInTerms := func(col int, cIdx int, op cs.Operand) {
-		baseW := opTensor[col].Mul(rXTensor[cIdx])
-		wZero := baseW.Mul(eqOuter512[0])
-		var xorMask00 uint64
-		for _, term := range op {
-			var word uint64
-			switch term.ValueIndex.Segment() {
-			case cs.SegmentConstant:
-				word = v.CS.Constants[term.ValueIndex.Index()]
-			case cs.SegmentInOut:
-				word = inout[term.ValueIndex.Index()]
-			case cs.SegmentPrivate:
-				word = private[term.ValueIndex.Index()]
+	var innerChals []field.B128
+	if v.Wiring.AllOuterZero && len(v.Wiring.ActiveInKeys) > 0 && len(v.Wiring.ActiveInKeys) <= 64 {
+		// Fast path: factor eqOuter512[0] out of all constraints, pre-accumulate xorMask per
+		// active inIdx, scale active rows once, and run sparse active-key sumcheck.
+		activeKeys := v.Wiring.ActiveInKeys
+		inToDense := &v.Wiring.InKeyToDense
+		var xorMasks [64]uint64
+		defer clear(xorMasks[:])
+		addInTermsSparse := func(col int, cIdx int, op cs.Operand) {
+			var dirty uint64
+			for _, term := range op {
+				var word uint64
+				switch term.ValueIndex.Segment() {
+				case cs.SegmentConstant:
+					word = v.CS.Constants[term.ValueIndex.Index()]
+				case cs.SegmentInOut:
+					word = inout[term.ValueIndex.Index()]
+				case cs.SegmentPrivate:
+					word = private[term.ValueIndex.Index()]
+				}
+				if word == 0 {
+					continue
+				}
+				d := inToDense[shiftIndex(term.Inner)]
+				xorMasks[d] ^= word
+				dirty |= uint64(1) << uint(d)
 			}
-			if word == 0 {
-				continue
+			if dirty == 0 {
+				return
 			}
-			outIdx := shiftIndex(term.Outer)
-			inIdx := shiftIndex(term.Inner)
-			if outIdx == 0 && inIdx == 0 {
-				xorMask00 ^= word
-				continue
-			}
-			var w field.B128
-			if outIdx == 0 {
-				w = wZero
-			} else {
-				w = baseW.Mul(eqOuter512[outIdx])
-			}
-			base := int(inIdx) * 64
-			for m := word; m != 0; m &= m - 1 {
-				gIn[base+bits.TrailingZeros64(m)] = gIn[base+bits.TrailingZeros64(m)].Add(w)
+			baseW := opTensor[col].Mul(rXTensor[cIdx])
+			for dMask := dirty; dMask != 0; dMask &= dMask - 1 {
+				d := bits.TrailingZeros64(dMask)
+				wMask := xorMasks[d]
+				xorMasks[d] = 0
+				if wMask == 0 {
+					continue
+				}
+				base := int(activeKeys[d]) * 64
+				for m := wMask; m != 0; m &= m - 1 {
+					gIn[base+bits.TrailingZeros64(m)] = gIn[base+bits.TrailingZeros64(m)].Add(baseW)
+				}
 			}
 		}
-		for m := xorMask00; m != 0; m &= m - 1 {
-			gIn[bits.TrailingZeros64(m)] = gIn[bits.TrailingZeros64(m)].Add(wZero)
+		for i, z := range v.CS.ZeroConstraints {
+			addInTermsSparse(0, i, z.Val)
 		}
-	}
-	for i, z := range v.CS.ZeroConstraints {
-		addInTerms(0, i, z.Val)
-	}
-	for i, a := range v.CS.AndConstraints {
-		addInTerms(1, i, a.A)
-		addInTerms(2, i, a.B)
-		addInTerms(3, i, a.C)
-	}
-	innerChals, err := runDeg2StridedSumcheck(fIn, gIn, 9, 64)
-	if err != nil {
-		return err
+		for i, a := range v.CS.AndConstraints {
+			addInTermsSparse(1, i, a.A)
+			addInTermsSparse(2, i, a.B)
+			addInTermsSparse(3, i, a.C)
+		}
+		eq0 := eqOuter512[0]
+		for _, inKey := range activeKeys {
+			base := int(inKey) * 64
+			for j := range 64 {
+				if !gIn[base+j].IsZero() {
+					gIn[base+j] = gIn[base+j].Mul(eq0)
+				}
+			}
+		}
+		// Sparse 9-round strided sumcheck tracking active non-zero rows of gIn.
+		active := v.Wiring.ActiveInMask
+		innerChals = make([]field.B128, 9)
+		n := 512
+		for round := range 9 {
+			half := n >> 1
+			halfElems := half * 64
+			var c0, p1, c2 field.B128
+			var nextActive [8]uint64
+			for i := range half {
+				loAct := (active[i>>6]>>uint(i&63))&1 != 0
+				hiIdx := half + i
+				hiAct := (active[hiIdx>>6]>>uint(hiIdx&63))&1 != 0
+				if !loAct && !hiAct {
+					continue
+				}
+				nextActive[i>>6] |= uint64(1) << uint(i&63)
+				loOff := i * 64
+				hiOff := hiIdx * 64
+				fLo := fIn[loOff : loOff+64]
+				fHi := fIn[hiOff : hiOff+64]
+				gLo := gIn[loOff : loOff+64]
+				gHi := gIn[hiOff : hiOff+64]
+				rc0, rp1, rc2 := field.SumcheckDeg2(fLo, fHi, gLo, gHi)
+				c0 = c0.Add(rc0)
+				p1 = p1.Add(rp1)
+				c2 = c2.Add(rc2)
+			}
+			c1 := c0.Add(p1).Add(c2)
+			if err := ch.SendMany([]field.B128{c0, c1}); err != nil {
+				return err
+			}
+			r := ch.Sample()
+			innerChals[round] = r
+			field.FoldSlice(fIn[:halfElems], fIn[:halfElems], fIn[halfElems:n*64], r)
+			for i := range half {
+				if (nextActive[i>>6]>>uint(i&63))&1 == 0 {
+					continue
+				}
+				loOff := i * 64
+				hiOff := (half + i) * 64
+				field.FoldSlice(gIn[loOff:loOff+64], gIn[loOff:loOff+64], gIn[hiOff:hiOff+64], r)
+			}
+			active = nextActive
+			n = half
+		}
+	} else {
+		addInTerms := func(col int, cIdx int, op cs.Operand) {
+			baseW := opTensor[col].Mul(rXTensor[cIdx])
+			wZero := baseW.Mul(eqOuter512[0])
+			var xorMask00 uint64
+			for _, term := range op {
+				var word uint64
+				switch term.ValueIndex.Segment() {
+				case cs.SegmentConstant:
+					word = v.CS.Constants[term.ValueIndex.Index()]
+				case cs.SegmentInOut:
+					word = inout[term.ValueIndex.Index()]
+				case cs.SegmentPrivate:
+					word = private[term.ValueIndex.Index()]
+				}
+				if word == 0 {
+					continue
+				}
+				outIdx := shiftIndex(term.Outer)
+				inIdx := shiftIndex(term.Inner)
+				if outIdx == 0 && inIdx == 0 {
+					xorMask00 ^= word
+					continue
+				}
+				var w field.B128
+				if outIdx == 0 {
+					w = wZero
+				} else {
+					w = baseW.Mul(eqOuter512[outIdx])
+				}
+				base := int(inIdx) * 64
+				for m := word; m != 0; m &= m - 1 {
+					gIn[base+bits.TrailingZeros64(m)] = gIn[base+bits.TrailingZeros64(m)].Add(w)
+				}
+			}
+			for m := xorMask00; m != 0; m &= m - 1 {
+				gIn[bits.TrailingZeros64(m)] = gIn[bits.TrailingZeros64(m)].Add(wZero)
+			}
+		}
+		for i, z := range v.CS.ZeroConstraints {
+			addInTerms(0, i, z.Val)
+		}
+		for i, a := range v.CS.AndConstraints {
+			addInTerms(1, i, a.A)
+			addInTerms(2, i, a.B)
+			addInTerms(3, i, a.C)
+		}
+		innerChals, err = runDeg2StridedSumcheck(fIn, gIn, 9, 64)
+		if err != nil {
+			return err
+		}
 	}
 	rVInner := []field.B128{innerChals[2], innerChals[1], innerChals[0]}
 	rSInner := []field.B128{innerChals[8], innerChals[7], innerChals[6], innerChals[5], innerChals[4], innerChals[3]}

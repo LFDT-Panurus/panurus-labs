@@ -318,3 +318,10 @@ func SumcheckDeg3Rerand(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi []B128) (c0, c1
 	}
 	return sumcheckDeg3Rerand(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi)
 }
+
+// NTTForwardLast2 fuses the final two NeighborsLast forward NTT layers (half=2 and half=1)
+// in SIMD registers when supported, returning true if handled. tw2 must have length >= len(data)/4
+// and tw1 must have length >= len(data)/2 (with tw2[0] == tw1[0] == Zero).
+func NTTForwardLast2(data, tw2, tw1 []B128) bool {
+	return nttForwardLast2(data, tw2, tw1)
+}

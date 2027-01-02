@@ -32,3 +32,10 @@ func storeDigest16BE(dst *[16][32]byte, states *[8][16]uint32) {
 func compressPad504Block16SoA(states *[8][16]uint32) {
 	compressPad504Block16SoAGeneric(states)
 }
+
+func hasAVX512SHA256BW() bool {
+	return false
+}
+
+func transposeBlock16BE(_ *[16][16]uint32, _ *byte, _ uintptr)    {}
+func transposeHalfBlock16BE(_ *[8][16]uint32, _ *byte, _ uintptr) {}

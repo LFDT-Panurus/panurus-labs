@@ -163,6 +163,18 @@ func sumcheckDeg3Rerand(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi []B128) (B128, 
 	return sumcheckDeg3RerandGeneric(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi)
 }
 
+func nttForwardLast2(data, tw2, tw1 []B128) bool {
+	if !useVPCLMULQDQ || len(data) < 16 || (len(data)&15) != 0 {
+		return false
+	}
+	nGroups := len(data) >> 4
+	if len(tw2) < nGroups*4 || len(tw1) < nGroups*8 {
+		return false
+	}
+	nttForwardLast2AVX512(&data[0], &tw2[0], &tw1[0], nGroups)
+	return true
+}
+
 //go:noescape
 func mulB128Asm(a, b B128) B128
 
@@ -225,3 +237,6 @@ func foldInterleavedAVX512(dst, src []B128, r B128)
 
 //go:noescape
 func sumcheckDeg3RerandAVX512(res *[3]B128, ptrs *[8]*B128, n int)
+
+//go:noescape
+func nttForwardLast2AVX512(data *B128, tw2 *B128, tw1 *B128, nGroups int)

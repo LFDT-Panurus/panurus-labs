@@ -8,6 +8,7 @@ package merkle
 import (
 	"encoding/binary"
 	"math/bits"
+	"unsafe"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/field"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/hash"
@@ -174,7 +175,19 @@ func hashSaltedLeaves16WithScratch(dst *[16][32]byte, base *saltedLeafBaseWords,
 		blk[w] = saltStates[w]
 	}
 	pos := 8
-	for e := range leafSize {
+	e := 0
+	if hash.HasAVX512SHA256BW() && leafSize >= 2 && len(data) >= 16*leafSize {
+		stride := uintptr(leafSize * 16)
+		hash.TransposeHalfBlock16BE((*[8][16]uint32)(blk[8:16]), (*byte)(unsafe.Pointer(&data[0])), stride)
+		hash.CompressBlocks16SoA(leafStates, blk)
+		e = 2
+		pos = 0
+		for ; e+4 <= leafSize; e += 4 {
+			hash.TransposeBlock16BE(blk, (*byte)(unsafe.Pointer(&data[e])), stride)
+			hash.CompressBlocks16SoA(leafStates, blk)
+		}
+	}
+	for ; e < leafSize; e++ {
 		for lane := range 16 {
 			elem := data[lane*leafSize+e]
 			blk[pos][lane] = bits.ReverseBytes32(uint32(elem.Lo))
@@ -217,7 +230,15 @@ func hashSaltedLeavesKnownSalt16(dst *[16][32]byte, states *[8][16]uint32, blk *
 		}
 	}
 	pos := 0
-	for e := range saltedLeafSize {
+	e := 0
+	if hash.HasAVX512SHA256BW() && len(leaves) >= 16*saltedLeafSize {
+		stride := uintptr(saltedLeafSize * 16)
+		for ; e+4 <= saltedLeafSize; e += 4 {
+			hash.TransposeBlock16BE(blk, (*byte)(unsafe.Pointer(&leaves[e])), stride)
+			hash.CompressBlocks16SoA(states, blk)
+		}
+	}
+	for ; e < saltedLeafSize; e++ {
 		for lane := range 16 {
 			elem := leaves[lane*saltedLeafSize+e]
 			blk[pos][lane] = bits.ReverseBytes32(uint32(elem.Lo))
