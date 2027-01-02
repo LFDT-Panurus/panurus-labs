@@ -56,7 +56,7 @@ Documentation:
 - `deserializer.go` — `Deserializer` (with `ephemAlgID` allowlist option), `AuditInfoDeserializer`
 - `prover.go` — `ProverLimiter`
 - `strictjson.go` — strict/canonical JSON decoding
-- `ephem/` — ephemeral ML-DSA-65 / ML-DSA-44 wrapper (`cloudflare/circl`)
+- `ephem/` — ephemeral ML-DSA-65 / ML-DSA-44 wrapper (`cloudflare/circl` AVX2 default; build with `-tags stdlib_mldsa` to use Go 1.27 stdlib `crypto/mldsa` with zero `circl` runtime code and zero `>32 KB` public-key unpack allocations)
 - `internal/falcon512/` — pure-Go constant-time (`FALCON_FPEMU`) Falcon-512 keygen, keycheck, and preimage sampling
 - `internal/lnp/` — pure-Go + Go-Asm LNP/ABDLOP lattice core (`P1`/`P2` prove & verify, `CGO_ENABLED=0`)
 - `prover/` — pure-Go P1/P2 prover, commitments, and credential verification

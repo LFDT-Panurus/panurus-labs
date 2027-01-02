@@ -303,3 +303,15 @@ func TestSignCheckedTo(t *testing.T) {
 	err := SignCheckedTo(0x99, make([]byte, 32), make([]byte, 32), ctx, msg, make([]byte, 32))
 	require.ErrorIs(t, err, ErrUnsupportedAlg)
 }
+
+func TestZeroValueNoPanic(t *testing.T) {
+	var pk ParsedPublicKey
+	require.Error(t, pk.Verify(nil, nil, nil))
+	require.False(t, pk.Matches(AlgMLDSA65, nil))
+
+	var s Signer
+	_, err := s.Sign(nil, nil)
+	require.Error(t, err)
+	require.Error(t, s.SignTo(nil, nil, nil))
+	s.Close()
+}

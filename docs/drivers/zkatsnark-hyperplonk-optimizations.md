@@ -12,7 +12,7 @@
 [2. 2× PQ AnonCred Analysis](#2-2-performance-low-latency--stability-post-quantum-anonymous-credential-analysis) ·
 [3. Hard Walls & Invariants](#3-hard-walls--soundness-invariants) ·
 [4. Scaling Plots](#4-sapphire-rapids-scaling-plots) ·
-[5. Implemented History](#5-implemented-history-0a1c9fa--r25) ·
+[5. Implemented History](#5-implemented-history-0a1c9fa--r26) ·
 [6. Bibliography](#6-bibliography)
 
 ---
@@ -78,7 +78,7 @@
 | **Full `sha256` Prover `rate=2`** (`r21` / `r22` opt-in `v12+Octopus`) | `16` / `true` / `13` / `15` | **68.19 ms** / **67.60 ms** | **79.03** / **79.29 ops/s** (12.65 / 12.61 ms/op) | 2.8–9.5% / **1.8–2.1%** *(2.22× / 2.23× vs. `f5fdbb9`)* | ~87–98 ops/s *(2× = 158 needs GPU/128C/`Binius64`)* |
 | **Full `sha256` Verifier `rate=2`** (`r21` / `r22` opt-in `v12+Octopus`)* | `16` / `true` / `13` / `15` | **7.60 ms** / **6.67 ms** | **4,054.2** / **4,565.3 ops/s** (`r22` 6.79 ms P50) | 2.8–7.0% / **12.1–16.8%** *(+22.4% vs. `f5fdbb9`)* | ~6.5–7.7k classical Idemix / **~3.3–4.5k PQ `pqidemix`** (CV<8%) |
 
-*\*Verifier rows show full `W=1..32` sweep numbers (`4,665.0 ops/s`, `+14.3%` vs. `r20`, CV `15.3%`). A separate isolated `r22` A/B run measured `base_v11 4,098.6` (`7.43 ms`, CV `15.2%`) → `+v12+Octopus 4,678.6 ops/s` (`6.56 ms` / `-11.7%`, `+14.2%` tput, CV `13.9%`); see [§5](#5-implemented-history-0a1c9fa--r25).*
+*\*Verifier rows show full `W=1..32` sweep numbers (`4,665.0 ops/s`, `+14.3%` vs. `r20`, CV `15.3%`). A separate isolated `r22` A/B run measured `base_v11 4,098.6` (`7.43 ms`, CV `15.2%`) → `+v12+Octopus 4,678.6 ops/s` (`6.56 ms` / `-11.7%`, `+14.2%` tput, CV `13.9%`); see [§5](#5-implemented-history-0a1c9fa--r26).*
 
 *Apple M1 Max (10 cores) reference:* `poseidon2` ($\mu=12$, CPU `UniqueDecoding` `rate=3`) **16.0 ms** P50 `W=1`, **130 ops/s** at `W=4`; `sha256-compact` ($\mu=16$, `-tags metal`, `Johnson` `rate=2`, `W=10`) **30.62 ops/s** (+11.3% with `-max_final_vars=6 -octopus`).
 
@@ -97,7 +97,7 @@
 
 ## 1. Pending Work & Priorities
 
-*(Completed waves `r21` — Full `sha256` $\mu=17\to 16$ `PairedGate`, 2.12×–2.22× — through `r25` are recorded in [§5 Implemented History](#5-implemented-history-0a1c9fa--r25).)*
+*(Completed waves `r21` — Full `sha256` $\mu=17\to 16$ `PairedGate`, 2.12×–2.22× — through `r26` are recorded in [§5 Implemented History](#5-implemented-history-0a1c9fa--r26).)*
 
 ### 1A. Verifier Stability, Wire Format & PQ Identity Path
 
@@ -312,7 +312,7 @@ Adding 2× `pqidemix` signatures (`+88.7 KB/tx`, or `+106.7 KB/tx` for `lazer`) 
 
 ## 4. Sapphire Rapids Scaling Plots
 
-### `sha256-compact` Evolution (`0a1c9fa` → `r25 pqidemix opt`)
+### `sha256-compact` Evolution (`0a1c9fa` → `r26`)
 
 ![Prover rate=1 scaling vs. W across optimization phases](images/zkatsnark-amd64-prover-rate1-w-scaling.png)
 
@@ -320,13 +320,26 @@ Adding 2× `pqidemix` signatures (`+88.7 KB/tx`, or `+106.7 KB/tx` for `lazer`) 
 
 ![Verifier rate=2 scaling vs. W across optimization phases](images/zkatsnark-amd64-verifier-rate2-w-scaling.png)
 
-### Full `sha256` (`f5fdbb9` → `r25 pqidemix opt`) vs. `sha256-compact` (`r20` / `r23` / `r24` / `r25`)
+### Full `sha256` (`f5fdbb9` → `r26`) vs. `sha256-compact` (`r20` / `r23` / `r24` / `r25` / `r26`)
 
 ![Full sha256 vs sha256-compact prover rate=1 scaling](images/zkatsnark-amd64-sha256-full-prover-rate1-w-scaling.png)
 
 ![Full sha256 vs sha256-compact prover rate=2 scaling](images/zkatsnark-amd64-sha256-full-prover-rate2-w-scaling.png)
 
 ![Full sha256 vs sha256-compact verifier rate=2 scaling](images/zkatsnark-amd64-sha256-full-verifier-rate2-w-scaling.png)
+
+### Multi-Arity Scaling (`2×2`, `3×2`, `4×2`, `5×2` | `r25` vs. `r26`, `rate=2`)
+
+> **Build-tag note:** The `r26` verifier curves below were captured with opt-in `-tags stdlib_mldsa` (Go 1.27 stdlib `crypto/mldsa` + `piop.DrainProverPools()`). Default builds retain `cloudflare/circl` AVX2 in `pqidemix/ephem` to preserve `2×2` verifier peak numbers (`r25`).
+
+- **Prover (`2×2 → 3×2` $\mu$ cliff vs. `3×2 → 5×2` flat plateau):** Crossing from `2×2` to `3×2` steps $\mu=15\to 16$ (`sha256-compact`) and $\mu=16\to 17, k_Q=15\to 16$ (full `sha256`), cutting `W=32` throughput ~52–54%. `3×2`, `4×2`, and `5×2` share the same power-of-2 domain, keeping `W=32` throughput nearly flat (`77.4 / 77.0 / 78.4 ops/s` compact; `36.6 / 35.5 / 36.9 ops/s` full in `r26`).
+- **Verifier (`+2.34 ms/input` `pqidemix` linear scaling + unpinned `4×2`/`5×2` cliff):** Verifier cost is dominated by input-linear `lnp.VerifyP2` (`45–49%` CPU, cryptographically non-batchable across inputs) and redundant $O(N)$ `TokenRequest` pre-hashing (`11–18%` CPU, tracked in [panurus#3124](https://github.com/LFDT-Panurus/panurus/issues/3124)); parallelizing multi-input `pqidemix` verification is tracked in [panurus#3126](https://github.com/LFDT-Panurus/panurus/issues/3126). `3×2` is pinned (`v13`), whereas `4×2` and `5×2` fall back to `v12` until pinned arities are bound in `PublicParams`.
+
+![Prover multi-arity scaling across 2x2 to 5x2](images/zkatsnark-amd64-arity-prover-rate2-w-scaling.png)
+
+![Verifier multi-arity scaling across 2x2 to 5x2](images/zkatsnark-amd64-arity-verifier-rate2-w-scaling.png)
+
+![Multi-arity summary vs input count 2 to 5](images/zkatsnark-amd64-arity-summary-2-to-5-inputs.png)
 
 ### Goldilocks $\mathbb{F}_{p^4}$ (`goldilocks-r1` → `goldilocks-r2`, archived at `archive/goldilocks-r2`) vs. BN254 Reference
 
@@ -342,7 +355,7 @@ Adding 2× `pqidemix` signatures (`+88.7 KB/tx`, or `+106.7 KB/tx` for `lazer`) 
 
 ---
 
-## 5. Implemented History (`0a1c9fa` → `r25`)
+## 5. Implemented History (`0a1c9fa` → `r26`)
 
 *Full per-wave narrative, Apple M1 Max baselines, and Tier 1–4 derivations are archived in [Optimization History & Deep-Dive Archive](zkatsnark-hyperplonk-optimizations-history.md).*
 
@@ -359,6 +372,7 @@ Adding 2× `pqidemix` signatures (`+88.7 KB/tx`, or `+106.7 KB/tx` for `lazer`) 
 | **`r22`** (16-way AVX-512F `Octopus` + `versionV12` Batched Statement) | 16-way AVX-512F `verifyOctopusClimb16` (`whir/merkle.go`, `whir/sha256_amd64.go`), single-absorb `bindStatementV2` (`whir/whir.go`, `bn254/marshal.go` `versionV12`, `ProofDecoder` reset), `SetHyperPlonkDefaultMaxFinalVars` + `SetHyperPlonkBatchedStatement` + A/B harness flags *(promoted to default `true` in Wave 2)*. | Full sweep (`v12+Octopus`, provisional CV `15.3–16.8%`): `sha256-compact` Verifier `W=32` **4,665.0 ops/s (+14.3% vs `r20`)**, `W=1` **6.56 ms**; Prover `rate=1/2` **208.9 / 159.0 ops/s**. Full `sha256` Verifier `W=32` **4,565.3 ops/s (+12.6% vs `r21`)**, `W=1` **6.67 ms**; Prover `rate=1/2` **107.9 / 79.3 ops/s**. Isolated `sha256-compact` A/B (`30s`/step): `base_v11` `4,098.6` → `+v12` `4,344.5` (+6.0%) → `+v12+Octopus` `4,678.6 ops/s` (+14.2%, `W=1` `-11.7%`, CV 13.9%); `MaxFinalVars=5\|6` (`4,666.7` / `4,658.3`) statistically indistinguishable from `0` inside ~14% CV. |
 | **Wave 2 / `r23`** (`v12+Octopus` Default, Local `vk` `versionV13`, Cost-Ordered Early-Reject + Opt-in Adaptive `par.Claim`) | Default `octopusProofs`/`batchedStatement` (`whir/whir.go`), `SetupWithSRS` `DefaultMaxFinalVars` parity (`backend/srs.go`); `whir.LocalTree0` + `OmitTree0` (`whir/local_tree0.go`, `bn254/marshal.go` `versionV13`, transcript `[]byte{2}`), deterministic 8-arity pinned set + bounded `actionVerifierCache` (`prepared/prepared.go`); two-phase cost-ordered early-reject + opt-in monotonic `max(1, GOMAXPROCS/4)` adaptive `par.Claim` `Sig \|\| ZK` (`zkErrChPool`, `false` by default for flat scaling) + packed-atomic EWMA invalid-sig circuit breaker (`validator/validator.go`, `validator_transfer_sig.go`). | **Sapphire Rapids (`30s`/step, `bits=64`, `rate=2`, 0% err, flat linear scaling `W=1..32`):** **`sha256-compact` Verifier (`+v13 Local VK`)** `W=1` **`5.67 ms`** (`174.3/s`), **`W=32` `5,378.7 ops/s` (+15.3% vs `r22`, +31.7% vs `r20`, 96.4% linear)**, P50 `5.82 ms`, P95 `6.50 ms`, P99 `8.84 ms`, CV **`2.6–7.2%` (`W=1..24`) / `11.17%` (`W=32`)**, alloc **`5.87 GB/s` (-37.0%)**. **Full `sha256` Verifier (`+v13 Local VK`):** `W=1` **`5.83 ms`** (`169.7/s`), **`W=32` `5,269.6 ops/s` (+15.4% vs `r22`, +30.0% vs `r21`, 97.1% linear)**, P50 `5.95 ms`, P95 `6.42 ms`, P99 `8.83 ms`, CV **`3.0–5.7%` (`W=1..24`) / `11.15%` (`W=32`)**, alloc **`5.98 GB/s` (-36.0%)**. *(Opt-in `-adaptive_parallel_verify=true` cuts `W=1..8` P50 to `3.23–3.31 ms` with `< 9.5%` CV. `W=32` `pprof` confirmed `83.25%` of remaining heap allocs are upstream `panurus#3108`.)* |
 | **`r24`–`r25`** (`pqidemix` Native Owners + SHA-256 Prehash / `VZEROUPPER` / Prover Pool Drain) | Removed `IdemixIssuerPublicKeys` from `snarkpp.proto` (tag 13 reserved) and ~330 LOC BN254 `idemixnym` fast path (`driver/deserializer.go`, `ws.go`); derived legacy `idemix` strictly from `LegacyDLogPublicParams`. In `r25`: added domain-separated SHA-256 pre-hashing (`prehashMsg`) with entry `clearAVXState()` (`VZEROUPPER` before `sha256.Sum256`, preventing ~45 ms AVX-to-SSE stall in `blockSHANI`) in `pqidemix/ephem/{mldsa,ephem}.go`, lock-free `presVerifier` cleanup in `pqidemix/identity.go`, and `DrainProverPools()` (`whir/pool.go` + `bn254/solver.go` `scsScratchFree`) in `validator_test.go`. | **Sapphire Rapids (`30s`/step, `bits=64`, `rate=2`, `v13` Local VK, `0%` err):** **`sha256-compact` Verifier** jumped from `3,455.3` (`r24`) → **`4,050.9 ops/s`** (`r25`, **+17.2%**, `W=1` `7.06 ms`, CV `4.97%`), or **`4,119.3 ops/s`** (`W=32`) / **`4.58 ms` `W=1`** (CV `5.34%` — beating classical `r23` `5.67 ms`) with `-adaptive_parallel_verify=true`. **Full `sha256` Verifier** jumped from `3,222.1` (`r24`, P99 `21.2–27.3 ms`) → **`3,976.0 ops/s`** (`r25`, **+23.4%**, `W=1` `7.17 ms`, `W=32` P99 `15.06 ms`, `W=1..16` CV `3.4–7.8%`). **Prover (`r24`)** improved `+3.6%` to `+6.7%` at `W=32` (`213.0 / 152.3` compact, `98.3 / 73.7` full, CV `2.16–3.74%`). |
+| **`r26`** (Multi-Arity `2×2..5×2` Prover Witness/Solver Opt, Parallel `LocalTree0`, PIOP Pool Drain & Opt-in `-tags stdlib_mldsa`) | Optimized `WiresFromValuesRotated` (`piop/packer.go` + `rnd/rnd.go`: precomputed `InitSynthLevels`, `±1` fast-path, eliminated `NbOrigWires` copy/clear, fused `ParallelAESStream` into scatter); added reverse-reachability `bpKindAdd` solver pruning (`bn254/solver.go`, cached via `prunedSolverCache`); parallelized `NewLocalTree0` (`whir/local_tree0.go`); added `piop.DrainProverPools()` (`piop/protocol.go`, clearing `136–272 MB` `largeScratches` leak) + double `runtime.GC()` in `validator_test.go`; kept `cloudflare/circl` AVX2 default in `pqidemix/ephem` and added opt-in `-tags stdlib_mldsa` (Go 1.27 stdlib `crypto/mldsa`). Filed [panurus#3126](https://github.com/LFDT-Panurus/panurus/issues/3126) for thread-safe parallel `SignatureProvider`. | **Sapphire Rapids (`30s`/step, `bits=64`, `0%` err):** **Prover (10/10 workloads improved, zero regressions):** `W=1` P50 **`-4.4%` to `-10.9%`** (`2×2` compact `rate=1/2` **`43.13 / 44.12 ms`**, full **`60.24 / 64.10 ms`**; `5×2` full `rate=2` `107.91 → 96.19 ms`), `W=32` throughput **`+1.7%` to `+9.6%`** (`2×2` compact `rate=1` **`216.6 ops/s`**, full `rate=1` **`107.8 ops/s`**; `5×2` compact `rate=2` **`78.4 ops/s`**, full **`36.9 ops/s`**, CV `1.89–3.57%`). **Verifier (`-tags stdlib_mldsa`):** cuts `inuse_space` **`-48.7%`**, eliminates `circl`'s `4.55–4.72 GB` `mheap_.lock` allocs, cuts `3×2..5×2` `W=32` P99 **`-12%` to `-23%`** and halves CV (`23.2% → 12.3%` on `5×2` compact), trading `~0.10–0.14 ms/tx` pure-Go verify on `2×2` (`circl` remains default to preserve `2×2` peak). |
 
 ---
 

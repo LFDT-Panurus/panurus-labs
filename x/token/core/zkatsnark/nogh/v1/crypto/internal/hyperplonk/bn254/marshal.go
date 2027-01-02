@@ -1096,6 +1096,7 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 						ops[i] = piop.SynthLinearOp{Dst: int32(dst), Srcs: srcs, Coefs: coefs} //nolint:gosec // bounded by totalWires
 					}
 					idx.SynthOps = ops
+					idx.InitSynthLevels()
 				}
 				if r.err == nil {
 					for i, v := range slotVar {
@@ -1144,7 +1145,7 @@ func (pk *ProvingKey) ReadFrom(in io.Reader) (int64, error) {
 	if idx.ComputeDigest() != vk.Circuit {
 		return r.n, errors.Errorf("%w: tables do not match the circuit hash", ErrInvalidKey)
 	}
-	p := &ProvingKey{Vk: vk, index: idx}
+	p := &ProvingKey{Vk: vk, index: idx, prunedSolver: new(prunedSolverCache)}
 	if err := p.commit(); err != nil {
 		return r.n, errors.Errorf("%w: %v", ErrInvalidKey, err)
 	}

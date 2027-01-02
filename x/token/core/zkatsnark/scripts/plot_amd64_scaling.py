@@ -54,7 +54,8 @@ PROVER_MILESTONES = [
     ("amd64-ifma52-r20-sapphire-rapids", "r20: 8-aligned par.Range + pure-SSE SHA-NI transcript", "#333333", "*", "--", 2.0, False),
     ("amd64-ifma52-r22-sapphire-rapids", "r22: 16x AVX512 Octopus + v12 batched statement", "#1f78b4", "o", "-.", 2.1, True),
     ("amd64-ifma52-r23-sapphire-rapids", "r23: v13 Local VK + early-reject (idemixnym)", "#d62728", "D", "-", 2.3, True),
-    ("amd64-ifma52-r24-pqidemix-sapphire-rapids", "r24: pqidemix native owners (v12+Octopus)", "#00a86b", "P", "-", 2.7, True),
+    ("amd64-ifma52-r24-pqidemix-sapphire-rapids", "r24: pqidemix native owners (v12+Octopus)", "#00a86b", "P", "-", 2.4, True),
+    ("amd64-ifma52-r26-arity-opt-sapphire-rapids", "r26: fused RNG/SynthOps + pruned solver (PQ)", "#ff1493", "*", "-", 2.8, True),
 ]
 
 VERIFIER_MILESTONES = [
@@ -74,7 +75,8 @@ VERIFIER_MILESTONES = [
     ("amd64-ifma52-r22-sapphire-rapids", "r22: 16x AVX512 Octopus + v12 batched statement", "#1f78b4", "o", "-.", 2.1),
     ("amd64-ifma52-r23-sapphire-rapids", "r23: v13 Local VK + early-reject (idemixnym)", "#d62728", "D", "-", 2.3),
     ("amd64-ifma52-r24-pqidemix-sapphire-rapids", "r24: pqidemix native owners + v13 Local VK (PQ)", "#00a86b", "P", "-", 2.4),
-    ("amd64-ifma52-r25-pqidemix-opt-sapphire-rapids", "r25: pqidemix SHA-256 prehash + VZEROUPPER + pool drain (PQ)", "#ff1493", "*", "-", 2.9),
+    ("amd64-ifma52-r25-pqidemix-opt-sapphire-rapids", "r25: pqidemix SHA-256 prehash + VZEROUPPER + pool drain (PQ)", "#ff1493", "*", "-", 2.6),
+    ("amd64-ifma52-r26-arity-opt-sapphire-rapids", "r26: opt-in -tags stdlib_mldsa + PIOP pool drain (PQ)", "#0055cc", "s", "-", 2.8),
 ]
 
 
@@ -115,6 +117,10 @@ def parse_log(path: str) -> dict[int, dict[str, float]]:
             m = re.search(r"\bP95\s+([0-9.]+[a-zµ]+)", line)
             if m:
                 data[cur_w]["p95"] = parse_duration_ms(m.group(1))
+                continue
+            m = re.search(r"\bP99\s+([0-9.]+[a-zµ]+)", line)
+            if m:
+                data[cur_w]["p99"] = parse_duration_ms(m.group(1))
                 continue
             m = re.search(r"\bCV\s+([0-9.]+)%", line)
             if m:
@@ -419,11 +425,15 @@ SHA256_FULL_R22_FOLDER = "sha256-full-r22-sapphire-rapids"
 SHA256_FULL_R23_FOLDER = "sha256-full-r23-sapphire-rapids"
 SHA256_FULL_R24_FOLDER = "sha256-full-r24-pqidemix-sapphire-rapids"
 SHA256_FULL_R25_FOLDER = "sha256-full-r25-pqidemix-opt-sapphire-rapids"
+SHA256_FULL_R26_FOLDER = "sha256-full-r26-arity-opt-sapphire-rapids"
 SHA256_COMPACT_REF_FOLDER = "amd64-ifma52-r20-sapphire-rapids"
 SHA256_COMPACT_R22_FOLDER = "amd64-ifma52-r22-sapphire-rapids"
 SHA256_COMPACT_R23_FOLDER = "amd64-ifma52-r23-sapphire-rapids"
 SHA256_COMPACT_R24_FOLDER = "amd64-ifma52-r24-pqidemix-sapphire-rapids"
 SHA256_COMPACT_R25_FOLDER = "amd64-ifma52-r25-pqidemix-opt-sapphire-rapids"
+SHA256_COMPACT_R26_FOLDER = "amd64-ifma52-r26-arity-opt-sapphire-rapids"
+ARITY_BASE_FOLDER = "arity-3-4-5-sapphire-rapids"
+ARITY_OPT_FOLDER = "arity-3-4-5-opt-sapphire-rapids"
 
 
 def plot_sha256_full_prover(data_dir: str, out_dir: str, rate: int, filename: str) -> None:
@@ -432,7 +442,9 @@ def plot_sha256_full_prover(data_dir: str, out_dir: str, rate: int, filename: st
     r22_log = os.path.join(data_dir, SHA256_FULL_R22_FOLDER, f"prover_sha256_johnson_rate{rate}.txt")
     r23_log = os.path.join(data_dir, SHA256_FULL_R23_FOLDER, f"prover_sha256_johnson_rate{rate}.txt")
     r24_log = os.path.join(data_dir, SHA256_FULL_R24_FOLDER, f"prover_sha256_johnson_rate{rate}.txt")
-    compact_log = os.path.join(data_dir, SHA256_COMPACT_REF_FOLDER, f"prover_sha256-compact_johnson_rate{rate}.txt")
+    r26_log = os.path.join(data_dir, SHA256_FULL_R26_FOLDER, f"prover_sha256_johnson_rate{rate}.txt")
+    compact_r26 = os.path.join(data_dir, SHA256_COMPACT_R26_FOLDER, f"prover_sha256-compact_johnson_rate{rate}.txt")
+    compact_log = compact_r26 if os.path.isfile(compact_r26) else os.path.join(data_dir, SHA256_COMPACT_REF_FOLDER, f"prover_sha256-compact_johnson_rate{rate}.txt")
     if not (os.path.isfile(full_log) and os.path.isfile(compact_log)):
         return
 
@@ -441,7 +453,9 @@ def plot_sha256_full_prover(data_dir: str, out_dir: str, rate: int, filename: st
     d_r22 = parse_log(r22_log) if os.path.isfile(r22_log) else None
     d_r23 = parse_log(r23_log) if os.path.isfile(r23_log) else None
     d_r24 = parse_log(r24_log) if os.path.isfile(r24_log) else None
+    d_r26 = parse_log(r26_log) if os.path.isfile(r26_log) else None
     d_comp = parse_log(compact_log)
+    comp_lbl = "sha256-compact (r26, μ=15 + pqidemix)" if compact_log == compact_r26 else "sha256-compact (r20 ref, μ=15)"
     series = [
         (d_full, "Full sha256 (f5fdbb9, μ=17 unpacked)", "#7f7f7f", "^", ":", 1.8),
     ]
@@ -452,8 +466,10 @@ def plot_sha256_full_prover(data_dir: str, out_dir: str, rate: int, filename: st
     if d_r23 is not None:
         series.append((d_r23, "Full sha256 (r23, μ=16 + v13 Local VK, idemixnym)", "#d62728", "D", "-", 2.3))
     if d_r24 is not None:
-        series.append((d_r24, "Full sha256 (r24, μ=16 + pqidemix)", "#00a86b", "P", "-", 2.7))
-    series.append((d_comp, "sha256-compact (r20 ref, μ=15)", "#1f77b4", "s", "--", 2.0))
+        series.append((d_r24, "Full sha256 (r24, μ=16 + pqidemix)", "#00a86b", "P", "-", 2.4))
+    if d_r26 is not None:
+        series.append((d_r26, "Full sha256 (r26, μ=16 + witness/solver opt, pqidemix)", "#ff1493", "*", "-", 2.8))
+    series.append((d_comp, comp_lbl, "#1f77b4", "s", "--", 2.0))
 
     fig, axes = plt.subplots(2, 2, figsize=(14.5, 10.2), dpi=180)
     fig.suptitle(
@@ -493,8 +509,8 @@ def plot_sha256_full_prover(data_dir: str, out_dir: str, rate: int, filename: st
             alpha=0.8,
         )
 
-    d_latest_full = d_r24 if d_r24 is not None else (d_r23 if d_r23 is not None else (d_r22 if d_r22 is not None else (d_r21 if d_r21 is not None else d_full)))
-    latest_tag = "r24 (pqidemix)" if d_r24 is not None else ("r23" if d_r23 is not None else ("r22" if d_r22 is not None else "r21"))
+    d_latest_full = d_r26 if d_r26 is not None else (d_r24 if d_r24 is not None else (d_r23 if d_r23 is not None else (d_r22 if d_r22 is not None else (d_r21 if d_r21 is not None else d_full))))
+    latest_tag = "r26 (pqidemix opt)" if d_r26 is not None else ("r24 (pqidemix)" if d_r24 is not None else ("r23" if d_r23 is not None else ("r22" if d_r22 is not None else "r21")))
     t32_full, t32_comp = d_latest_full[32]["tput"], d_comp[32]["tput"]
     ax_tput.annotate(
         f"Full sha256 {latest_tag} W=32: {t32_full:.1f} ops/s",
@@ -619,6 +635,8 @@ def plot_sha256_full_verifier(data_dir: str, out_dir: str, filename: str) -> Non
     r23_log = os.path.join(data_dir, SHA256_COMPACT_R23_FOLDER, "verifier_sha256_johnson_rate2_v13.txt")
     r24_log = os.path.join(data_dir, SHA256_FULL_R24_FOLDER, "verifier_sha256_johnson_rate2.txt")
     r25_log = os.path.join(data_dir, SHA256_FULL_R25_FOLDER, "verifier_sha256_johnson_rate2_v13.txt")
+    r26_log = os.path.join(data_dir, SHA256_FULL_R26_FOLDER, "verifier_sha256_johnson_rate2_v13.txt")
+    compact_r26 = os.path.join(data_dir, SHA256_COMPACT_R26_FOLDER, "verifier_sha256-compact_johnson_rate2.txt")
     compact_r25 = os.path.join(data_dir, SHA256_COMPACT_R25_FOLDER, "verifier_sha256-compact_johnson_rate2.txt")
     compact_r24 = os.path.join(data_dir, SHA256_COMPACT_R24_FOLDER, "verifier_sha256-compact_johnson_rate2.txt")
     compact_r23 = os.path.join(data_dir, SHA256_COMPACT_R23_FOLDER, "verifier_sha256-compact_johnson_rate2.txt")
@@ -637,8 +655,10 @@ def plot_sha256_full_verifier(data_dir: str, out_dir: str, filename: str) -> Non
     d_r23 = parse_log(r23_log) if os.path.isfile(r23_log) else None
     d_r24 = parse_log(r24_log) if os.path.isfile(r24_log) else None
     d_r25 = parse_log(r25_log) if os.path.isfile(r25_log) else None
+    d_r26 = parse_log(r26_log) if os.path.isfile(r26_log) else None
     d_comp_r24 = parse_log(compact_r24) if os.path.isfile(compact_r24) else None
     d_comp_r25 = parse_log(compact_r25) if os.path.isfile(compact_r25) else None
+    d_comp_r26 = parse_log(compact_r26) if os.path.isfile(compact_r26) else None
     d_comp = parse_log(compact_log)
     comp_label = (
         "sha256-compact (r23 ref, μ=15 + v13 Local VK, idemixnym)"
@@ -657,11 +677,15 @@ def plot_sha256_full_verifier(data_dir: str, out_dir: str, filename: str) -> Non
     if d_r24 is not None:
         series.append((d_r24, "Full sha256 (r24, μ=16 + v13 Local VK, pqidemix)", "#00a86b", "P", "-", 2.3))
     if d_r25 is not None:
-        series.append((d_r25, "Full sha256 (r25, μ=16 + v13 + prehash/drain, pqidemix)", "#ff1493", "*", "-", 2.9))
+        series.append((d_r25, "Full sha256 (r25, μ=16 + v13 + prehash/drain, pqidemix)", "#ff1493", "*", "-", 2.5))
+    if d_r26 is not None:
+        series.append((d_r26, "Full sha256 (r26, μ=16 + v13 + opt-in stdlib_mldsa/drain, pqidemix)", "#0055cc", "s", "-", 2.8))
     if d_comp_r24 is not None:
         series.append((d_comp_r24, "sha256-compact (r24, μ=15 + v13 Local VK, pqidemix)", "#17becf", "X", "--", 2.0))
     if d_comp_r25 is not None:
-        series.append((d_comp_r25, "sha256-compact (r25, μ=15 + v13 + prehash/drain, pqidemix)", "#9467bd", "D", "--", 2.4))
+        series.append((d_comp_r25, "sha256-compact (r25, μ=15 + v13 + prehash/drain, pqidemix)", "#9467bd", "D", "--", 2.2))
+    if d_comp_r26 is not None:
+        series.append((d_comp_r26, "sha256-compact (r26, μ=15 + v13 + opt-in stdlib_mldsa/drain, pqidemix)", "#118ab2", "P", "--", 2.5))
     series.append((d_comp, comp_label, "#1f77b4", "s", "--", 2.0))
 
     fig, axes = plt.subplots(1, 3, figsize=(16.0, 6.2), dpi=180)
@@ -1077,6 +1101,371 @@ def plot_goldilocks_verifier(data_dir: str, out_dir: str, filename: str) -> None
     print(f"Wrote {out_path}")
 
 
+def _load_arity_logs(data_dir: str, role: str, scheme: str, phase: str) -> dict[int, dict[int, dict[str, float]]]:
+    """Load {num_inputs: parsed_log} for N in (2, 3, 4, 5) with 2 outputs at rate=2."""
+    out: dict[int, dict[int, dict[str, float]]] = {}
+    if phase == "r26":
+        if role == "prover":
+            p2 = (
+                os.path.join(data_dir, SHA256_COMPACT_R26_FOLDER, "prover_sha256-compact_johnson_rate2.txt")
+                if scheme == "sha256-compact"
+                else os.path.join(data_dir, SHA256_FULL_R26_FOLDER, "prover_sha256_johnson_rate2.txt")
+            )
+        else:
+            p2 = (
+                os.path.join(data_dir, SHA256_COMPACT_R26_FOLDER, "verifier_sha256-compact_johnson_rate2.txt")
+                if scheme == "sha256-compact"
+                else os.path.join(data_dir, SHA256_FULL_R26_FOLDER, "verifier_sha256_johnson_rate2_v13.txt")
+            )
+        if os.path.isfile(p2):
+            out[2] = parse_log(p2)
+        folder = os.path.join(data_dir, ARITY_OPT_FOLDER)
+    else:
+        if role == "prover":
+            p2 = (
+                os.path.join(data_dir, SHA256_COMPACT_R24_FOLDER, "prover_sha256-compact_johnson_rate2.txt")
+                if scheme == "sha256-compact"
+                else os.path.join(data_dir, SHA256_FULL_R24_FOLDER, "prover_sha256_johnson_rate2.txt")
+            )
+        else:
+            p2 = (
+                os.path.join(data_dir, SHA256_COMPACT_R25_FOLDER, "verifier_sha256-compact_johnson_rate2.txt")
+                if scheme == "sha256-compact"
+                else os.path.join(data_dir, SHA256_FULL_R25_FOLDER, "verifier_sha256_johnson_rate2_v13.txt")
+            )
+        if os.path.isfile(p2):
+            out[2] = parse_log(p2)
+        folder = os.path.join(data_dir, ARITY_BASE_FOLDER)
+
+    for n_in in (3, 4, 5):
+        if role == "prover":
+            p = os.path.join(folder, f"prover_{scheme}_rate2_{n_in}x2.txt")
+        else:
+            ver = "v13" if n_in == 3 else "v12"
+            p = os.path.join(folder, f"verifier_{scheme}_rate2_{n_in}x2_{ver}.txt")
+        if os.path.isfile(p):
+            out[n_in] = parse_log(p)
+    return out
+
+
+def plot_arity_prover_w_scaling(data_dir: str, out_dir: str, filename: str) -> None:
+    comp = _load_arity_logs(data_dir, "prover", "sha256-compact", "r26")
+    full = _load_arity_logs(data_dir, "prover", "sha256", "r26")
+    if len(comp) < 3 or len(full) < 3:
+        return
+
+    arity_workers = [1, 4, 8, 16, 32]
+    styles = {
+        ("sha256-compact", 2): ("sha256-compact 2×2 (μ=15)", "#1f77b4", "o", "-", 2.6),
+        ("sha256-compact", 3): ("sha256-compact 3×2 (μ=16)", "#17becf", "s", "-", 2.3),
+        ("sha256-compact", 4): ("sha256-compact 4×2 (μ=16)", "#2ca02c", "^", "--", 2.0),
+        ("sha256-compact", 5): ("sha256-compact 5×2 (μ=16)", "#00a86b", "D", "-.", 2.3),
+        ("sha256", 2): ("Full sha256 2×2 (μ=16)", "#d62728", "o", "-", 2.6),
+        ("sha256", 3): ("Full sha256 3×2 (μ=17)", "#ff7f0e", "s", "-", 2.3),
+        ("sha256", 4): ("Full sha256 4×2 (μ=17)", "#9467bd", "^", "--", 2.0),
+        ("sha256", 5): ("Full sha256 5×2 (μ=17)", "#8c564b", "D", "-.", 2.3),
+    }
+
+    fig, axes = plt.subplots(2, 2, figsize=(15.0, 10.6), dpi=180)
+    fig.suptitle(
+        "ZKAT-SNARK HyperPlonk+WHIR Prover Multi-Arity Scaling (2×2, 3×2, 4×2, 5×2 | whir_log_inv_rate=2, r26)\n"
+        "Intel Xeon Sapphire Rapids (32 vCPUs / 16 cores, linux/amd64) | 64-bit, BN254, pqidemix, hyperplonk-johnson, native_lookups",
+        fontsize=11.5,
+        fontweight="bold",
+        y=0.985,
+    )
+    ax_tput, ax_lat = axes[0]
+    ax_eff, ax_cv = axes[1]
+
+    for scheme, logs in (("sha256-compact", comp), ("sha256", full)):
+        for n_in in (2, 3, 4, 5):
+            if n_in not in logs:
+                continue
+            d = logs[n_in]
+            label, color, marker, ls, lw = styles[(scheme, n_in)]
+            ws = [w for w in arity_workers if w in d and "tput" in d[w]]
+            tputs = [d[w]["tput"] for w in ws]
+            p50s = [d[w]["p50"] for w in ws]
+            effs = [1000.0 / t for t in tputs]
+            cvs = [d[w]["cv"] for w in ws]
+
+            ax_tput.plot(ws, tputs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=6.0)
+            ax_lat.plot(ws, p50s, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=6.0)
+            ax_eff.plot(ws, effs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=6.0)
+            ax_cv.plot(ws, cvs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=6.0)
+
+    ax_tput.annotate(
+        "μ=15→16 cliff\n(158→77 ops/s)",
+        xy=(32, comp[3][32]["tput"]),
+        xytext=(19.5, 118),
+        arrowprops={"arrowstyle": "->", "color": "#1f77b4", "lw": 1.2},
+        color="#1f77b4",
+        fontweight="bold",
+        fontsize=9.0,
+    )
+    ax_tput.annotate(
+        "3×2..5×2 flat plateau\n(35.5–36.9 ops/s, μ=17)",
+        xy=(32, full[5][32]["tput"]),
+        xytext=(15.5, 12),
+        arrowprops={"arrowstyle": "->", "color": "#8c564b", "lw": 1.2},
+        color="#8c564b",
+        fontweight="bold",
+        fontsize=9.0,
+    )
+
+    ax_tput.set_title("Real Throughput (ops/s) vs. W (higher is better)", fontweight="bold", fontsize=11)
+    ax_tput.set_xlabel("Concurrent Workers (W)")
+    ax_tput.set_ylabel("Throughput (ops/s)")
+    ax_tput.set_xticks(arity_workers)
+    ax_tput.set_ylim(bottom=0)
+    ax_tput.grid(True, which="major", linestyle="--", alpha=0.4)
+
+    ax_lat.set_title("P50 Median Latency (ms) vs. W (lower is better)", fontweight="bold", fontsize=11)
+    ax_lat.set_xlabel("Concurrent Workers (W)")
+    ax_lat.set_ylabel("Latency (ms, log scale)")
+    ax_lat.set_yscale("log")
+    ax_lat.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{int(y)}" if y >= 1 else f"{y:g}"))
+    ax_lat.set_xticks(arity_workers)
+    ax_lat.grid(True, which="major", linestyle="--", alpha=0.4)
+
+    ax_eff.set_title("Effective Amortized Time / Transfer (ms) vs. W (lower is better)", fontweight="bold", fontsize=11)
+    ax_eff.set_xlabel("Concurrent Workers (W)")
+    ax_eff.set_ylabel("Effective Time (ms/op, log scale)")
+    ax_eff.set_yscale("log")
+    ax_eff.yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: f"{int(y)}" if y >= 1 else f"{y:g}"))
+    ax_eff.set_xticks(arity_workers)
+    ax_eff.grid(True, which="major", linestyle="--", alpha=0.4)
+
+    ax_cv.set_title("Latency Coefficient of Variation CV (%) vs. W (lower is better)", fontweight="bold", fontsize=11)
+    ax_cv.set_xlabel("Concurrent Workers (W)")
+    ax_cv.set_ylabel("CV (%)")
+    target10 = ax_cv.axhline(10.0, color="#a02020", linestyle="--", linewidth=1.3, label="10% target ceiling")
+    ax_cv.axhspan(0, 10.0, color="#2ca02c", alpha=0.07)
+    ax_cv.set_ylim(bottom=0, top=14.0)
+    ax_cv.set_xticks(arity_workers)
+    ax_cv.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_cv.legend(handles=[target10], loc="upper right", fontsize=8.5, framealpha=0.92)
+
+    handles, labels = ax_tput.get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.012), ncol=4, fontsize=8.8, frameon=True)
+    fig.tight_layout(rect=[0, 0.085, 1, 0.915])
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, filename)
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
+def plot_arity_verifier_w_scaling(data_dir: str, out_dir: str, filename: str) -> None:
+    comp = _load_arity_logs(data_dir, "verifier", "sha256-compact", "r26")
+    full = _load_arity_logs(data_dir, "verifier", "sha256", "r26")
+    if len(comp) < 3 or len(full) < 3:
+        return
+
+    arity_workers = [1, 4, 8, 16, 32]
+    styles = {
+        ("sha256-compact", 2): ("sha256-compact 2×2 (v13)", "#1f77b4", "o", "-", 2.6),
+        ("sha256-compact", 3): ("sha256-compact 3×2 (v13)", "#17becf", "s", "-", 2.3),
+        ("sha256-compact", 4): ("sha256-compact 4×2 (v12)", "#2ca02c", "^", "-", 2.2),
+        ("sha256-compact", 5): ("sha256-compact 5×2 (v12)", "#00a86b", "D", "-", 2.3),
+        ("sha256", 2): ("Full sha256 2×2 (v13)", "#d62728", "o", "--", 2.4),
+        ("sha256", 3): ("Full sha256 3×2 (v13)", "#ff7f0e", "s", "--", 2.2),
+        ("sha256", 4): ("Full sha256 4×2 (v12)", "#9467bd", "^", "--", 2.1),
+        ("sha256", 5): ("Full sha256 5×2 (v12)", "#8c564b", "D", "--", 2.2),
+    }
+
+    fig, axes = plt.subplots(1, 3, figsize=(16.0, 6.0), dpi=180)
+    fig.suptitle(
+        "ZKAT-SNARK HyperPlonk+WHIR Verifier Multi-Arity Scaling (2×2, 3×2, 4×2, 5×2 | whir_log_inv_rate=2, r26)\n"
+        "Intel Xeon Sapphire Rapids (32 vCPUs / 16 cores, linux/amd64) | 64-bit, BN254, pqidemix (opt-in -tags stdlib_mldsa + PIOP pool drain)",
+        fontsize=11.5,
+        fontweight="bold",
+        y=0.98,
+    )
+    ax_tput, ax_lat, ax_cv = axes
+
+    for scheme, logs in (("sha256-compact", comp), ("sha256", full)):
+        for n_in in (2, 3, 4, 5):
+            if n_in not in logs:
+                continue
+            d = logs[n_in]
+            label, color, marker, ls, lw = styles[(scheme, n_in)]
+            ws = [w for w in arity_workers if w in d and "tput" in d[w]]
+            tputs = [d[w]["tput"] for w in ws]
+            p50s = [d[w]["p50"] for w in ws]
+            cvs = [d[w]["cv"] for w in ws]
+
+            ax_tput.plot(ws, tputs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=6.0)
+            ax_lat.plot(ws, p50s, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=6.0)
+            ax_cv.plot(ws, cvs, label=label, color=color, marker=marker, linestyle=ls, linewidth=lw, markersize=6.0)
+
+    ax_tput.annotate(
+        "2×2 v13: ~3,936/s",
+        xy=(32, comp[2][32]["tput"]),
+        xytext=(15.5, comp[2][32]["tput"] * 0.96),
+        arrowprops={"arrowstyle": "->", "color": "#1f77b4", "lw": 1.1},
+        color="#1f77b4",
+        fontweight="bold",
+        fontsize=9.0,
+    )
+    ax_tput.annotate(
+        "5×2 v12: ~1,882/s\n(5× pqidemix + v12)",
+        xy=(32, comp[5][32]["tput"]),
+        xytext=(17.0, 380),
+        arrowprops={"arrowstyle": "->", "color": "#00a86b", "lw": 1.1},
+        color="#00a86b",
+        fontweight="bold",
+        fontsize=9.0,
+    )
+
+    ax_tput.set_title("Verifier Throughput (ops/s) vs. W", fontweight="bold", fontsize=11)
+    ax_tput.set_xlabel("Concurrent Workers (W)")
+    ax_tput.set_ylabel("Throughput (ops/s)")
+    ax_tput.set_xticks(arity_workers)
+    ax_tput.set_ylim(bottom=0)
+    ax_tput.grid(True, which="major", linestyle="--", alpha=0.4)
+
+    ax_lat.set_title("Verifier P50 Latency (ms) vs. W", fontweight="bold", fontsize=11)
+    ax_lat.set_xlabel("Concurrent Workers (W)")
+    ax_lat.set_ylabel("P50 Latency (ms)")
+    ax_lat.set_xticks(arity_workers)
+    ax_lat.set_ylim(bottom=0)
+    ax_lat.grid(True, which="major", linestyle="--", alpha=0.4)
+
+    ax_cv.set_title("Verifier Latency CV (%) vs. W", fontweight="bold", fontsize=11)
+    ax_cv.set_xlabel("Concurrent Workers (W)")
+    ax_cv.set_ylabel("CV (%)")
+    target10 = ax_cv.axhline(10.0, color="#a02020", linestyle="--", linewidth=1.3, label="10% target ceiling")
+    ax_cv.axhspan(0, 10.0, color="#2ca02c", alpha=0.07)
+    ax_cv.set_ylim(bottom=0, top=22.0)
+    ax_cv.set_xticks(arity_workers)
+    ax_cv.grid(True, which="major", linestyle="--", alpha=0.4)
+    ax_cv.legend(handles=[target10], loc="upper left", fontsize=8.5, framealpha=0.92)
+
+    handles, labels = ax_tput.get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.015), ncol=4, fontsize=8.6, frameon=True)
+    fig.tight_layout(rect=[0, 0.13, 1, 0.86])
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, filename)
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
+def plot_arity_summary_inputs(data_dir: str, out_dir: str, filename: str) -> None:
+    p_comp_base = _load_arity_logs(data_dir, "prover", "sha256-compact", "r25")
+    p_comp_opt = _load_arity_logs(data_dir, "prover", "sha256-compact", "r26")
+    p_full_base = _load_arity_logs(data_dir, "prover", "sha256", "r25")
+    p_full_opt = _load_arity_logs(data_dir, "prover", "sha256", "r26")
+
+    v_comp_base = _load_arity_logs(data_dir, "verifier", "sha256-compact", "r25")
+    v_comp_opt = _load_arity_logs(data_dir, "verifier", "sha256-compact", "r26")
+    v_full_base = _load_arity_logs(data_dir, "verifier", "sha256", "r25")
+    v_full_opt = _load_arity_logs(data_dir, "verifier", "sha256", "r26")
+    if len(p_comp_opt) < 4 or len(v_comp_opt) < 4:
+        return
+
+    inputs = [2, 3, 4, 5]
+    x_labels = ["2×2\n(v13)", "3×2\n(v13)", "4×2\n(v12)", "5×2\n(v12)"]
+
+    fig, axes = plt.subplots(2, 2, figsize=(15.0, 10.6), dpi=180)
+    fig.suptitle(
+        "ZKAT-SNARK Multi-Arity Scaling vs. Input Count (N = 2, 3, 4, 5 Inputs, 2 Outputs | rate=2, r25 vs. r26)\n"
+        "Intel Xeon Sapphire Rapids (32 vCPUs / 16 cores, linux/amd64) | 64-bit, BN254, pqidemix, hyperplonk-johnson, native_lookups",
+        fontsize=11.5,
+        fontweight="bold",
+        y=0.985,
+    )
+    ax_p1, ax_p32 = axes[0]
+    ax_v1, ax_v32 = axes[1]
+
+    # Top-Left: Prover W=1 P50 Latency
+    ax_p1.plot(inputs, [p_comp_base[n][1]["p50"] for n in inputs], color="#1f77b4", marker="o", ls="--", lw=1.8, alpha=0.75, label="sha256-compact (r24/r25 base)")
+    ax_p1.plot(inputs, [p_comp_opt[n][1]["p50"] for n in inputs], color="#1f77b4", marker="o", ls="-", lw=2.6, label="sha256-compact (r26 opt)")
+    ax_p1.plot(inputs, [p_full_base[n][1]["p50"] for n in inputs], color="#d62728", marker="s", ls="--", lw=1.8, alpha=0.75, label="Full sha256 (r24/r25 base)")
+    ax_p1.plot(inputs, [p_full_opt[n][1]["p50"] for n in inputs], color="#d62728", marker="s", ls="-", lw=2.6, label="Full sha256 (r26 opt)")
+    ax_p1.set_title("Prover W=1 P50 Latency (ms) vs. Inputs (lower is better)", fontweight="bold", fontsize=11)
+    ax_p1.set_ylabel("W=1 P50 Latency (ms)")
+    ax_p1.set_xticks(inputs)
+    ax_p1.set_xticklabels(["2×2\n(μ=15/16)", "3×2\n(μ=16/17)", "4×2\n(μ=16/17)", "5×2\n(μ=16/17)"])
+    ax_p1.set_ylim(bottom=0)
+    ax_p1.grid(True, linestyle="--", alpha=0.4)
+    ax_p1.legend(loc="upper left", fontsize=8.4, framealpha=0.92)
+
+    # Top-Right: Prover W=32 Throughput
+    ax_p32.plot(inputs, [p_comp_base[n][32]["tput"] for n in inputs], color="#1f77b4", marker="o", ls="--", lw=1.8, alpha=0.75, label="sha256-compact (r24/r25 base)")
+    ax_p32.plot(inputs, [p_comp_opt[n][32]["tput"] for n in inputs], color="#1f77b4", marker="o", ls="-", lw=2.6, label="sha256-compact (r26 opt)")
+    ax_p32.plot(inputs, [p_full_base[n][32]["tput"] for n in inputs], color="#d62728", marker="s", ls="--", lw=1.8, alpha=0.75, label="Full sha256 (r24/r25 base)")
+    ax_p32.plot(inputs, [p_full_opt[n][32]["tput"] for n in inputs], color="#d62728", marker="s", ls="-", lw=2.6, label="Full sha256 (r26 opt)")
+    ax_p32.set_title("Prover W=32 Throughput (ops/s) vs. Inputs (higher is better)", fontweight="bold", fontsize=11)
+    ax_p32.set_ylabel("W=32 Throughput (ops/s)")
+    ax_p32.set_xticks(inputs)
+    ax_p32.set_xticklabels(["2×2\n(μ=15/16)", "3×2\n(μ=16/17)", "4×2\n(μ=16/17)", "5×2\n(μ=16/17)"])
+    ax_p32.set_ylim(bottom=0)
+    ax_p32.grid(True, linestyle="--", alpha=0.4)
+    ax_p32.legend(loc="upper right", fontsize=8.4, framealpha=0.92)
+
+    # Bottom-Left: Verifier W=1 P50 Latency (including Sig||ZK par if present)
+    ax_v1.plot(inputs, [v_comp_base[n][1]["p50"] for n in inputs], color="#1f77b4", marker="o", ls="--", lw=1.8, alpha=0.75, label="sha256-compact seq (r25 base)")
+    ax_v1.plot(inputs, [v_comp_opt[n][1]["p50"] for n in inputs], color="#1f77b4", marker="o", ls="-", lw=2.6, label="sha256-compact seq (r26 opt)")
+    ax_v1.plot(inputs, [v_full_base[n][1]["p50"] for n in inputs], color="#d62728", marker="s", ls="--", lw=1.8, alpha=0.75, label="Full sha256 seq (r25 base)")
+    ax_v1.plot(inputs, [v_full_opt[n][1]["p50"] for n in inputs], color="#d62728", marker="s", ls="-", lw=2.6, label="Full sha256 seq (r26 opt)")
+    # Optional Sig||ZK adaptive_parallel_verify points for N=3,4,5
+    par_ns, par_vals = [], []
+    for n in (3, 4, 5):
+        ver = "v13" if n == 3 else "v12"
+        p = os.path.join(data_dir, ARITY_BASE_FOLDER, f"verifier_sha256-compact_rate2_{n}x2_{ver}_par.txt")
+        if os.path.isfile(p):
+            dp = parse_log(p)
+            if 1 in dp and "p50" in dp[1]:
+                par_ns.append(n)
+                par_vals.append(dp[1]["p50"])
+    if par_ns:
+        ax_v1.plot(par_ns, par_vals, color="#2ca02c", marker="^", ls="-.", lw=2.3, label="sha256-compact Sig||ZK par (r25)")
+    ax_v1.set_title("Verifier W=1 P50 Latency (ms) vs. Inputs (+2.34 ms/input pqidemix)", fontweight="bold", fontsize=11)
+    ax_v1.set_ylabel("W=1 P50 Latency (ms)")
+    ax_v1.set_xticks(inputs)
+    ax_v1.set_xticklabels(x_labels)
+    ax_v1.set_ylim(bottom=0)
+    ax_v1.grid(True, linestyle="--", alpha=0.4)
+    ax_v1.legend(loc="upper left", fontsize=8.2, framealpha=0.92)
+
+    # Bottom-Right: Verifier W=32 Throughput & CV reduction
+    ax_v32.plot(inputs, [v_comp_base[n][32]["tput"] for n in inputs], color="#1f77b4", marker="o", ls="--", lw=1.8, alpha=0.75, label="sha256-compact Tput (r25 base)")
+    ax_v32.plot(inputs, [v_comp_opt[n][32]["tput"] for n in inputs], color="#1f77b4", marker="o", ls="-", lw=2.6, label="sha256-compact Tput (r26 opt)")
+    ax_v32.plot(inputs, [v_full_base[n][32]["tput"] for n in inputs], color="#d62728", marker="s", ls="--", lw=1.8, alpha=0.75, label="Full sha256 Tput (r25 base)")
+    ax_v32.plot(inputs, [v_full_opt[n][32]["tput"] for n in inputs], color="#d62728", marker="s", ls="-", lw=2.6, label="Full sha256 Tput (r26 opt)")
+    ax_v32.axvline(3.5, color="#555555", linestyle=":", linewidth=1.3)
+    ax_v32.text(3.55, 3450, "v13 pinned |\n  unpinned v12 →", fontsize=8.5, color="#444444", fontweight="bold")
+    for n in (3, 4, 5):
+        cv_b = v_comp_base[n][32]["cv"]
+        cv_o = v_comp_opt[n][32]["cv"]
+        y = v_comp_opt[n][32]["tput"]
+        x_off = n - 0.58 if n == 5 else n - 0.25
+        ax_v32.annotate(
+            f"CV {cv_b:.0f}%→{cv_o:.0f}%",
+            xy=(n, y),
+            xytext=(x_off, y - 480),
+            fontsize=8.0,
+            color="#1f77b4",
+            fontweight="bold",
+        )
+    ax_v32.set_title("Verifier W=32 Throughput (ops/s) & CV Reduction vs. Inputs", fontweight="bold", fontsize=11)
+    ax_v32.set_ylabel("W=32 Throughput (ops/s)")
+    ax_v32.set_xticks(inputs)
+    ax_v32.set_xticklabels(x_labels)
+    ax_v32.set_ylim(bottom=0, top=4400)
+    ax_v32.grid(True, linestyle="--", alpha=0.4)
+    ax_v32.legend(loc="lower left", fontsize=8.2, framealpha=0.92)
+
+    fig.tight_layout(rect=[0, 0.01, 1, 0.92])
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, filename)
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
 def main() -> int:
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", ".."))
     parser = argparse.ArgumentParser(description="Regenerate ZKAT-SNARK amd64 W-scaling plots.")
@@ -1101,6 +1490,9 @@ def main() -> int:
     plot_goldilocks_prover(args.data_dir, args.out_dir, 1, "zkatsnark-amd64-goldilocks-prover-rate1-w-scaling.png")
     plot_goldilocks_prover(args.data_dir, args.out_dir, 2, "zkatsnark-amd64-goldilocks-prover-rate2-w-scaling.png")
     plot_goldilocks_verifier(args.data_dir, args.out_dir, "zkatsnark-amd64-goldilocks-verifier-rate2-w-scaling.png")
+    plot_arity_prover_w_scaling(args.data_dir, args.out_dir, "zkatsnark-amd64-arity-prover-rate2-w-scaling.png")
+    plot_arity_verifier_w_scaling(args.data_dir, args.out_dir, "zkatsnark-amd64-arity-verifier-rate2-w-scaling.png")
+    plot_arity_summary_inputs(args.data_dir, args.out_dir, "zkatsnark-amd64-arity-summary-2-to-5-inputs.png")
     return 0
 
 
