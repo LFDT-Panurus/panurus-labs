@@ -325,16 +325,26 @@ func SetupMigration(p *pp.PublicParams) (*pp.PublicParams, error) {
 //     variable-arity ActionCircuits are compiled and indexed transparently on
 //     demand.
 func SetupAll(p *pp.PublicParams) (*pp.PublicParams, error) {
-	if _, err := backend.NewProofSystemBackendWithOptions(p.ProofSystem, p.Curve, backend.BackendOptions{
-		WHIRLogInvRate: p.WHIRLogInvRate,
-	}); err != nil {
-		return nil, errors.Wrapf(err, "setup: SetupAll backend creation")
-	}
 	if p.MaxBits <= 0 {
 		return nil, errors.Errorf("setup: MaxBits must be positive, got %d", p.MaxBits)
 	}
 	if p.MaxBits > params.MaxAllowedBits {
 		return nil, errors.Errorf("setup: MaxBits must be at most %d, got %d", params.MaxAllowedBits, p.MaxBits)
+	}
+
+	if p.ProofSystem == ProofSystemBinius64 {
+		// Transparent pure-Go Binius64+1 setup: no SRS or gnark backend needed.
+		if err := p.Validate(); err != nil {
+			return nil, errors.Wrapf(err, "setup: resulting public params failed validation")
+		}
+
+		return p, nil
+	}
+
+	if _, err := backend.NewProofSystemBackendWithOptions(p.ProofSystem, p.Curve, backend.BackendOptions{
+		WHIRLogInvRate: p.WHIRLogInvRate,
+	}); err != nil {
+		return nil, errors.Wrapf(err, "setup: SetupAll backend creation")
 	}
 
 	switch p.ProofSystem {

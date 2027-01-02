@@ -48,12 +48,15 @@ type GeneratorArgs struct {
 	Issuers []string
 	// Auditors is the list of auditor MSP directories containing the corresponding auditor certificate
 	Auditors []string
-	// ProofSystem is one of plonk, plonkfri, hyperplonk, hyperplonk-johnson, hyperplonk-capacity. Empty means plonk.
+	// ProofSystem is one of plonk, plonkfri, hyperplonk, hyperplonk-johnson, hyperplonk-capacity, binius64. Empty means plonk.
 	ProofSystem string
 	// Curve is the SNARK curve, bn254 or bls12_381. Empty means bls12_381.
 	Curve string
-	// CommitmentScheme is one of poseidon2, mimc, sha256, sha256-compact, sha3, keccak256, pedersen. Empty means poseidon2.
+	// CommitmentScheme is one of poseidon2, mimc, sha256, sha256-compact, sha256-binius, sha3, keccak256, pedersen. Empty means poseidon2.
 	CommitmentScheme string
+	// WHIRLogInvRate overrides the BaseFold/WHIR inverse rate log2(1/rho) for binius64 and hyperplonk backends.
+	// Zero selects the default (3, rho = 1/8). Supported non-zero values: 1 (1/2), 2 (1/4), 3 (1/8).
+	WHIRLogInvRate int
 	// MaxBits bounds the token value range inside the circuits (1..64).
 	MaxBits uint64
 	// Precision is the token quantity precision. Zero means MaxBits. It must not exceed MaxBits.
@@ -96,9 +99,10 @@ func Cmd() *cobra.Command {
 	flags.StringSliceVarP(&genArgs.Auditors, "auditors", "a", nil, "list of auditor MSP directories containing the corresponding auditor certificate")
 	flags.StringSliceVarP(&genArgs.Issuers, "issuers", "s", nil, "list of issuer MSP directories containing the corresponding issuer certificate")
 	flags.StringSliceVar(&genArgs.PQIdemixMSPDirs, "pqidemix", nil, "list of pqidemix issuer dirs (at least one; each holds msp/IssuerPublicKey; earlier entries are preferred by wallets)")
-	flags.StringVarP(&genArgs.ProofSystem, "proof-system", "p", DefaultProofSystem, "proof system: plonk, plonkfri, hyperplonk, hyperplonk-johnson or hyperplonk-capacity (transparent backends support only bn254)")
+	flags.StringVarP(&genArgs.ProofSystem, "proof-system", "p", DefaultProofSystem, "proof system: plonk, plonkfri, hyperplonk, hyperplonk-johnson, hyperplonk-capacity or binius64 (plonkfri and hyperplonk* support only bn254)")
 	flags.StringVarP(&genArgs.Curve, "curve", "c", DefaultCurve, "SNARK curve: bn254 or bls12_381")
-	flags.StringVar(&genArgs.CommitmentScheme, "commitment-scheme", DefaultCommitmentScheme, "commitment scheme: poseidon2, mimc, sha256, sha256-compact, sha3, keccak256 or pedersen")
+	flags.StringVar(&genArgs.CommitmentScheme, "commitment-scheme", DefaultCommitmentScheme, "commitment scheme: poseidon2, mimc, sha256, sha256-compact, sha256-binius, sha3, keccak256 or pedersen")
+	flags.IntVar(&genArgs.WHIRLogInvRate, "whir-log-inv-rate", 0, "override BaseFold/WHIR inverse rate log2(1/rho) for binius64 and hyperplonk* backends (0 = default 3, or 1, 2, 3)")
 	flags.Uint64VarP(&genArgs.MaxBits, "bits", "b", 64, "maximum bit length of a token value (1..64); changing it changes the circuits")
 	flags.Uint64VarP(&genArgs.Precision, "precision", "", 0, "token quantity precision; 0 means equal to --bits; must not exceed --bits")
 	flags.Uint32VarP(&genArgs.Version, "version", "v", 0, "allows the caller of tokengen to override the version number put in the public params")
@@ -173,6 +177,7 @@ func Gen(args *GeneratorArgs) ([]byte, error) {
 		ProofSystem:              proofSystem,
 		Curve:                    curve,
 		CommitmentScheme:         commitmentScheme,
+		WHIRLogInvRate:           args.WHIRLogInvRate,
 		MaxBits:                  int(args.MaxBits), // #nosec G115 -- checked to be in [1, 64]
 		Precision:                args.Precision,
 		PQIdemixIssuerPublicKeys: pqidemixKeys,

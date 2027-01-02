@@ -1,0 +1,34 @@
+{
+  "challenger": {
+    "s_after_40_32": "62c79f6ba252e22d6602b8137380c22bcccb7f665943a6cee3ba5a866114413b",
+    "s_after_7_48": "5712781ccd7bca8c8f931ed429e81df30c724202519e06c145c49080ac5e7fbf479ff71e1d643f5a69a9ba8eb0726a97",
+    "s_bits_raw_4": "e747e8a4",
+    "s_init_16": "e3b0c44298fc1c149afbf4c8996fb924"
+  },
+  "compress_left": "0000000000000000000000000000000000000000000000000000000000000000",
+  "compress_out": "4731c4e3a3190d19dace68db5752af1b4ecf26305e75e85db86217662bbeff74",
+  "compress_right": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "salt_seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+  "salts": [
+    {
+      "idx": 0,
+      "s0": "4d95a5a8b8b4a5db3b0971c1f6aad754",
+      "s1": "02fcd1d2c4cf53aaf5d39012a40827f4"
+    },
+    {
+      "idx": 1,
+      "s0": "ad1719d5b33fde6e9f3513cae3386097",
+      "s1": "e0cff6d0e906028116e5bb7063033be4"
+    },
+    {
+      "idx": 42,
+      "s0": "e9cd07b248f01c5a9c01d763bfa37c70",
+      "s1": "b541bd98e0cdc7f855a87dd9ab7fc7b0"
+    },
+    {
+      "idx": 65535,
+      "s0": "3d70b6cdd44cbcc22340d435633cd156",
+      "s1": "76bdf5e7a40d826f90193033d9064310"
+    }
+  ]
+}

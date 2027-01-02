@@ -81,9 +81,8 @@ type PublicParams struct {
 
 	// ── Proof system and curve ─────────────────────────────────────────────
 
-	// ProofSystem selects the ZK proof system: "plonk", "plonkfri" or
-	// "hyperplonk" (plonkfri and hyperplonk are transparent, need no SRS, and
-	// support only BN254).
+	// ProofSystem selects the ZK proof system: "plonk", "plonkfri",
+	// "hyperplonk", "hyperplonk-johnson", "hyperplonk-capacity", or "binius64".
 	ProofSystem string
 
 	// Curve is the outer pairing curve. BLS12-381 or BN254.
@@ -91,7 +90,8 @@ type PublicParams struct {
 
 	// CommitmentScheme selects the commitment scheme used for note, value, and
 	// type commitments: "poseidon2" (default), "mimc", "sha256",
-	// "sha256-compact", "sha3", "keccak256", or "pedersen".
+	// "sha256-compact", "sha256-binius" (with "binius64"), "sha3",
+	// "keccak256", or "pedersen".
 	CommitmentScheme string
 
 	// UseLookups enables LogUp lookup tables (api.Commit / BSB22) for supported
@@ -286,7 +286,7 @@ func (pp *PublicParams) Serialize() ([]byte, error) {
 	// and produce the same Hash(). Non-HyperPlonk proof systems preserve any
 	// non-zero value so DeserializePublicParams rejects invalid parameters.
 	whirLogInvRate := pp.WHIRLogInvRate
-	if whirLogInvRate == 3 && isHyperPlonk(pp.ProofSystem) {
+	if whirLogInvRate == 3 && (isHyperPlonk(pp.ProofSystem) || isBinius64(pp.ProofSystem)) {
 		whirLogInvRate = 0
 	}
 
@@ -356,7 +356,7 @@ func DeserializePublicParams(raw []byte) (*PublicParams, error) {
 	if pb.WhirLogInvRate > 3 {
 		return nil, errors.Errorf("pp: WHIRLogInvRate must be 0 (default 3) or in [1, 3], got %d", pb.WhirLogInvRate)
 	}
-	if pb.WhirLogInvRate == 3 && isHyperPlonk(pb.ProofSystem) {
+	if pb.WhirLogInvRate == 3 && (isHyperPlonk(pb.ProofSystem) || isBinius64(pb.ProofSystem)) {
 		return nil, errors.New("pp: non-canonical wire encoding: default WHIRLogInvRate 3 must be omitted (0) on the wire")
 	}
 
@@ -430,7 +430,7 @@ func (pp *PublicParams) Validate() error {
 		return errors.Errorf("pp: SchemeVersion must be positive, got %d", pp.SchemeVersion)
 	}
 	switch pp.ProofSystem {
-	case "plonk", "plonkfri", "hyperplonk", "hyperplonk-johnson", "hyperplonk-capacity":
+	case "plonk", "plonkfri", "hyperplonk", "hyperplonk-johnson", "hyperplonk-capacity", params.ProofSystemBinius64:
 	default:
 		return errors.Errorf("pp: unsupported ProofSystem %q", pp.ProofSystem)
 	}
@@ -441,9 +441,23 @@ func (pp *PublicParams) Validate() error {
 		return errors.Errorf("pp: ProofSystem %q supports only Curve %s, got %s", pp.ProofSystem, ecc.BN254, pp.Curve)
 	}
 	switch pp.CommitmentScheme {
-	case params.CommitmentPoseidon2, params.CommitmentMiMC, params.CommitmentSHA256, params.CommitmentSHA256Compact, params.CommitmentSHA3, params.CommitmentKeccak256, params.CommitmentPedersen:
+	case params.CommitmentPoseidon2, params.CommitmentMiMC, params.CommitmentSHA256, params.CommitmentSHA256Compact, params.CommitmentSHA256Binius, params.CommitmentSHA3, params.CommitmentKeccak256, params.CommitmentPedersen:
 	default:
 		return errors.Errorf("pp: unsupported CommitmentScheme %q", pp.CommitmentScheme)
+	}
+	// Strict coupling between ProofSystem "binius64" and CommitmentScheme "sha256-binius".
+	if isBinius64(pp.ProofSystem) {
+		if pp.CommitmentScheme != params.CommitmentSHA256Binius {
+			return errors.Errorf("pp: ProofSystem %q requires CommitmentScheme %q, got %q", pp.ProofSystem, params.CommitmentSHA256Binius, pp.CommitmentScheme)
+		}
+		if pp.UseLookups || pp.NativeLookups {
+			return errors.Errorf("pp: UseLookups/NativeLookups are not supported by ProofSystem %q", pp.ProofSystem)
+		}
+		if len(pp.PlonkSRS) != 0 || len(pp.PKMigration) != 0 || len(pp.VKMigration) != 0 || len(pp.LegacyDLogPublicParams) != 0 {
+			return errors.Errorf("pp: ProofSystem %q does not support PLONK SRS or ZKAT-DLOG migration material", pp.ProofSystem)
+		}
+	} else if pp.CommitmentScheme == params.CommitmentSHA256Binius {
+		return errors.Errorf("pp: CommitmentScheme %q is only supported with ProofSystem %q, got %q", params.CommitmentSHA256Binius, params.ProofSystemBinius64, pp.ProofSystem)
 	}
 	if pp.UseLookups && pp.ProofSystem == "plonkfri" {
 		return errors.Errorf("pp: UseLookups is not supported by ProofSystem %q (supported: plonk, hyperplonk, hyperplonk-johnson, hyperplonk-capacity)", pp.ProofSystem)
@@ -455,8 +469,8 @@ func (pp *PublicParams) Validate() error {
 		return errors.Errorf("pp: NativeLookups is not supported by ProofSystem %q (supported: hyperplonk, hyperplonk-johnson, hyperplonk-capacity)", pp.ProofSystem)
 	}
 	if pp.WHIRLogInvRate != 0 {
-		if !isHyperPlonk(pp.ProofSystem) {
-			return errors.Errorf("pp: WHIRLogInvRate is not supported by ProofSystem %q (supported: hyperplonk, hyperplonk-johnson, hyperplonk-capacity)", pp.ProofSystem)
+		if !isHyperPlonk(pp.ProofSystem) && !isBinius64(pp.ProofSystem) {
+			return errors.Errorf("pp: WHIRLogInvRate is not supported by ProofSystem %q (supported: hyperplonk, hyperplonk-johnson, hyperplonk-capacity, binius64)", pp.ProofSystem)
 		}
 		if pp.WHIRLogInvRate < 1 || pp.WHIRLogInvRate > 3 {
 			return errors.Errorf("pp: WHIRLogInvRate must be 0 (default 3) or in [1, 3], got %d", pp.WHIRLogInvRate)
@@ -529,6 +543,11 @@ func DefaultPublicParams() *PublicParams {
 // isHyperPlonk reports whether proofSystem is one of the HyperPlonk + WHIR backends.
 func isHyperPlonk(proofSystem string) bool {
 	return proofSystem == "hyperplonk" || proofSystem == "hyperplonk-johnson" || proofSystem == "hyperplonk-capacity"
+}
+
+// isBinius64 reports whether proofSystem is the pure-Go Binius64+1 backend.
+func isBinius64(proofSystem string) bool {
+	return proofSystem == params.ProofSystemBinius64
 }
 
 // bn254Only reports whether the zkatsnark driver supports proofSystem only on

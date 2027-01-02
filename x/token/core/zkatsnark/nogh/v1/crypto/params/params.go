@@ -20,6 +20,9 @@ const DefaultCurve = ecc.BLS12_381
 // DefaultProofSystem is the ZK proof system used unless overridden.
 const DefaultProofSystem = "plonk"
 
+// ProofSystemBinius64 selects the pure-Go Binius64+1 (ePrint 2026/3591) proof system.
+const ProofSystemBinius64 = "binius64"
+
 // Supported commitment scheme identifiers, as stored in
 // PublicParams.CommitmentScheme.
 const (
@@ -27,6 +30,7 @@ const (
 	CommitmentMiMC          = "mimc"
 	CommitmentSHA256        = "sha256"
 	CommitmentSHA256Compact = "sha256-compact"
+	CommitmentSHA256Binius  = "sha256-binius"
 	CommitmentSHA3          = "sha3"
 	CommitmentKeccak256     = "keccak256"
 	CommitmentPedersen      = "pedersen"
@@ -45,16 +49,22 @@ const (
 )
 
 // ParseCommitmentScheme normalizes and validates a commitment scheme name
-// (poseidon2, mimc, sha256, sha256-compact, sha3, keccak256, or pedersen, case-insensitive).
+// (poseidon2, mimc, sha256, sha256-compact, sha256-binius, sha3, keccak256, or pedersen, case-insensitive).
 func ParseCommitmentScheme(s string) (string, error) {
 	cs := strings.ToLower(strings.TrimSpace(s))
 	switch cs {
-	case CommitmentPoseidon2, CommitmentMiMC, CommitmentSHA256, CommitmentSHA256Compact, CommitmentSHA3, CommitmentKeccak256, CommitmentPedersen:
+	case CommitmentPoseidon2, CommitmentMiMC, CommitmentSHA256, CommitmentSHA256Compact, CommitmentSHA256Binius, CommitmentSHA3, CommitmentKeccak256, CommitmentPedersen:
 		return cs, nil
 	default:
-		return "", errors.Errorf("params: unsupported commitment scheme %q, expected one of %s, %s, %s, %s, %s, %s, %s",
-			s, CommitmentPoseidon2, CommitmentMiMC, CommitmentSHA256, CommitmentSHA256Compact, CommitmentSHA3, CommitmentKeccak256, CommitmentPedersen)
+		return "", errors.Errorf("params: unsupported commitment scheme %q, expected one of %s, %s, %s, %s, %s, %s, %s, %s",
+			s, CommitmentPoseidon2, CommitmentMiMC, CommitmentSHA256, CommitmentSHA256Compact, CommitmentSHA256Binius, CommitmentSHA3, CommitmentKeccak256, CommitmentPedersen)
 	}
+}
+
+// IsRaw32CommitmentScheme reports whether scheme produces unreduced 32-byte
+// digests (not reduced modulo a pairing curve scalar field).
+func IsRaw32CommitmentScheme(scheme string) bool {
+	return strings.ToLower(strings.TrimSpace(scheme)) == CommitmentSHA256Binius
 }
 
 // IsPedersen reports whether scheme selects the twisted Edwards Pedersen

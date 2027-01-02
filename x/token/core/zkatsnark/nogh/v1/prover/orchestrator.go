@@ -14,6 +14,7 @@ import (
 
 	"github.com/consensys/gnark/frontend"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/params"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
@@ -184,11 +185,16 @@ func (o *Orchestrator) BuildTransferAction(
 		}
 		desc := snarktoken.SpendDescription{CommitmentIn: cm}
 		if req.Upgraded {
-			r, err := snarktoken.FieldElementFromBytes(req.Note.Randomness, publicParams.Curve)
-			if err != nil {
-				return nil, nil, errors.Wrapf(err, "orchestrator: upgrade randomness %d failed", i)
+			if params.IsRaw32CommitmentScheme(publicParams.CommitmentScheme) {
+				raw := toRaw32(req.Note.Randomness)
+				desc.UpgradeRandomness = raw[:]
+			} else {
+				r, err := snarktoken.FieldElementFromBytes(req.Note.Randomness, publicParams.Curve)
+				if err != nil {
+					return nil, nil, errors.Wrapf(err, "orchestrator: upgrade randomness %d failed", i)
+				}
+				desc.UpgradeRandomness = r
 			}
-			desc.UpgradeRandomness = r
 		}
 		inputDescs[i] = desc
 		inputResults[i] = ProofResult{Commitment: cm}
@@ -230,40 +236,52 @@ func (o *Orchestrator) BuildTransferAction(
 		}
 	}
 
-	// 3. Build single monolithic ActionCircuit witness
+	// 3. Build single monolithic ActionCircuit witness (or prove directly via pure-Go Binius64+1)
 	actionHash := ComputeActionHash(snarktoken.ActionTypeTransfer, typeCommitment, 0, inputResults, outputResults)
-	actionAssign, err := buildActionCircuitWitness(
-		publicParams,
-		tokenType, typeRandomnessBytes, typeCommitment,
-		snarkInputs, migInputs, outputWitnesses,
-		0, actionHash,
-	)
-	if err != nil {
-		return nil, nil, errors.Wrap(err, "orchestrator: action witness failed")
-	}
-
 	balanceProof := &snarktoken.BalanceProof{}
 
-	// 4. Execute ActionCircuit proof (and any MigrationCircuit proofs) concurrently
-	jobs := make([]func() error, 0, len(migInputs)+1)
-	for i := range inputs {
-		if migAssigns[i] != nil {
-			idx := i
-			jobs = append(jobs, func() error {
-				proof, err := o.migrationProver.Prove(migAssigns[idx])
-				if err != nil {
-					return errors.Wrapf(err, "orchestrator: migration proof %d failed", idx)
-				}
-				inputDescs[idx].Migration.MigrationProof = proof
-
-				return nil
-			})
+	if publicParams.ProofSystem == params.ProofSystemBinius64 {
+		proof, err := o.actionProver.ProveBinius64(
+			tokenType, typeRandomnessBytes, typeCommitment,
+			snarkInputs, migInputs, outputWitnesses,
+			0, actionHash,
+		)
+		if err != nil {
+			return nil, nil, errors.Wrap(err, "orchestrator: binius64 transfer proof failed")
 		}
-	}
-	jobs = o.appendActionJob(jobs, actionAssign, balanceProof)
+		balanceProof.Proof = proof
+	} else {
+		actionAssign, err := buildActionCircuitWitness(
+			publicParams,
+			tokenType, typeRandomnessBytes, typeCommitment,
+			snarkInputs, migInputs, outputWitnesses,
+			0, actionHash,
+		)
+		if err != nil {
+			return nil, nil, errors.Wrap(err, "orchestrator: action witness failed")
+		}
 
-	if err := runParallel(jobs); err != nil {
-		return nil, nil, err
+		// 4. Execute ActionCircuit proof (and any MigrationCircuit proofs) concurrently
+		jobs := make([]func() error, 0, len(migInputs)+1)
+		for i := range inputs {
+			if migAssigns[i] != nil {
+				idx := i
+				jobs = append(jobs, func() error {
+					proof, err := o.migrationProver.Prove(migAssigns[idx])
+					if err != nil {
+						return errors.Wrapf(err, "orchestrator: migration proof %d failed", idx)
+					}
+					inputDescs[idx].Migration.MigrationProof = proof
+
+					return nil
+				})
+			}
+		}
+		jobs = o.appendActionJob(jobs, actionAssign, balanceProof)
+
+		if err := runParallel(jobs); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	action := &snarktoken.TransferAction{
@@ -382,19 +400,31 @@ func (o *Orchestrator) buildIssueAction(
 	}
 
 	actionHash := ComputeActionHash(snarktoken.ActionTypeIssue, typeCommitment, totalValue, nil, outputResults)
-	actionAssign, err := buildActionCircuitWitness(
-		publicParams,
-		tokenType, typeRandomnessBytes, typeCommitment,
-		nil, nil, outputWitnesses,
-		totalValue, actionHash,
-	)
-	if err != nil {
-		return nil, nil, nil, errors.Wrap(err, "orchestrator: action witness failed")
-	}
+	var proof []byte
+	if publicParams.ProofSystem == params.ProofSystemBinius64 {
+		proof, err = o.actionProver.ProveBinius64(
+			tokenType, typeRandomnessBytes, typeCommitment,
+			nil, nil, outputWitnesses,
+			totalValue, actionHash,
+		)
+		if err != nil {
+			return nil, nil, nil, errors.Wrap(err, "orchestrator: binius64 issue proof failed")
+		}
+	} else {
+		actionAssign, err := buildActionCircuitWitness(
+			publicParams,
+			tokenType, typeRandomnessBytes, typeCommitment,
+			nil, nil, outputWitnesses,
+			totalValue, actionHash,
+		)
+		if err != nil {
+			return nil, nil, nil, errors.Wrap(err, "orchestrator: action witness failed")
+		}
 
-	proof, err := o.actionProver.Prove(actionAssign)
-	if err != nil {
-		return nil, nil, nil, errors.Wrap(err, "orchestrator: action proof failed")
+		proof, err = o.actionProver.Prove(actionAssign)
+		if err != nil {
+			return nil, nil, nil, errors.Wrap(err, "orchestrator: action proof failed")
+		}
 	}
 
 	totalValueBytes := new(big.Int).SetUint64(totalValue).FillBytes(make([]byte, (cc.modulus.BitLen()+7)/8))

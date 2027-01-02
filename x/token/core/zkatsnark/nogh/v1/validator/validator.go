@@ -120,6 +120,9 @@ func (v *Validator) recordSigResult(ok bool) {
 		if nextOpen {
 			next |= 1
 		}
+		if next == cur {
+			return
+		}
 		if v.sigBreakerState.CompareAndSwap(cur, next) {
 			return
 		}

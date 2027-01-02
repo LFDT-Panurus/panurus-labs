@@ -1,0 +1,22 @@
+{
+  "fold_arities": [
+    3,
+    3
+  ],
+  "log_inv_rate": 3,
+  "n_public_words": 45,
+  "n_test_queries": 155,
+  "outer_fp_sha256": "8be5982766feaf2431ea3dddb7a98a3186eb15a0227f21e99dd7be51b58f6a75",
+  "outer_mc_sha256": "2bbfb81305bade2a84f4f2ab2a4bcee1bbc0b55edd4194b5d6965d68fb34377f",
+  "outer_n_constants": 2432,
+  "outer_n_inout": 419,
+  "outer_n_mul_constraints": 4096,
+  "outer_n_private": 3498,
+  "outer_n_public": 4096,
+  "outer_precommit_len": 339,
+  "proof_bytes": 167360,
+  "relation_tag": "215fc3cbe4f68ea8c830e809fe8203bfb4fe78476e799e79501b608e6f0b8f4d",
+  "security_bits": 128,
+  "vk_bytes": 843732,
+  "workload": "full-2x2"
+}

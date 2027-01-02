@@ -1196,7 +1196,7 @@ func ResourceLimitsFor(proofSystem string) putils.ResourceLimits {
 		MaxSignatureBytes: PQIdemixMaxSignatureBytes,
 		MaxRequestBytes:   PQIdemixMaxRequestBytes,
 	}
-	if proofSystem == "plonkfri" || proofSystem == "hyperplonk" || proofSystem == "hyperplonk-johnson" || proofSystem == "hyperplonk-capacity" {
+	if proofSystem == "plonkfri" || proofSystem == "hyperplonk" || proofSystem == "hyperplonk-johnson" || proofSystem == "hyperplonk-capacity" || proofSystem == "binius64" {
 		l.MaxRequestBytes = 16 << 20
 		l.MaxActionBytes = 16 << 20
 		l.MaxProofBytes = 4 << 20

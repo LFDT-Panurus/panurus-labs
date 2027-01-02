@@ -25,6 +25,7 @@ const (
 	ProofSystemHyperPlonk         = "hyperplonk"
 	ProofSystemHyperPlonkJohnson  = "hyperplonk-johnson"
 	ProofSystemHyperPlonkCapacity = "hyperplonk-capacity"
+	ProofSystemBinius64           = params.ProofSystemBinius64
 )
 
 // Supported commitment scheme identifiers, as stored in
@@ -34,6 +35,7 @@ const (
 	CommitmentMiMC          = params.CommitmentMiMC
 	CommitmentSHA256        = params.CommitmentSHA256
 	CommitmentSHA256Compact = params.CommitmentSHA256Compact
+	CommitmentSHA256Binius  = params.CommitmentSHA256Binius
 	CommitmentSHA3          = params.CommitmentSHA3
 	CommitmentKeccak256     = params.CommitmentKeccak256
 	CommitmentPedersen      = params.CommitmentPedersen
@@ -148,14 +150,14 @@ func GeneratePublicParams(opts GenerateOptions) (*pp.PublicParams, error) {
 }
 
 // ParseProofSystem normalizes and validates a proof system name
-// (plonk, plonkfri, hyperplonk, hyperplonk-johnson or hyperplonk-capacity, case-insensitive).
+// (plonk, plonkfri, hyperplonk, hyperplonk-johnson, hyperplonk-capacity, or binius64, case-insensitive).
 func ParseProofSystem(s string) (string, error) {
 	ps := strings.ToLower(strings.TrimSpace(s))
 	switch ps {
-	case ProofSystemPlonk, ProofSystemPlonkFRI, ProofSystemHyperPlonk, ProofSystemHyperPlonkJohnson, ProofSystemHyperPlonkCapacity:
+	case ProofSystemPlonk, ProofSystemPlonkFRI, ProofSystemHyperPlonk, ProofSystemHyperPlonkJohnson, ProofSystemHyperPlonkCapacity, ProofSystemBinius64:
 		return ps, nil
 	default:
-		return "", errors.Errorf("setup: unsupported proof system [%s], expected one of plonk, plonkfri, hyperplonk, hyperplonk-johnson, hyperplonk-capacity", s)
+		return "", errors.Errorf("setup: unsupported proof system [%s], expected one of plonk, plonkfri, hyperplonk, hyperplonk-johnson, hyperplonk-capacity, binius64", s)
 	}
 }
 

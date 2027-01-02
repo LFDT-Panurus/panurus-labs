@@ -1,0 +1,1115 @@
+// Copyright 2027 Panurus Labs Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build amd64 && !purego
+
+#include "textflag.h"
+
+// GF(2^128) modulus: X^128 + X^7 + X^2 + X + 1 (POLY = 0x87), LSB-first polynomial basis.
+// POLY is loaded in X15 = {0x87, 0x87}.
+//
+// Macro MUL_B128(A, B, OUT, T1, T2, T3, T4, POLY):
+//   Computes OUT = A * B mod (X^128 + 0x87). Clobbers OUT, T1..T4.
+#define MUL_B128(A, B, OUT, T1, T2, T3, T4, POLY) \
+	MOVOU	A, OUT \
+	PCLMULQDQ $0x00, B, OUT \
+	MOVOU	A, T1 \
+	PCLMULQDQ $0x11, B, T1 \
+	MOVOU	A, T2 \
+	PCLMULQDQ $0x01, B, T2 \
+	MOVOU	A, T3 \
+	PCLMULQDQ $0x10, B, T3 \
+	PXOR	T3, T2 \
+	MOVOU	T2, T3 \
+	PSLLDQ	$8, T3 \
+	PXOR	T3, OUT \
+	PSRLDQ	$8, T2 \
+	PXOR	T2, T1 \
+	MOVOU	T1, T2 \
+	PCLMULQDQ $0x11, POLY, T2 \
+	MOVOU	T2, T3 \
+	PSLLDQ	$8, T3 \
+	PXOR	T3, OUT \
+	PSRLDQ	$8, T2 \
+	PXOR	T2, T1 \
+	PCLMULQDQ $0x00, POLY, T1 \
+	PXOR	T1, OUT
+
+// func mulB128Asm(a, b B128) B128
+TEXT ·mulB128Asm(SB), NOSPLIT, $0-48
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+	LEAQ	a_Lo+0(FP), R8
+	MOVOU	(R8), X0
+	LEAQ	b_Lo+16(FP), R8
+	MOVOU	(R8), X1
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	LEAQ	ret_Lo+32(FP), R8
+	MOVOU	X2, (R8)
+	RET
+
+// func squareB128Asm(a B128) B128
+TEXT ·squareB128Asm(SB), NOSPLIT, $0-32
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+	LEAQ	a_Lo+0(FP), R8
+	MOVOU	(R8), X0
+	MOVOU	X0, X2
+	PCLMULQDQ $0x00, X0, X2
+	MOVOU	X0, X3
+	PCLMULQDQ $0x11, X0, X3
+	MOVOU	X3, X4
+	PCLMULQDQ $0x11, X15, X4
+	MOVOU	X4, X5
+	PSLLDQ	$8, X5
+	PXOR	X5, X2
+	PSRLDQ	$8, X4
+	PXOR	X4, X3
+	PCLMULQDQ $0x00, X15, X3
+	PXOR	X3, X2
+	LEAQ	ret_Lo+16(FP), R8
+	MOVOU	X2, (R8)
+	RET
+
+// func nttButterflySliceAsm(u, v []B128, twiddle B128)
+TEXT ·nttButterflySliceAsm(SB), NOSPLIT, $0-64
+	MOVQ	u_base+0(FP), DI
+	MOVQ	u_len+8(FP), CX
+	MOVQ	v_base+24(FP), SI
+	TESTQ	CX, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+	LEAQ	twiddle_Lo+48(FP), R8
+	MOVOU	(R8), X1
+loop:
+	MOVOU	(DI), X7
+	MOVOU	(SI), X0
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X7
+	PXOR	X7, X0
+	MOVOU	X7, (DI)
+	MOVOU	X0, (SI)
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	DECQ	CX
+	JNZ	loop
+done:
+	RET
+
+// func nttInvButterflySliceAsm(u, v []B128, twiddle B128)
+TEXT ·nttInvButterflySliceAsm(SB), NOSPLIT, $0-64
+	MOVQ	u_base+0(FP), DI
+	MOVQ	u_len+8(FP), CX
+	MOVQ	v_base+24(FP), SI
+	TESTQ	CX, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+	LEAQ	twiddle_Lo+48(FP), R8
+	MOVOU	(R8), X1
+loop:
+	MOVOU	(DI), X7
+	MOVOU	(SI), X0
+	PXOR	X7, X0
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X7
+	MOVOU	X7, (DI)
+	MOVOU	X0, (SI)
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	DECQ	CX
+	JNZ	loop
+done:
+	RET
+
+// func nttXorSliceAsm(u, v []B128)
+TEXT ·nttXorSliceAsm(SB), NOSPLIT, $0-48
+	MOVQ	u_base+0(FP), DI
+	MOVQ	u_len+8(FP), CX
+	MOVQ	v_base+24(FP), SI
+	TESTQ	CX, CX
+	JZ	done
+loop:
+	MOVOU	(DI), X0
+	MOVOU	(SI), X1
+	PXOR	X0, X1
+	MOVOU	X1, (SI)
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	DECQ	CX
+	JNZ	loop
+done:
+	RET
+
+// func foldSliceAsm(dst, lo, hi []B128, r B128)
+TEXT ·foldSliceAsm(SB), NOSPLIT, $0-88
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), CX
+	MOVQ	lo_base+24(FP), SI
+	MOVQ	hi_base+48(FP), DX
+	TESTQ	CX, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+	LEAQ	r_Lo+72(FP), R8
+	MOVOU	(R8), X1
+loop:
+	MOVOU	(SI), X7
+	MOVOU	(DX), X0
+	PXOR	X7, X0
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X7
+	MOVOU	X7, (DI)
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	ADDQ	$16, DX
+	DECQ	CX
+	JNZ	loop
+done:
+	RET
+
+// func innerProdAsm(a, b []B128) B128
+TEXT ·innerProdAsm(SB), NOSPLIT, $0-64
+	MOVQ	a_base+0(FP), DI
+	MOVQ	a_len+8(FP), CX
+	MOVQ	b_base+24(FP), SI
+	PXOR	X8, X8
+	TESTQ	CX, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+loop:
+	MOVOU	(DI), X0
+	MOVOU	(SI), X1
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X8
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	DECQ	CX
+	JNZ	loop
+done:
+	LEAQ	ret_Lo+48(FP), R8
+	MOVOU	X8, (R8)
+	RET
+
+// func mulAddSliceScalarAsm(dst, src []B128, c B128)
+TEXT ·mulAddSliceScalarAsm(SB), NOSPLIT, $0-64
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), CX
+	MOVQ	src_base+24(FP), SI
+	TESTQ	CX, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+	LEAQ	c_Lo+48(FP), R8
+	MOVOU	(R8), X1
+loop:
+	MOVOU	(DI), X7
+	MOVOU	(SI), X0
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X7
+	MOVOU	X7, (DI)
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	DECQ	CX
+	JNZ	loop
+done:
+	RET
+
+// --- 4-wide AVX-512 VPCLMULQDQ kernels (CPUID-guarded via hasVPCLMULQDQ) ---
+
+// func hasVPCLMULQDQ() bool
+TEXT ·hasVPCLMULQDQ(SB), NOSPLIT, $0-1
+	MOVL	$0, AX
+	CPUID
+	CMPL	AX, $7
+	JL	no_vpclmul
+	MOVL	$7, AX
+	MOVL	$0, CX
+	CPUID
+	SHRL	$10, CX
+	ANDL	$1, CX
+	MOVB	CL, ret+0(FP)
+	RET
+no_vpclmul:
+	MOVB	$0, ret+0(FP)
+	RET
+
+#define MUL_B128_ZMM(A, B, OUT, HI, T1, T2, T3, POLY) \
+	VPCLMULQDQ $0x00, B, A, OUT \
+	VPCLMULQDQ $0x11, B, A, HI \
+	VPCLMULQDQ $0x01, B, A, T1 \
+	VPCLMULQDQ $0x10, B, A, T2 \
+	VPXORQ	T2, T1, T1 \
+	VPSLLDQ	$8, T1, T2 \
+	VPXORQ	T2, OUT, OUT \
+	VPSRLDQ	$8, T1, T3 \
+	VPXORQ	T3, HI, HI \
+	VPCLMULQDQ $0x11, POLY, HI, T1 \
+	VPSLLDQ	$8, T1, T2 \
+	VPXORQ	T2, OUT, OUT \
+	VPSRLDQ	$8, T1, T3 \
+	VPXORQ	T3, HI, HI \
+	VPCLMULQDQ $0x00, POLY, HI, T1 \
+	VPXORQ	T1, OUT, OUT
+
+// func nttButterflySliceAVX512(u, v []B128, twiddle B128)
+TEXT ·nttButterflySliceAVX512(SB), NOSPLIT, $0-64
+	MOVQ	u_base+0(FP), DI
+	MOVQ	u_len+8(FP), CX
+	MOVQ	v_base+24(FP), SI
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+	LEAQ	twiddle_Lo+48(FP), R8
+	VBROADCASTI32X4 (R8), Z1
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	tail
+loop4:
+	VMOVDQU64 (DI), Z7
+	VMOVDQU64 (SI), Z0
+	MUL_B128_ZMM(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z7, Z7
+	VPXORQ	Z7, Z0, Z0
+	VMOVDQU64 Z7, (DI)
+	VMOVDQU64 Z0, (SI)
+	ADDQ	$64, DI
+	ADDQ	$64, SI
+	DECQ	R9
+	JNZ	loop4
+tail:
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+	MOVOU	(R8), X1
+tloop:
+	MOVOU	(DI), X7
+	MOVOU	(SI), X0
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X7
+	PXOR	X7, X0
+	MOVOU	X7, (DI)
+	MOVOU	X0, (SI)
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	DECQ	CX
+	JNZ	tloop
+done:
+	RET
+
+// func nttInvButterflySliceAVX512(u, v []B128, twiddle B128)
+TEXT ·nttInvButterflySliceAVX512(SB), NOSPLIT, $0-64
+	MOVQ	u_base+0(FP), DI
+	MOVQ	u_len+8(FP), CX
+	MOVQ	v_base+24(FP), SI
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+	LEAQ	twiddle_Lo+48(FP), R8
+	VBROADCASTI32X4 (R8), Z1
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	tail
+loop4:
+	VMOVDQU64 (DI), Z7
+	VMOVDQU64 (SI), Z0
+	VPXORQ	Z7, Z0, Z0
+	MUL_B128_ZMM(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z7, Z7
+	VMOVDQU64 Z7, (DI)
+	VMOVDQU64 Z0, (SI)
+	ADDQ	$64, DI
+	ADDQ	$64, SI
+	DECQ	R9
+	JNZ	loop4
+tail:
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+	MOVOU	(R8), X1
+tloop:
+	MOVOU	(DI), X7
+	MOVOU	(SI), X0
+	PXOR	X7, X0
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X7
+	MOVOU	X7, (DI)
+	MOVOU	X0, (SI)
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	DECQ	CX
+	JNZ	tloop
+done:
+	RET
+
+// func nttXorSliceAVX512(u, v []B128)
+TEXT ·nttXorSliceAVX512(SB), NOSPLIT, $0-48
+	MOVQ	u_base+0(FP), DI
+	MOVQ	u_len+8(FP), CX
+	MOVQ	v_base+24(FP), SI
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	tail
+loop4:
+	VMOVDQU64 (DI), Z0
+	VMOVDQU64 (SI), Z1
+	VPXORQ	Z0, Z1, Z1
+	VMOVDQU64 Z1, (SI)
+	ADDQ	$64, DI
+	ADDQ	$64, SI
+	DECQ	R9
+	JNZ	loop4
+tail:
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+tloop:
+	MOVOU	(DI), X0
+	MOVOU	(SI), X1
+	PXOR	X0, X1
+	MOVOU	X1, (SI)
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	DECQ	CX
+	JNZ	tloop
+done:
+	RET
+
+// func foldSliceAVX512(dst, lo, hi []B128, r B128)
+TEXT ·foldSliceAVX512(SB), NOSPLIT, $0-88
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), CX
+	MOVQ	lo_base+24(FP), SI
+	MOVQ	hi_base+48(FP), DX
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+	LEAQ	r_Lo+72(FP), R8
+	VBROADCASTI32X4 (R8), Z1
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	tail
+loop4:
+	VMOVDQU64 (SI), Z7
+	VMOVDQU64 (DX), Z0
+	VPXORQ	Z7, Z0, Z0
+	MUL_B128_ZMM(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z7, Z7
+	VMOVDQU64 Z7, (DI)
+	ADDQ	$64, DI
+	ADDQ	$64, SI
+	ADDQ	$64, DX
+	DECQ	R9
+	JNZ	loop4
+tail:
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+	MOVOU	(R8), X1
+tloop:
+	MOVOU	(SI), X7
+	MOVOU	(DX), X0
+	PXOR	X7, X0
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X7
+	MOVOU	X7, (DI)
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	ADDQ	$16, DX
+	DECQ	CX
+	JNZ	tloop
+done:
+	RET
+
+// func innerProdAVX512(a, b []B128) B128
+TEXT ·innerProdAVX512(SB), NOSPLIT, $0-64
+	MOVQ	a_base+0(FP), DI
+	MOVQ	a_len+8(FP), CX
+	MOVQ	b_base+24(FP), SI
+	VPXORQ	Z8, Z8, Z8
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	reduce
+loop4:
+	VMOVDQU64 (DI), Z0
+	VMOVDQU64 (SI), Z1
+	MUL_B128_ZMM(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z8, Z8
+	ADDQ	$64, DI
+	ADDQ	$64, SI
+	DECQ	R9
+	JNZ	loop4
+reduce:
+	VEXTRACTI64X4 $1, Z8, Y0
+	VPXORQ	Y0, Y8, Y8
+	VEXTRACTI128 $1, Y8, X0
+	VPXORQ	X0, X8, X8
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+tloop:
+	MOVOU	(DI), X0
+	MOVOU	(SI), X1
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X8
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	DECQ	CX
+	JNZ	tloop
+done:
+	LEAQ	ret_Lo+48(FP), R8
+	MOVOU	X8, (R8)
+	RET
+
+// func mulAddSliceScalarAVX512(dst, src []B128, c B128)
+TEXT ·mulAddSliceScalarAVX512(SB), NOSPLIT, $0-64
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), CX
+	MOVQ	src_base+24(FP), SI
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+	LEAQ	c_Lo+48(FP), R8
+	VBROADCASTI32X4 (R8), Z1
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	tail
+loop4:
+	VMOVDQU64 (DI), Z7
+	VMOVDQU64 (SI), Z0
+	MUL_B128_ZMM(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z7, Z7
+	VMOVDQU64 Z7, (DI)
+	ADDQ	$64, DI
+	ADDQ	$64, SI
+	DECQ	R9
+	JNZ	loop4
+tail:
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+	MOVOU	(R8), X1
+tloop:
+	MOVOU	(DI), X7
+	MOVOU	(SI), X0
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X7
+	MOVOU	X7, (DI)
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	DECQ	CX
+	JNZ	tloop
+done:
+	RET
+
+// func sumcheckDeg2AVX512(res *[3]B128, fLo, fHi, gLo, gHi []B128)
+TEXT ·sumcheckDeg2AVX512(SB), NOSPLIT, $0-104
+	MOVQ	res+0(FP), R10
+	MOVQ	fLo_base+8(FP), DI
+	MOVQ	fLo_len+16(FP), CX
+	MOVQ	fHi_base+32(FP), SI
+	MOVQ	gLo_base+56(FP), DX
+	MOVQ	gHi_base+80(FP), BX
+	VPXORQ	Z8, Z8, Z8
+	VPXORQ	Z9, Z9, Z9
+	VPXORQ	Z10, Z10, Z10
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	reduce
+loop4:
+	VMOVDQU64 (DI), Z0
+	VMOVDQU64 (SI), Z11
+	VMOVDQU64 (DX), Z1
+	VMOVDQU64 (BX), Z12
+	MUL_B128_ZMM(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z8, Z8
+	MUL_B128_ZMM(Z11, Z12, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z9, Z9
+	VPXORQ	Z0, Z11, Z0
+	VPXORQ	Z1, Z12, Z1
+	MUL_B128_ZMM(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z10, Z10
+	ADDQ	$64, DI
+	ADDQ	$64, SI
+	ADDQ	$64, DX
+	ADDQ	$64, BX
+	DECQ	R9
+	JNZ	loop4
+reduce:
+	VEXTRACTI64X4 $1, Z8, Y0
+	VPXORQ	Y0, Y8, Y8
+	VEXTRACTI128 $1, Y8, X0
+	VPXORQ	X0, X8, X8
+
+	VEXTRACTI64X4 $1, Z9, Y0
+	VPXORQ	Y0, Y9, Y9
+	VEXTRACTI128 $1, Y9, X0
+	VPXORQ	X0, X9, X9
+
+	VEXTRACTI64X4 $1, Z10, Y0
+	VPXORQ	Y0, Y10, Y10
+	VEXTRACTI128 $1, Y10, X0
+	VPXORQ	X0, X10, X10
+
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+tloop:
+	MOVOU	(DI), X0
+	MOVOU	(SI), X11
+	MOVOU	(DX), X1
+	MOVOU	(BX), X12
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X8
+	MUL_B128(X11, X12, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X9
+	PXOR	X11, X0
+	PXOR	X12, X1
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X10
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	ADDQ	$16, DX
+	ADDQ	$16, BX
+	DECQ	CX
+	JNZ	tloop
+done:
+	MOVOU	X8, 0(R10)
+	MOVOU	X9, 16(R10)
+	MOVOU	X10, 32(R10)
+	RET
+
+// func mulAddTripleAVX512(eq, a, b, c []B128) B128
+TEXT ·mulAddTripleAVX512(SB), NOSPLIT, $0-112
+	MOVQ	eq_base+0(FP), DI
+	MOVQ	eq_len+8(FP), CX
+	MOVQ	a_base+24(FP), SI
+	MOVQ	b_base+48(FP), DX
+	MOVQ	c_base+72(FP), BX
+	VPXORQ	Z8, Z8, Z8
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	reduce
+loop4:
+	VMOVDQU64 (SI), Z0
+	VMOVDQU64 (DX), Z1
+	MUL_B128_ZMM(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z15)
+	VMOVDQU64 (BX), Z7
+	VPXORQ	Z7, Z2, Z0
+	VMOVDQU64 (DI), Z1
+	MUL_B128_ZMM(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z8, Z8
+	ADDQ	$64, DI
+	ADDQ	$64, SI
+	ADDQ	$64, DX
+	ADDQ	$64, BX
+	DECQ	R9
+	JNZ	loop4
+reduce:
+	VEXTRACTI64X4 $1, Z8, Y0
+	VPXORQ	Y0, Y8, Y8
+	VEXTRACTI128 $1, Y8, X0
+	VPXORQ	X0, X8, X8
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+tloop:
+	MOVOU	(SI), X0
+	MOVOU	(DX), X1
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	MOVOU	(BX), X7
+	PXOR	X7, X2
+	MOVOU	X2, X0
+	MOVOU	(DI), X1
+	MUL_B128(X0, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X8
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	ADDQ	$16, DX
+	ADDQ	$16, BX
+	DECQ	CX
+	JNZ	tloop
+done:
+	LEAQ	ret_Lo+96(FP), R8
+	MOVOU	X8, (R8)
+	RET
+
+// func eqIndStepAVX512(dst, src []B128, r B128)
+TEXT ·eqIndStepAVX512(SB), NOSPLIT, $0-64
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), CX
+	MOVQ	src_base+24(FP), SI
+	LEAQ	r_Lo+48(FP), R8
+	VBROADCASTI32X4 (R8), Z7
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	tail
+loop4:
+	VMOVDQU64 (SI), Z0
+	MUL_B128_ZMM(Z0, Z7, Z2, Z3, Z4, Z5, Z6, Z15)
+	VMOVDQU64 Z2, (DI)
+	VPXORQ	Z2, Z0, Z0
+	VMOVDQU64 Z0, (SI)
+	ADDQ	$64, DI
+	ADDQ	$64, SI
+	DECQ	R9
+	JNZ	loop4
+tail:
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVOU	(R8), X7
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+tloop:
+	MOVOU	(SI), X0
+	MUL_B128(X0, X7, X2, X3, X4, X5, X6, X15)
+	MOVOU	X2, (DI)
+	PXOR	X2, X0
+	MOVOU	X0, (SI)
+	ADDQ	$16, DI
+	ADDQ	$16, SI
+	DECQ	CX
+	JNZ	tloop
+done:
+	RET
+
+// func friFoldLayerAVX512(dst, src, tw []B128, r B128)
+TEXT ·friFoldLayerAVX512(SB), NOSPLIT, $0-88
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), CX
+	MOVQ	src_base+24(FP), SI
+	MOVQ	tw_base+48(FP), DX
+	LEAQ	r_Lo+72(FP), R8
+	VBROADCASTI32X4 (R8), Z7
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	tail
+loop4:
+	VMOVDQU64 0(SI), Z0
+	VMOVDQU64 64(SI), Z1
+	VSHUFI64X2 $0x88, Z1, Z0, Z8   // Z8 = [u0, u1, u2, u3]
+	VSHUFI64X2 $0xDD, Z1, Z0, Z9   // Z9 = [hi0, hi1, hi2, hi3]
+	VPXORQ	Z8, Z9, Z9             // Z9 = v = hi ^ u
+	VMOVDQU64 (DX), Z1             // Z1 = tw[i..i+3]
+	MUL_B128_ZMM(Z9, Z1, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z8, Z8             // Z8 = u' = u ^ (v * tw)
+	VPXORQ	Z8, Z9, Z9             // Z9 = v ^ u'
+	MUL_B128_ZMM(Z9, Z7, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z8, Z8             // Z8 = u' ^ (v ^ u') * r
+	VMOVDQU64 Z8, (DI)
+	ADDQ	$64, DI
+	ADDQ	$128, SI
+	ADDQ	$64, DX
+	DECQ	R9
+	JNZ	loop4
+tail:
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVOU	(R8), X7
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+tloop:
+	MOVOU	0(SI), X8
+	MOVOU	16(SI), X9
+	PXOR	X8, X9
+	MOVOU	(DX), X1
+	MUL_B128(X9, X1, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X8
+	PXOR	X8, X9
+	MUL_B128(X9, X7, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X8
+	MOVOU	X8, (DI)
+	ADDQ	$16, DI
+	ADDQ	$32, SI
+	ADDQ	$16, DX
+	DECQ	CX
+	JNZ	tloop
+done:
+	RET
+
+// func sumcheckDeg2InterleavedAVX512(res *[3]B128, g, t []B128)
+TEXT ·sumcheckDeg2InterleavedAVX512(SB), NOSPLIT, $0-56
+	MOVQ	res+0(FP), R10
+	MOVQ	g_base+8(FP), DI
+	MOVQ	g_len+16(FP), CX
+	SHRQ	$1, CX
+	MOVQ	t_base+32(FP), SI
+	VPXORQ	Z8, Z8, Z8
+	VPXORQ	Z9, Z9, Z9
+	VPXORQ	Z10, Z10, Z10
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	reduce
+loop4:
+	VMOVDQU64 0(DI), Z0
+	VMOVDQU64 64(DI), Z1
+	VSHUFI64X2 $0x88, Z1, Z0, Z11  // g0
+	VSHUFI64X2 $0xDD, Z1, Z0, Z12  // g1
+	VMOVDQU64 0(SI), Z0
+	VMOVDQU64 64(SI), Z1
+	VSHUFI64X2 $0x88, Z1, Z0, Z13  // t0
+	VSHUFI64X2 $0xDD, Z1, Z0, Z14  // t1
+	MUL_B128_ZMM(Z11, Z13, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z8, Z8
+	MUL_B128_ZMM(Z12, Z14, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z9, Z9
+	VPXORQ	Z11, Z12, Z12
+	VPXORQ	Z13, Z14, Z14
+	MUL_B128_ZMM(Z12, Z14, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z10, Z10
+	ADDQ	$128, DI
+	ADDQ	$128, SI
+	DECQ	R9
+	JNZ	loop4
+reduce:
+	VEXTRACTI64X4 $1, Z8, Y0
+	VPXORQ	Y0, Y8, Y8
+	VEXTRACTI128 $1, Y8, X0
+	VPXORQ	X0, X8, X8
+
+	VEXTRACTI64X4 $1, Z9, Y0
+	VPXORQ	Y0, Y9, Y9
+	VEXTRACTI128 $1, Y9, X0
+	VPXORQ	X0, X9, X9
+
+	VEXTRACTI64X4 $1, Z10, Y0
+	VPXORQ	Y0, Y10, Y10
+	VEXTRACTI128 $1, Y10, X0
+	VPXORQ	X0, X10, X10
+
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+tloop:
+	MOVOU	0(DI), X11
+	MOVOU	16(DI), X12
+	MOVOU	0(SI), X13
+	MOVOU	16(SI), X14
+	MUL_B128(X11, X13, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X8
+	MUL_B128(X12, X14, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X9
+	PXOR	X11, X12
+	PXOR	X13, X14
+	MUL_B128(X12, X14, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X10
+	ADDQ	$32, DI
+	ADDQ	$32, SI
+	DECQ	CX
+	JNZ	tloop
+done:
+	MOVOU	X8, 0(R10)
+	MOVOU	X9, 16(R10)
+	MOVOU	X10, 32(R10)
+	RET
+
+// func foldInterleavedAVX512(dst, src []B128, r B128)
+TEXT ·foldInterleavedAVX512(SB), NOSPLIT, $0-64
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), CX
+	MOVQ	src_base+24(FP), SI
+	LEAQ	r_Lo+48(FP), R8
+	VBROADCASTI32X4 (R8), Z7
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	tail
+loop4:
+	VMOVDQU64 0(SI), Z0
+	VMOVDQU64 64(SI), Z1
+	VSHUFI64X2 $0x88, Z1, Z0, Z8   // lo
+	VSHUFI64X2 $0xDD, Z1, Z0, Z9   // hi
+	VPXORQ	Z8, Z9, Z9             // hi ^ lo
+	MUL_B128_ZMM(Z9, Z7, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z8, Z8
+	VMOVDQU64 Z8, (DI)
+	ADDQ	$64, DI
+	ADDQ	$128, SI
+	DECQ	R9
+	JNZ	loop4
+tail:
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVOU	(R8), X7
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+tloop:
+	MOVOU	0(SI), X8
+	MOVOU	16(SI), X9
+	PXOR	X8, X9
+	MUL_B128(X9, X7, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X8
+	MOVOU	X8, (DI)
+	ADDQ	$16, DI
+	ADDQ	$32, SI
+	DECQ	CX
+	JNZ	tloop
+done:
+	RET
+
+// func sumcheckDeg3RerandAVX512(res *[3]B128, ptrs *[8]*B128, n int)
+// ptrs = [eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi].
+TEXT ·sumcheckDeg3RerandAVX512(SB), NOSPLIT, $0-24
+	MOVQ	res+0(FP), R10
+	MOVQ	ptrs+8(FP), R11
+	MOVQ	n+16(FP), CX
+
+	MOVQ	0(R11), R12   // eqLo
+	MOVQ	8(R11), R13   // eqHi
+	MOVQ	16(R11), DI   // aLo
+	MOVQ	24(R11), SI   // aHi
+	MOVQ	32(R11), DX   // bLo
+	MOVQ	40(R11), BX   // bHi
+	MOVQ	48(R11), R14  // cLo
+	MOVQ	56(R11), R15  // cHi
+
+	VPXORQ	Z8, Z8, Z8
+	VPXORQ	Z9, Z9, Z9
+	VPXORQ	Z10, Z10, Z10
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+
+	XORQ	R8, R8        // byte offset
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	reduce
+loop4:
+	VMOVDQU64 (DI)(R8*1), Z16     // a0
+	VMOVDQU64 (SI)(R8*1), Z17
+	VPXORQ	Z16, Z17, Z17         // da = a1 ^ a0
+	VMOVDQU64 (DX)(R8*1), Z18     // b0
+	VMOVDQU64 (BX)(R8*1), Z19
+	VPXORQ	Z18, Z19, Z19         // db = b1 ^ b0
+	VMOVDQU64 (R14)(R8*1), Z20    // cc0
+	VMOVDQU64 (R15)(R8*1), Z21
+	VPXORQ	Z20, Z21, Z21         // dc = cc1 ^ cc0
+
+	// q0 = a0*b0 ^ cc0
+	MUL_B128_ZMM(Z16, Z18, Z22, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z20, Z22, Z22
+
+	// q1 = a0*db ^ da*b0 ^ dc
+	MUL_B128_ZMM(Z16, Z19, Z23, Z3, Z4, Z5, Z6, Z15)
+	MUL_B128_ZMM(Z17, Z18, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z23, Z23
+	VPXORQ	Z21, Z23, Z23
+
+	// q2 = da*db
+	MUL_B128_ZMM(Z17, Z19, Z24, Z3, Z4, Z5, Z6, Z15)
+
+	// e0, de = e1 ^ e0
+	VMOVDQU64 (R12)(R8*1), Z16
+	VMOVDQU64 (R13)(R8*1), Z17
+	VPXORQ	Z16, Z17, Z17
+
+	// c0 ^= e0*q0
+	MUL_B128_ZMM(Z16, Z22, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z8, Z8
+
+	// c1 ^= e0*q1 ^ de*q0
+	MUL_B128_ZMM(Z16, Z23, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z9, Z9
+	MUL_B128_ZMM(Z17, Z22, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z9, Z9
+
+	// c2 ^= e0*q2 ^ de*q1
+	MUL_B128_ZMM(Z16, Z24, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z10, Z10
+	MUL_B128_ZMM(Z17, Z23, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z10, Z10
+
+	ADDQ	$64, R8
+	DECQ	R9
+	JNZ	loop4
+
+reduce:
+	VEXTRACTI64X4 $1, Z8, Y0
+	VPXORQ	Y0, Y8, Y8
+	VEXTRACTI128 $1, Y8, X0
+	VPXORQ	X0, X8, X8
+
+	VEXTRACTI64X4 $1, Z9, Y0
+	VPXORQ	Y0, Y9, Y9
+	VEXTRACTI128 $1, Y9, X0
+	VPXORQ	X0, X9, X9
+
+	VEXTRACTI64X4 $1, Z10, Y0
+	VPXORQ	Y0, Y10, Y10
+	VEXTRACTI128 $1, Y10, X0
+	VPXORQ	X0, X10, X10
+
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+tloop:
+	MOVOU	(DI)(R8*1), X0      // a0
+	MOVOU	(SI)(R8*1), X1
+	PXOR	X0, X1              // da
+	MOVOU	(DX)(R8*1), X11     // b0
+	MOVOU	(BX)(R8*1), X12
+	PXOR	X11, X12            // db
+	// q0 = a0*b0 ^ cc0 -> X13
+	MUL_B128(X0, X11, X13, X3, X4, X5, X6, X15)
+	MOVOU	(R14)(R8*1), X2
+	PXOR	X2, X13
+	// q1 = a0*db ^ da*b0 ^ dc -> X14
+	MUL_B128(X0, X12, X14, X3, X4, X5, X6, X15)
+	MUL_B128(X1, X11, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X14
+	MOVOU	(R14)(R8*1), X2
+	MOVOU	(R15)(R8*1), X7
+	PXOR	X2, X7
+	PXOR	X7, X14
+	// q2 = da*db -> X7
+	MUL_B128(X1, X12, X7, X3, X4, X5, X6, X15)
+	// e0 -> X0, de -> X1
+	MOVOU	(R12)(R8*1), X0
+	MOVOU	(R13)(R8*1), X1
+	PXOR	X0, X1
+	// c0 ^= e0*q0
+	MUL_B128(X0, X13, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X8
+	// c1 ^= e0*q1 ^ de*q0
+	MUL_B128(X0, X14, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X9
+	MUL_B128(X1, X13, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X9
+	// c2 ^= e0*q2 ^ de*q1
+	MUL_B128(X0, X7, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X10
+	MUL_B128(X1, X14, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X10
+
+	ADDQ	$16, R8
+	DECQ	CX
+	JNZ	tloop
+done:
+	MOVOU	X8, 0(R10)
+	MOVOU	X9, 16(R10)
+	MOVOU	X10, 32(R10)
+	RET
+
+// func nttForwardLast2AVX512(data *B128, tw2 *B128, tw1 *B128, nGroups int)
+// Fuses the final two NeighborsLast forward NTT layers (half=2 and half=1) in AVX-512 registers,
+// processing 4 blocks (16 B128s = 256 bytes) per iteration with 4-wide VPCLMULQDQ.
+TEXT ·nttForwardLast2AVX512(SB), NOSPLIT, $0-32
+	MOVQ	data+0(FP), DI
+	MOVQ	tw2+8(FP), SI
+	MOVQ	tw1+16(FP), DX
+	MOVQ	nGroups+24(FP), CX
+	TESTQ	CX, CX
+	JLE	done
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+loop:
+	// Load 4 consecutive 4-element blocks: Z0..Z3.
+	VMOVDQU64 0(DI), Z0
+	VMOVDQU64 64(DI), Z1
+	VMOVDQU64 128(DI), Z2
+	VMOVDQU64 192(DI), Z3
+
+	// 4x4 transpose of 128-bit lanes -> Z0=[x0], Z1=[x1], Z2=[x2], Z3=[x3] across 4 blocks.
+	VSHUFI64X2 $0x44, Z1, Z0, Z8
+	VSHUFI64X2 $0xEE, Z1, Z0, Z9
+	VSHUFI64X2 $0x44, Z3, Z2, Z10
+	VSHUFI64X2 $0xEE, Z3, Z2, Z11
+	VSHUFI64X2 $0x88, Z10, Z8, Z0
+	VSHUFI64X2 $0xDD, Z10, Z8, Z1
+	VSHUFI64X2 $0x88, Z11, Z9, Z2
+	VSHUFI64X2 $0xDD, Z11, Z9, Z3
+
+	// Layer half=2: (Z0, Z2) and (Z1, Z3) with tw2[b..b+3].
+	VMOVDQU64 (SI), Z12
+	MUL_B128_ZMM(Z2, Z12, Z4, Z5, Z6, Z7, Z8, Z15)
+	VPXORQ	Z4, Z0, Z0
+	VPXORQ	Z0, Z2, Z2
+	MUL_B128_ZMM(Z3, Z12, Z4, Z5, Z6, Z7, Z8, Z15)
+	VPXORQ	Z4, Z1, Z1
+	VPXORQ	Z1, Z3, Z3
+
+	// Layer half=1 (fused in registers): (Z0, Z1) with even tw1, (Z2, Z3) with odd tw1.
+	VMOVDQU64 0(DX), Z13
+	VMOVDQU64 64(DX), Z14
+	VSHUFI64X2 $0x88, Z14, Z13, Z12
+	VSHUFI64X2 $0xDD, Z14, Z13, Z13
+	MUL_B128_ZMM(Z1, Z12, Z4, Z5, Z6, Z7, Z8, Z15)
+	VPXORQ	Z4, Z0, Z0
+	VPXORQ	Z0, Z1, Z1
+	MUL_B128_ZMM(Z3, Z13, Z4, Z5, Z6, Z7, Z8, Z15)
+	VPXORQ	Z4, Z2, Z2
+	VPXORQ	Z2, Z3, Z3
+
+	// 4x4 transpose back (involution) and store.
+	VSHUFI64X2 $0x44, Z1, Z0, Z8
+	VSHUFI64X2 $0xEE, Z1, Z0, Z9
+	VSHUFI64X2 $0x44, Z3, Z2, Z10
+	VSHUFI64X2 $0xEE, Z3, Z2, Z11
+	VSHUFI64X2 $0x88, Z10, Z8, Z0
+	VSHUFI64X2 $0xDD, Z10, Z8, Z1
+	VSHUFI64X2 $0x88, Z11, Z9, Z2
+	VSHUFI64X2 $0xDD, Z11, Z9, Z3
+
+	VMOVDQU64 Z0, 0(DI)
+	VMOVDQU64 Z1, 64(DI)
+	VMOVDQU64 Z2, 128(DI)
+	VMOVDQU64 Z3, 192(DI)
+
+	ADDQ	$256, DI
+	ADDQ	$64, SI
+	ADDQ	$128, DX
+	DECQ	CX
+	JNZ	loop
+	VZEROUPPER
+done:
+	RET
