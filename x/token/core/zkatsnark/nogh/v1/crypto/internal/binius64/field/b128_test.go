@@ -269,3 +269,47 @@ func TestB128FreelistZeroingAndGCResilience(t *testing.T) {
 		require.True(t, v.IsZero(), "non-zero leaked at index %d", i)
 	}
 }
+
+func TestNTTForwardLast2Parity(t *testing.T) {
+	rng := rand.New(rand.NewPCG(707, 808))
+
+	// Guard cases must return false without mutating data.
+	assert.False(t, NTTForwardLast2(make([]B128, 8), make([]B128, 4), make([]B128, 8)))
+	assert.False(t, NTTForwardLast2(make([]B128, 24), make([]B128, 8), make([]B128, 16)))
+	assert.False(t, NTTForwardLast2(make([]B128, 16), make([]B128, 2), make([]B128, 8)))
+	assert.False(t, NTTForwardLast2(make([]B128, 16), make([]B128, 4), make([]B128, 4)))
+
+	for _, n := range []int{16, 32, 64, 128} {
+		data := make([]B128, n)
+		ref := make([]B128, n)
+		for i := range n {
+			data[i] = B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+		}
+		copy(ref, data)
+
+		tw2 := make([]B128, n/4)
+		tw1 := make([]B128, n/2)
+		for i := 1; i < len(tw2); i++ {
+			tw2[i] = B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+		}
+		for i := 1; i < len(tw1); i++ {
+			tw1[i] = B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+		}
+
+		// Reference: layer half=2 then layer half=1.
+		nttXorSliceGeneric(ref[0:2], ref[2:4])
+		for b := 1; b < n/4; b++ {
+			s := b * 4
+			nttButterflySliceGeneric(ref[s:s+2], ref[s+2:s+4], tw2[b])
+		}
+		nttXorSliceGeneric(ref[0:1], ref[1:2])
+		for b := 1; b < n/2; b++ {
+			s := b * 2
+			nttButterflySliceGeneric(ref[s:s+1], ref[s+1:s+2], tw1[b])
+		}
+
+		if NTTForwardLast2(data, tw2, tw1) {
+			assert.Equal(t, ref, data, "NTTForwardLast2 mismatch n=%d", n)
+		}
+	}
+}

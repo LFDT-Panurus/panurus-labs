@@ -42,7 +42,9 @@ func NoteCommitmentBytes(value uint64, tokenType, randBytes [32]byte) [32]byte {
 	copy(buf[32:64], tokenType[:])
 	copy(buf[64:96], randBytes[:])
 	buf[96] = 0x11
-	return sha256.Sum256(buf[:])
+	sum := sha256.Sum256(buf[:])
+	clear(buf[:])
+	return sum
 }
 
 // TypeCommitmentBytes computes the Corollary-56 65-byte SHA-256 type commitment:
@@ -53,7 +55,9 @@ func TypeCommitmentBytes(tokenType, typeRand [32]byte) [32]byte {
 	copy(buf[0:32], tokenType[:])
 	copy(buf[32:64], typeRand[:])
 	buf[64] = 0x12
-	return sha256.Sum256(buf[:])
+	sum := sha256.Sum256(buf[:])
+	clear(buf[:])
+	return sum
 }
 
 // AssertCorollary56Safe verifies that lenBytes is strictly outside Binius64+1's forbidden set

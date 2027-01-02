@@ -184,6 +184,9 @@ func VerifyQueriesWithDomain(
 	challenges []field.B128,
 	vt *hash.VerifierTranscript,
 ) (field.B128, error) {
+	if dom == nil || dom.LogSize < params.LogDomainSize() {
+		return field.Zero, errors.Errorf("binius64/fri: NTT domain too small for logDomainSize %d", params.LogDomainSize())
+	}
 	if len(codewordCommitments) != len(params.InputOracles) {
 		return field.Zero, errors.Errorf("binius64/fri: expected %d codeword commitments, got %d", len(params.InputOracles), len(codewordCommitments))
 	}

@@ -4,11 +4,13 @@
 package hash
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"math/rand/v2"
 	"os"
 	"testing"
+	"unsafe"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/field"
 	"github.com/stretchr/testify/assert"
@@ -166,4 +168,48 @@ func FuzzStreamChallengerNoPanic(f *testing.F) {
 		_ = ch.SampleB128()
 		_ = ch.SampleBits(int(nSample) % 33)
 	})
+}
+
+func TestCompressPad504AndTranspose16BEParity(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3333, 4444))
+	var stGot, stWant [8][16]uint32
+	for w := range 8 {
+		for lane := range 16 {
+			v := rng.Uint32()
+			stGot[w][lane] = v
+			stWant[w][lane] = v
+		}
+	}
+	CompressPad504Block16SoA(&stGot)
+	compressPad504Block16SoAGeneric(&stWant)
+	assert.Equal(t, stWant, stGot)
+
+	if !HasAVX512SHA256BW() {
+		return
+	}
+	for _, stride := range []int{64, 96, 128} {
+		raw := make([]byte, 16*stride)
+		for i := range raw {
+			raw[i] = byte(rng.Uint32())
+		}
+		var gotFull, wantFull [16][16]uint32
+		TransposeBlock16BE(&gotFull, &raw[0], uintptr(stride))
+		for lane := range 16 {
+			off := lane * stride
+			for w := range 16 {
+				wantFull[w][lane] = binary.BigEndian.Uint32(raw[off+4*w : off+4*(w+1)])
+			}
+		}
+		assert.Equal(t, wantFull, gotFull, "TransposeBlock16BE stride=%d", stride)
+
+		var gotHalf, wantHalf [8][16]uint32
+		TransposeHalfBlock16BE(&gotHalf, (*byte)(unsafe.Pointer(&raw[0])), uintptr(stride))
+		for lane := range 16 {
+			off := lane * stride
+			for w := range 8 {
+				wantHalf[w][lane] = binary.BigEndian.Uint32(raw[off+4*w : off+4*(w+1)])
+			}
+		}
+		assert.Equal(t, wantHalf, gotHalf, "TransposeHalfBlock16BE stride=%d", stride)
+	}
 }

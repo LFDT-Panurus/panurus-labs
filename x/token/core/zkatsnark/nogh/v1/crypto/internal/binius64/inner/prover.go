@@ -248,25 +248,43 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	nAnd := len(v.CS.AndConstraints)
 	upperVals := make([]field.B128, 64)
 	defer clear(upperVals)
-	if mats, matsOK := getSkipGFNIMatrices(); hasGFNIUnivariateSkip() && matsOK && nAnd > 0 {
-		nPadded := ((nAnd + 63) / 64) * 64
-		nChunks := nPadded / 64
-		eqLo := make([]uint64, nPadded)
-		eqHi := make([]uint64, nPadded)
-		for k := range nAnd {
-			eqLo[k] = eqZero[k].Lo
-			eqHi[k] = eqZero[k].Hi
-		}
-		aB := splitWordsToBytePlanes(andA, nPadded)
-		bB := splitWordsToBytePlanes(andB, nPadded)
-		cB := splitWordsToBytePlanes(andC, nPadded)
-		defer func() {
-			clear(aB[0][:8*nPadded])
-			clear(bB[0][:8*nPadded])
-			clear(cB[0][:8*nPadded])
-		}()
-		for u := range 64 {
-			upperVals[u] = univariateSkipGFNI(eqLo, eqHi, &aB, &bB, &cB, &mats[u], nChunks)
+	if hasGFNIUnivariateSkip() && nAnd > 0 {
+		if mats, matsOK := getSkipGFNIMatrices(); matsOK {
+			nPadded := ((nAnd + 63) / 64) * 64
+			nChunks := nPadded / 64
+			eqLo := make([]uint64, nPadded)
+			eqHi := make([]uint64, nPadded)
+			for k := range nAnd {
+				eqLo[k] = eqZero[k].Lo
+				eqHi[k] = eqZero[k].Hi
+			}
+			aB := splitWordsToBytePlanes(andA, nPadded)
+			bB := splitWordsToBytePlanes(andB, nPadded)
+			cB := splitWordsToBytePlanes(andC, nPadded)
+			defer func() {
+				clear(aB[0][:8*nPadded])
+				clear(bB[0][:8*nPadded])
+				clear(cB[0][:8*nPadded])
+			}()
+			for u := range 64 {
+				upperVals[u] = univariateSkipGFNI(eqLo, eqHi, &aB, &bB, &cB, &mats[u], nChunks)
+			}
+		} else {
+			akBuf := field.GetB128Buf(nAnd)
+			bkBuf := field.GetB128Buf(nAnd)
+			ckBuf := field.GetB128Buf(nAnd)
+			defer field.PutB128Buf(akBuf)
+			defer field.PutB128Buf(bkBuf)
+			defer field.PutB128Buf(ckBuf)
+			for u := range 64 {
+				pt := v.AndDomain.Points[64+u]
+				lag := evalNativeLagrange(v.ShiftDomain, pt)
+				lut := buildByteLUT8(lag)
+				evalWordsLUT8(akBuf, &lut, andA)
+				evalWordsLUT8(bkBuf, &lut, andB)
+				evalWordsLUT8(ckBuf, &lut, andC)
+				upperVals[u] = field.MulAddTriple(eqZero[:nAnd], akBuf, bkBuf, ckBuf)
+			}
 		}
 	} else {
 		akBuf := field.GetB128Buf(nAnd)
@@ -949,6 +967,7 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	rDoublePrime := ch.SampleMany(7)
 	eqRDoublePrime := fri.EqIndPartialEval(rDoublePrime)
 	sHatU := transposeTensor(&sHatV)
+	defer clear(sHatU[:])
 	sumcheckClaim := field.InnerProd(sHatU[:], eqRDoublePrime)
 
 	// Build trace transparent table rs_eq_ind (len 2^logWitnessElems, zero for k >= NWitnessElems):

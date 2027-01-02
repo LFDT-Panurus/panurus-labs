@@ -50,7 +50,7 @@ flowchart TB
         SP["spartan/<br/>Outer IronSpartan ZK Wrapper<br/>(C_0^out + OTP precommit + Libra mulcheck)"]
         IN["inner/<br/>Inner Binius64+1 IOP<br/>(AND univariate skip, factored shift sumcheck,<br/>Prop. 8–10 Frobenius ring-switching)"]
         BF["basefold/ + fri/ + merkle/ + ntt/<br/>ZK BaseFold + Additive Gao–Mateer NTT<br/>+ 256b Salted SHA-256 Merkle Multiproofs"]
-        PRIM["field/ + hash/<br/>GF(2^128) (VPMULL / PCLMULQDQ / purego)<br/>4-lane SHA-256 (NEON / SHA-NI / purego)"]
+        PRIM["field/ + hash/<br/>GF(2^128) (VPMULL / PCLMULQDQ / AVX-512 VPCLMULQDQ / purego)<br/>SHA-256 (NEON / SHA-NI / 16-way AVX-512F+BW+VL / purego)"]
         ACT --> CS & SP
         SP --> IN & BF
         IN --> BF & PRIM
@@ -65,15 +65,15 @@ flowchart TB
 | Package (`nogh/v1/crypto/...`) | Responsibility |
 |---|---|
 | `binius64/` | Public facade re-exporting `ArityCache`, `Bundle`, `PublicInputs`, `Witness`, `NoteCommitmentBytes`, `TypeCommitmentBytes`. |
-| `internal/binius64/field/` | `GF(2^128)` (`B128`, polynomial $x^{128} + x^7 + x^2 + x + 1$) with `arm64` `VPMULL` and `amd64` `PCLMULQDQ` Plan 9 `.s` kernels (including batched NTT butterfly, `FoldSlice`, `InnerProd`, `MulAddSliceScalar`) + 5-bit-spaced overflow-free `-tags purego` fallback. |
-| `internal/binius64/hash/` | 4-lane SHA-256 2-to-1 compression (`arm64` 2-lane interleaved NEON `SHA256H`/`SHA256H2`, `amd64` `CPUID`-guarded SHA-NI, portable Go fallback), `StreamHasherChallenger`, single flat-tape `ProverTranscript`/`VerifierTranscript`. |
-| `internal/binius64/ntt/` | Precomputed Gao–Mateer additive NTT domain and forward/inverse transforms. |
-| `internal/binius64/merkle/` | 256-bit per-leaf salted binary Merkle tree (`DeriveLeafSalt` + canonical deduplicated multiproofs). |
+| `internal/binius64/field/` | `GF(2^128)` (`B128`, polynomial $x^{128} + x^7 + x^2 + x + 1$) with `arm64` `VPMULL` and `amd64` `PCLMULQDQ` + 4-wide AVX-512 `VPCLMULQDQ` Plan 9 `.s` kernels (NTT butterfly, fused bottom-2-layer NTT, `FoldSlice`, `InnerProd`, `MulAddSliceScalar`, `SumcheckDeg2`/`Deg3Rerand`, `EqIndStep`, `FRIFoldLayer`), cache-line-padded bounded GC-resilient zero-on-`Put` freelists (`field/pool.go`), and `-tags purego` fallback. |
+| `internal/binius64/hash/` | SHA-256 2-to-1 compression and block hashing (`arm64` 2-lane interleaved NEON `SHA256H`/`SHA256H2`, `amd64` `CPUID`-guarded SHA-NI + 16-way AVX-512F+BW+VL SHA-256 & fused SoA transpose kernels, portable Go fallback), `StreamHasherChallenger`, single flat-tape `ProverTranscript`/`VerifierTranscript`. |
+| `internal/binius64/ntt/` | Precomputed Gao–Mateer additive NTT domain and forward/inverse transforms (with register-fused bottom-2-layers AVX-512 forward NTT). |
+| `internal/binius64/merkle/` | 256-bit per-leaf salted binary Merkle tree (`DeriveLeafSalt`, 16-way AVX-512 leaf hashing & fused transpose, bounded GC-resilient zero-on-`Put` `merkleNodeFreelists`, batched 16-way AVX-512 `VerifyCanonicalMultiproof`). |
 | `internal/binius64/fri/` | Reed-Solomon masked ZK encoding (`EncodeMasked`), folding prover/verifier, optimal fold-arity scheduler (`OptimalForBatch`). |
 | `internal/binius64/basefold/` | 2-round ZK BaseFold layout (`q + 1` ZK pad per Lemma 30, bitwise-complement `zk_commit_index`), batched degree-2 sumcheck + FRI opening. |
 | `internal/binius64/cs/` | `ConstraintSystem` v10 and `ZKVerifier` v2 wire codecs, witness evaluator, and lightweight `IMUL=0, BMUL=0` circuit builder (`IAdd32`, `IAdd64`, `AddU64ToU128`, `AssertNonZero`, `AssertRangeBits`, `SHA256Fixed`). |
-| `internal/binius64/inner/` | Inner Binius64+1 IOP prover & verifier (AND univariate skip + degree-3 rerand sumcheck, two-stage 512×64 factored shift sumcheck, 3-way factored sparse wiring MLE, Prop. 8–10 Frobenius/Karatsuba ring-switching). |
-| `internal/binius64/spartan/` | Symbolic `C_0^out` builder + `WireEliminationPass`, `ZKWrappedProverChannel` / `ZKWrappedVerifierChannel`, outer Libra degree-2 ZK mulcheck, and `ZKProver` / `ZKVerifier`. |
+| `internal/binius64/inner/` | Inner Binius64+1 IOP prover & verifier (`GF(2^8)` GFNI+AVX-512 univariate skip & SSE2 `evalWordsLUT8Asm`, degree-3 rerand sumcheck, sparse two-stage 512×64 shift sumcheck, Setup-time grouped `wiringPlan` / `evalWiringPlan`, Prop. 8–10 Frobenius/Karatsuba ring-switching with Step-3 native fast-path). |
+| `internal/binius64/spartan/` | Symbolic `C_0^out` builder + `(*BuilderChannel).Compile` wire-elimination pass, `ZKWrappedProverChannel` / `ZKWrappedVerifierChannel`, outer Libra degree-2 ZK mulcheck, CSR segment tables (`segCSR`), and `ZKProver` / `ZKVerifier`. |
 | `internal/binius64/action/` | Variable-arity `ActionCircuit(snarkIn, out, maxBits)` and panic-safe, bounded `ArityCache` (cap 64, pinned canonical hot arities). |
 
 ---
@@ -113,8 +113,9 @@ $$L_\Pi = \{0, 33, 63\} \cup \{16 \cdot 2^a : a \ge 0\} \cup \{32 + 16 \cdot 2^a
   - `CommitmentScheme == "sha256-binius"` **requires** `ProofSystem == "binius64"`.
   - `WHIRLogInvRate` supports `0` (default `3`, rate $1/8$) or `{1, 2, 3}` with canonical wire omission of `3`.
 - **Zero-knowledge & secret hygiene:** All 7 blinding/randomness sources (OTP keys, precommit/private dummy blinding
-  constraints, Libra mask, BaseFold `q+1` ZK pad, BaseFold mask table, Merkle leaf salt seeds) draw from `crypto/rand`
-  and are wiped via `defer clear(...)` / `Wipe()` before `Prove()` returns.
+  constraints, Libra mask, BaseFold `q+1` ZK pad, BaseFold mask table, Merkle leaf salt seeds) draw from a per-proof
+  AES-256-CTR CSPRNG (`aesCTRRNG`) seeded once from `crypto/rand.Reader` (with immediate seed wipe) and are wiped via
+  `defer clear(...)` / `Wipe()` / zero-on-`Put` freelists before `Prove()` returns.
 
 ---
 
@@ -122,32 +123,33 @@ $$L_\Pi = \{0, 33, 63\} \cup \{16 \cdot 2^a : a \ge 0\} \cup \{32 + 16 \cdot 2^a
 
 ### Bidirectional Cross-Language Parity (Rust ↔ Go)
 
-Wire compatibility was verified bidirectionally against our audited Gate-2B Rust Binius64+1 implementation at
+Wire compatibility was verified bidirectionally against the reference Gate-2B Rust Binius64+1 implementation at
 production parameters (`log_inv_rate = 3`, `security_bits = 128`):
 
 - **Rust proves → Pure-Go verifies:** `compact-2x2`, `full-2x2`, `full-4x4` real Rust proofs verify end-to-end in pure
   Go with bit-identical `outer_mc_sha256`, `relation_tag` $\tau$, and `fold_arities`.
 - **Pure-Go proves → Gate-2B Rust verifies:** Pure-Go `ActionCircuit 2x2` (`nAnd = 7,296`, `nZero = 8,361`,
-  `nPriv = 15,617`, `nInOut = 45`, `outerMuls = 4,096`, proof `208,400 B`) verifies cleanly under Rust's
+  `nPriv = 15,617`, `nInOut = 45`, `outerMuls = 4,096`, proof `~200–206 KiB`, varying slightly per proof with
+  canonical Merkle multiproof deduplication across random FRI queries) verifies cleanly under Rust's
   `ZKVerifier::verify` (`RUST VERIFIED GO PROOF OK`).
 
-### Measured Apple M1 Max Baseline (`CGO_ENABLED=0`, `arm64` Plan 9 Asm)
+### Measured Apple M1 Max Baseline (`CGO_ENABLED=0`, `arm64` Plan 9 Asm, `r0`)
 
 *Measured on Apple M1 Max (10 cores), `ActionCircuit 2x2` (`sha256-binius`), `log_inv_rate = 3` (rate $1/8$), `128`-bit
 FRI query security (`q = 155`):*
 
 | Metric | Measured Result |
 |---|---:|
-| Proof size | **208,400 B (203.5 KiB)** |
+| Proof size (canonical deduplicated multiproofs) | **~200–206 KiB** *(sample run: 208,400 B)* |
 | Single-threaded Prove (`BenchmarkAction2x2Prove`) | **80.1 ms/op** (`13.30 proofs/s` at `W=1`) |
 | Single-threaded Verify (`BenchmarkAction2x2Verify`) | **5.11 ms/op** |
 | Concurrent Proving Sweep (`W = 2`) | **25.45 proofs/s** |
 | Concurrent Proving Sweep (`W = 4`) | **49.78 proofs/s** |
 | Concurrent Proving Sweep (`W = 8`) | **89.80 proofs/s** (`6.75×` scaling) |
 
-### Measured Intel Xeon Sapphire Rapids (`linux/amd64`) Scaling (`r0 → r1 → r2 → r3 → r4 → r5`, Unprofiled 30s/step)
+### Measured Intel Xeon Sapphire Rapids (`linux/amd64`) Scaling (`r0 → r7`, Unprofiled 30s/step)
 
-*Measured on Intel Xeon Sapphire Rapids (32 vCPUs / 16 physical cores, `pclmulqdq`, `vpclmulqdq`, `sha_ni`, `avx512*`),
+*Measured on Intel Xeon Sapphire Rapids (32 vCPUs / 16 physical cores, `pclmulqdq`, `vpclmulqdq`, `sha_ni`, `gfni`, `avx512*`),
 full end-to-end 2×2 transfer with `pqidemix` owner signatures (`TestParallelBenchmarkTransferServiceTransfer` and
 `TestParallelBenchmarkValidatorTransfer`), `duration = 30s/step`, unprofiled.*
 
@@ -155,8 +157,8 @@ full end-to-end 2×2 transfer with `pqidemix` owner signatures (`TestParallelBen
   4-wide AVX-512 `VPCLMULQDQ` field slice kernels (with `VZEROUPPER`), and precomputed 512-entry shift tables.
 - **Wave 2 (`r2`):** Register-resident 16-way AVX-512F SHA-256 (`sha256Blocks16AVX512`, `Compress2To1Batch16`,
   `hashSaltedLeaves16`), 4-wide AVX-512 `VPCLMULQDQ` `EqIndStep` & contiguous `FRIFoldLayer`, zero-on-`Put` `sync.Pool`
-  scratch recycling (`field.GetB128Buf`/`PutB128Buf`, `merkleNodePools`), semantic factored `evalWiringFactored`
-  (`21.5×` smaller verifier `eq` tables), and zero-map `spartan.ZKVerifier.Verify`.
+  scratch recycling (`field.GetB128Buf`/`PutB128Buf`, superseded in `r6` by `merkleNodeFreelists`), semantic factored
+  wiring evaluation (superseded in `r3`/`r5` by `evalWiringPlan`), and zero-map `spartan.ZKVerifier.Verify`.
 - **Wave 3 (`r3`):** Fused AVX-512F+BW+VL 16×16 SoA transpose + SHA-256 (`compress2To1Slice16AVX512`,
   `storeDigest16BEAVX512`), 4-wide AVX-512 `VPCLMULQDQ` `SumcheckDeg2Interleaved` & `FoldInterleaved` for
   `basefold.ProveSumcheckBaseFold`, Setup-time pre-grouped `(x, termID, y)` `wiringPlan`, factored `spartan.Verify`
@@ -213,7 +215,7 @@ full end-to-end 2×2 transfer with `pqidemix` owner signatures (`TestParallelBen
   **`4.46×`** `r0`, **`1.41×`** `r5`, **`7.18×`** HyperPlonk `sha256-compact`, **`15.56×`** HyperPlonk `sha256-full`).
 - **Prover `rate=1/4`:** `W=1` **`96.0 ms → 24.5 ms`** (`3.92×`), `W=32` **`247.1 → 1,153.4 ops/s`** (`0.87 ms/tx`,
   **`4.67×`** `r0`, **`1.31×`** `r5`, **`7.57×`** HyperPlonk `sha256-compact`, **`15.65×`** HyperPlonk `sha256-full`).
-- **Prover `rate=1/8` (default, `203.5 KiB` proof):** `W=1` **`138.8 ms → 37.2 ms`** (`3.73×`), `W=32`
+- **Prover `rate=1/8` (default, `~200–206 KiB` proof):** `W=1` **`138.8 ms → 37.2 ms`** (`3.73×`), `W=32`
   **`168.2 → 759.7 ops/s`** (`1.32 ms/tx`, **`4.52×`** `r0`, **`1.21×`** `r5`, `CV 9.4%`).
 - **Validator `rate=1/8` (default):** `W=1` **`17.4 ms → 5.8 ms`** (`3.00×`, `1.3 ms` faster than HyperPlonk `r25 PQ`
   `7.1 ms`), `W=32` **`1,278.6 → 5,054.4 ops/s`** (**`3.95×`** `r0`, **`1.47×`** `r5`, **`1.25×`** HyperPlonk `r25 PQ`
@@ -232,28 +234,24 @@ All 4 untrusted-input parsers/verifiers have native Go fuzz tests wired into `.g
 
 ## 5. What Is Left to Do (Remaining Roadmap)
 
-The core pure-Go Binius64+1 prover, verifier, `ActionCircuit`, additive `zkatsnark` wiring, fuzz targets, and unit/E2E
-tests are complete. The following items remain before considering `binius64` production-ready:
+The pure-Go Binius64+1 prover, verifier, `ActionCircuit`, additive `zkatsnark` wiring, 43 `amd64`/`arm64` Plan 9
+assembly kernels (`r0 → r7`), 4 nightly fuzz targets, and Sapphire Rapids `30s`/step scaling sweeps are complete.
+The following items remain before considering `binius64` production-ready:
 
-1. **Native `linux/amd64` Silicon Verification & Performance Evaluation (Next Immediate Step):**
-   - Execute the full `-race` and `-tags purego` test suites on `amd64` silicon (`PCLMULQDQ` + SHA-NI; currently verified
-     via `GOOS=linux GOARCH=amd64 CGO_ENABLED=0` cross-build + `go vet`).
-   - Run the authoritative 30s/step sequential `W = 1..32` prover & verifier scaling sweeps on the Intel Xeon Sapphire
-     Rapids benchmark machine (`TestParallelBenchmarkTransferServiceTransfer` and
-     `TestParallelBenchmarkValidatorTransfer`) at `log_inv_rate ∈ {1, 2, 3}`, generate comparison plots against
-     `hyperplonk-johnson` (`sha256-compact` and full `sha256`), and archive raw logs.
-2. **Prover Profiling & Optimization (`pprof`):**
-   - Profile the pure-Go prover (`80.1 ms` on M1 Max, plus `amd64` baseline) across NTT, 4-lane SHA-256 Merkle tree
-     building, inner AND/shift sumchecks, and outer Spartan/BaseFold folding.
-   - Explore buffer pooling (`sync.Pool` for NTT/codeword/sumcheck scratch slices) to cut GC pressure at high `W`,
-     AVX-512 / VPCLMULQDQ 4-wide `GF(2^128)` kernels on Sapphire Rapids, and SHA-NI multi-block pipelining.
-3. **CLI, Service & Integration Test Wiring:**
-   - Expose `--proof-system=binius64 --commitment-scheme=sha256-binius` in `tokengen` CLI / deployment helpers if not
-     already accepted automatically via `setup.ParseProofSystem` / `setup.ParseCommitmentScheme`.
-   - Add a `binius64` scenario to the Fabric/Chaguar integration test suite (`integration-tests-chaguar-zkatsnark`).
-4. **Rate & Security Configuration Ergonomics:**
-   - Benchmark and document proof-size vs. latency trade-offs across `WHIRLogInvRate = 1` (rate $1/2$), `2` (rate $1/4$),
-     and `3` (rate $1/8$, default) on both `arm64` and `amd64`.
-5. **External Cryptographic Audit:**
-   - Conduct an independent third-party audit of `crypto/internal/binius64/`, its Plan 9 `arm64`/`amd64` assembly
+1. **Circuit & `pqidemix` Next-Wave Optimizations (Tier B):**
+   - `SHA256Fixed2x32` 2×32-bit lane-packed SHA-256 + linear-op inlining + constant folding in `ActionCircuit`
+     (preserves the 128-bit PQ Binius64+1 protocol and verifier engine while dropping `LogAnd` $13 \to 12$, `LogZero`
+     $14 \to 12$, and Round-0 `Layouts[0].LogLen` $14 \to 13$).
+   - `pqidemix/lnp` verifier optimization and zero-copy driver framing to push `W=32` end-to-end validator throughput
+     further beyond `5,054 ops/s` (where `pqidemix` currently accounts for `~48%` of validator CPU).
+2. **CLI Help Strings, Golden Regression Vectors & Integration Suite:**
+   - Update `tokengen` flag help text (`x/integration/cmd/tokengen/cobra/pp/zkatsnarkv1/gen.go`) to list `binius64` and
+     `sha256-binius` (already parsed at runtime via `setup.ParseProofSystem` / `setup.ParseCommitmentScheme`).
+   - Add a `binius64` frozen regression vector directory under `nogh/v1/regression/testdata/` and a `binius64` scenario
+     to the Fabric/Chaguar integration test suite (`integration-tests-chaguar-zkatsnark`).
+3. **Per-Rate Proof-Size Table & Updated `arm64` `r7` Measurements:**
+   - Document measured proof-size distributions across `WHIRLogInvRate ∈ {1, 2, 3}` and re-measure Apple Silicon
+     `arm64` post-`r7` latencies alongside the Sapphire Rapids `amd64` tables.
+4. **External Cryptographic Audit:**
+   - Conduct an independent third-party audit of `crypto/internal/binius64/`, its 43 Plan 9 `arm64`/`amd64` assembly
      kernels, and its Fiat-Shamir transcript / Corollary-56 bindings prior to any production deployment.

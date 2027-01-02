@@ -1,16 +1,16 @@
 # zkatsnark: ZKAT-SNARK token driver
 
 A Panurus token driver (`zkatsnark`, `nogh` v1) that proves transfers, issues and upgrades
-with SNARKs (gnark: plonk, and the transparent plonk-FRI and HyperPlonk + WHIR
-over BN254) and a setup-time configurable commitment scheme (`poseidon2` default, `mimc`,
-`sha256`, `sha256-compact`, `sha3`, `keccak256`, `pedersen`) with opt-in LogUp lookup acceleration:
+with SNARKs (gnark: plonk, the transparent plonk-FRI and HyperPlonk + WHIR
+over BN254, and the pure-Go transparent Binius64+1 proof system over $\mathrm{GF}(2^{128})$) and a setup-time configurable commitment scheme (`poseidon2` default, `mimc`,
+`sha256`, `sha256-compact`, `sha256-binius`, `sha3`, `keccak256`, `pedersen`) with opt-in LogUp lookup acceleration:
 `PublicParams.UseLookups` (`-lookups` benchmark flag, default `false`; supported by
-`plonk`, `hyperplonk`, `hyperplonk-johnson`, and `hyperplonk-capacity`, rejected by `plonkfri`),
+`plonk`, `hyperplonk`, `hyperplonk-johnson`, and `hyperplonk-capacity`, rejected by `plonkfri` and `binius64`),
 protocol-level native LogUp-GKR lookups (`PublicParams.NativeLookups` / `-native_lookups`
 benchmark flag, default `false`, zero overhead when disabled; supported on `hyperplonk*`
-variants, mutually exclusive with `UseLookups`), and configurable WHIR
+variants, mutually exclusive with `UseLookups`), and configurable WHIR/FRI
 rate (`PublicParams.WHIRLogInvRate` / `-whir_log_inv_rate`, `0` = default `3`,
-supported `1`, `2`, `3` on `hyperplonk*` variants) instead of the Bulletproof-style proofs of `zkatdlog`. It is a port of Panurus pull request
+supported `1`, `2`, `3` on `hyperplonk*` and `binius64` variants) instead of the Bulletproof-style proofs of `zkatdlog`. It is a port of Panurus pull request
 [#2540](https://github.com/LFDT-Panurus/panurus/pull/2540), rebased onto Panurus `main`
 (`v0.28.1-0.20261130092825-8c17a088210e`).
 
@@ -20,9 +20,9 @@ Status: **experimental**. Do not use it in production.
 
 - The port follows an open, unmerged pull request. The driver, the wire formats, the
   public-parameter layout and the circuits can change without notice.
-- Not security reviewed. The in-tree plonk-FRI and HyperPlonk + WHIR provers and verifiers
-  (`nogh/v1/crypto/internal/plonkfri` and `nogh/v1/crypto/internal/hyperplonk`, derived from
-  ConsenSys gnark) have no audit. The `hyperplonk-johnson` variant additionally relies on
+- Not security reviewed. The in-tree plonk-FRI, HyperPlonk + WHIR, and Binius64+1 provers and verifiers
+  (`nogh/v1/crypto/internal/plonkfri`, `nogh/v1/crypto/internal/hyperplonk`, and
+  `nogh/v1/crypto/internal/binius64`) have no external audit. The `hyperplonk-johnson` variant additionally relies on
   unreviewed preprints (ePrint 2025/2110 and 2025/2051) for smaller proofs, and the
   `hyperplonk-capacity` variant relies on the unproven list-decoding capacity conjecture
   (BCIKS20 Conj. 8.4 / WHIR §6.2) for the smallest proofs and fastest verification. For the 128-bit
@@ -52,6 +52,11 @@ Status: **experimental**. Do not use it in production.
     `-tags purego`), Apple Silicon
     Metal GPU offloading is opt-in via `-tags metal` (`darwin/arm64` with cgo), and a CUDA scaffold
     (`-tags cuda`, `internal/whir/internal/cuda`) currently falls back to CPU.
+  - Binius64+1 hardware acceleration: pure-Go (`CGO_ENABLED=0`) Plan 9 assembly enabled by
+    default on `arm64` (10 kernels: `VPMULL` `GF(2^128)` + 2-lane NEON SHA-256) and `amd64`
+    (33 kernels: `PCLMULQDQ` + 4-wide AVX-512 `VPCLMULQDQ`, `SHA-NI` + 16-way AVX-512F+BW+VL
+    SHA-256 & fused SoA transpose, SSE2 LUT8, and `GF(2^8)` GFNI+AVX-512 univariate skip —
+    43 total `^TEXT` kernels; disable with `-tags purego`).
 - `nogh/v1/setup`, `nogh/v1/pp`: public parameters.
 - `nogh/protos`, `nogh/protos-go`: wire format. The `go_package` options point to this module.
   The generated files were patched in place (raw descriptor lengths), not regenerated.
@@ -66,5 +71,5 @@ make unit-tests-zkatsnark-regression
 go test ./...                                   # in this directory
 ```
 
-The module has 25 `FuzzXxx` targets. Run one with
+The module has 26 `FuzzXxx` targets. Run one with
 `go test <pkg> -run='^$' -fuzz='^FuzzXxx$' -fuzztime=20s`.

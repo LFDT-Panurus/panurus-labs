@@ -22,10 +22,16 @@ func hasAVX512SHA256BW() bool {
 }
 
 func transposeBlock16BE(dst *[16][16]uint32, base *byte, strideBytes uintptr) {
+	if !useAVX512SHA256BW {
+		panic("binius64/hash: TransposeBlock16BE requires AVX-512BW+VL")
+	}
 	transposeBlock16BEAVX512(dst, base, strideBytes)
 }
 
 func transposeHalfBlock16BE(dst *[8][16]uint32, base *byte, strideBytes uintptr) {
+	if !useAVX512SHA256BW {
+		panic("binius64/hash: TransposeHalfBlock16BE requires AVX-512BW+VL")
+	}
 	transposeHalfBlock16BEAVX512(dst, base, strideBytes)
 }
 

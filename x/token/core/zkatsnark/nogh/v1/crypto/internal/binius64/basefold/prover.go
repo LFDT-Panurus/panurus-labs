@@ -137,7 +137,11 @@ func ProveSumcheckBaseFold(
 		rLen := 1 << uint(l.LogLen)
 		// Fold (msg, mask) at gamma: g_r[i] = msg[i] + gamma * (mask[i] + msg[i]).
 		gRound := field.GetB128Buf(rLen)
-		field.FoldSlice(gRound, roundMsgs[r], roundMasks[r], gamma)
+		if l.IsZK {
+			field.FoldSlice(gRound, roundMsgs[r], roundMasks[r], gamma)
+		} else {
+			copy(gRound, roundMsgs[r])
+		}
 
 		xShift := uint(nVars - l.LogLen)
 		for i := range rLen {

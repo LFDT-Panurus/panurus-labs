@@ -25,8 +25,18 @@ func univariateSkipGFNI(
 	if nChunks <= 0 {
 		return field.Zero
 	}
+	if mat == nil {
+		panic("binius64/inner: univariateSkipGFNI nil mat")
+	}
+	need := nChunks * 64
+	if len(eqLo) < need || len(eqHi) < need {
+		panic("binius64/inner: univariateSkipGFNI eqLo/eqHi shorter than 64*nChunks")
+	}
 	var aPtrs, bPtrs, cPtrs [8]*byte
 	for j := range 8 {
+		if len(aB[j]) < need || len(bB[j]) < need || len(cB[j]) < need {
+			panic("binius64/inner: univariateSkipGFNI byte plane shorter than 64*nChunks")
+		}
 		aPtrs[j] = &aB[j][0]
 		bPtrs[j] = &bB[j][0]
 		cPtrs[j] = &cB[j][0]

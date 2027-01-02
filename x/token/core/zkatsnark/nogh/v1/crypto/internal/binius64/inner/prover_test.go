@@ -4,12 +4,14 @@
 package inner
 
 import (
+	"math/rand/v2"
 	"testing"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/cs"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/field"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/internal/binius64/hash"
 	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -199,4 +201,76 @@ func eqIndPlain(r []field.B128) []field.B128 {
 		}
 	}
 	return out
+}
+
+func TestEvalWordsLUT8Parity(t *testing.T) {
+	rng := rand.New(rand.NewPCG(909, 1010))
+	var lag [64]field.B128
+	for i := range lag {
+		lag[i] = field.B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+	}
+	lut := buildByteLUT8(lag[:])
+	words := []uint64{0, ^uint64(0), 1, 1 << 63, 0x0123456789ABCDEF, rng.Uint64(), rng.Uint64()}
+	got := make([]field.B128, len(words))
+	evalWordsLUT8(got, &lut, words)
+	for i, w := range words {
+		want := lut[0][byte(w)].
+			Add(lut[1][byte(w>>8)]).
+			Add(lut[2][byte(w>>16)]).
+			Add(lut[3][byte(w>>24)]).
+			Add(lut[4][byte(w>>32)]).
+			Add(lut[5][byte(w>>40)]).
+			Add(lut[6][byte(w>>48)]).
+			Add(lut[7][byte(w>>56)])
+		assert.Equal(t, want, got[i], "word index %d", i)
+	}
+}
+
+func TestUnivariateSkipGFNIParity(t *testing.T) {
+	mats, ok := getSkipGFNIMatrices()
+	require.True(t, ok, "getSkipGFNIMatrices must succeed on canonical B8 subspaces")
+	if !hasGFNIUnivariateSkip() {
+		return
+	}
+	andDom := NewB8Subspace(7)
+	shiftDom := NewB8Subspace(6)
+	rng := rand.New(rand.NewPCG(1111, 2222))
+
+	for _, nAnd := range []int{1, 7, 63, 64, 65, 130} {
+		andA := make([]uint64, nAnd)
+		andB := make([]uint64, nAnd)
+		andC := make([]uint64, nAnd)
+		eqZero := make([]field.B128, nAnd)
+		for k := range nAnd {
+			andA[k] = rng.Uint64()
+			andB[k] = rng.Uint64()
+			andC[k] = rng.Uint64()
+			eqZero[k] = field.B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+		}
+		nPadded := ((nAnd + 63) / 64) * 64
+		nChunks := nPadded / 64
+		eqLo := make([]uint64, nPadded)
+		eqHi := make([]uint64, nPadded)
+		for k := range nAnd {
+			eqLo[k] = eqZero[k].Lo
+			eqHi[k] = eqZero[k].Hi
+		}
+		aB := splitWordsToBytePlanes(andA, nPadded)
+		bB := splitWordsToBytePlanes(andB, nPadded)
+		cB := splitWordsToBytePlanes(andC, nPadded)
+
+		ak := make([]field.B128, nAnd)
+		bk := make([]field.B128, nAnd)
+		ck := make([]field.B128, nAnd)
+		for u := range 64 {
+			lag := evalNativeLagrange(shiftDom, andDom.Points[64+u])
+			lut := buildByteLUT8(lag)
+			evalWordsLUT8(ak, &lut, andA)
+			evalWordsLUT8(bk, &lut, andB)
+			evalWordsLUT8(ck, &lut, andC)
+			want := field.MulAddTriple(eqZero, ak, bk, ck)
+			got := univariateSkipGFNI(eqLo, eqHi, &aB, &bB, &cB, &mats[u], nChunks)
+			assert.Equal(t, want, got, "nAnd=%d u=%d", nAnd, u)
+		}
+	}
 }

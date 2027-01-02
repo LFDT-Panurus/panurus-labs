@@ -232,7 +232,7 @@ func RecvCommittedInfoset(
 	logInvRate int,
 	leafSize int,
 ) ([]field.B128, error) {
-	if logDim < 0 || logDim > 20 || logInvRate < 0 || logInvRate > 16 {
+	if logDim < 0 || logDim > 20 || logInvRate < 0 || logInvRate > 16 || logDim+logInvRate > 24 {
 		return nil, errors.Errorf("binius64/merkle: invalid infoset params logDim=%d logInvRate=%d", logDim, logInvRate)
 	}
 	var saltSeed [32]byte

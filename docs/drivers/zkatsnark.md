@@ -49,6 +49,7 @@ Key architectural properties of the current implementation:
    - [`plonk` (Universal KZG SRS)](#plonk-universal-kzg-srs)
    - [`plonkfri` (Transparent PLONK with FRI)](#plonkfri-transparent-plonk-with-fri)
    - [`hyperplonk`, `hyperplonk-johnson`, and `hyperplonk-capacity` (Transparent HyperPlonk with WHIR)](#hyperplonk-hyperplonk-johnson-and-hyperplonk-capacity-transparent-hyperplonk-with-whir)
+   - [`binius64` (Transparent Pure-Go Binius64+1)](#binius64-transparent-pure-go-binius641)
    - [HyperPlonk and WHIR Engineering Optimizations](#hyperplonk-and-whir-engineering-optimizations)
    - [Hardware Acceleration](#hardware-acceleration)
    - [WHIR Small-Field 128-Bit Soundness (`UniqueDecoding` vs. `Johnson`)](#whir-small-field-128-bit-soundness-uniquedecoding-vs-johnson)
@@ -213,6 +214,7 @@ selects how `NoteCommitment`, `TypeCommitment`, and `ValueHash` are computed ide
 | `sha256-compact` | 1-block ($\le 55$ B) domain-separated SHA-256: `0x01 \|\| v(8B) \|\| t_low26(26B) \|\| r_low20(20B)` (note, 55 B); `0x02 \|\| t_low26 \|\| r_low20` (type, 47 B); `0x03 \|\| v(8B) \|\| s_low20` (value hash, 29 B) | 32 B | $2^{21}$ | Halves SHA-256 compression calls. With `NativeLookups = true` ($K=6, k_T=14$), a 2×2 transfer fits in $\mu = 16$ ($2^{16} = 65,536$ rows) on HyperPlonk even at `WHIRLogInvRate = 1`. |
 | `sha3` | SHA3-256 over canonical 32-byte BE field elements, digest reduced mod $r$ | 32 B | $2^{21}$ | Standard Keccak-f[1600] sponge with NIST padding. |
 | `keccak256` | Legacy Keccak-256 over canonical 32-byte BE field elements, digest reduced mod $r$ | 32 B | $2^{21}$ | Ethereum-compatible Keccak-256 padding. |
+| `sha256-binius` | Corollary-56 domain-separated SHA-256: 97 B note (`(v+Δ_NC) \|\| t \|\| r \|\| 0x11`), 65 B type (`t \|\| r_t \|\| 0x12`), strictly outside $L_\Pi$ | 32 B | N/A *(transparent)* | Strictly coupled with `ProofSystem = "binius64"`; native 64-bit binary-word SHA-256 in `ActionCircuit`. |
 
 !!! warning "Security Trade-off — `sha256-compact` Token-Type Truncation"
     To fit a note commitment into a single 55-byte SHA-256 block, `sha256-compact` hashes the low 26 bytes (208 bits)
@@ -657,14 +659,19 @@ benchmark results, and remaining roadmap.
   both strictly outside the protocol's forbidden transcript/Merkle length set $L_\Pi$ (ePrint 2026/3591 Cor. 56).
   `ActionCircuit` enforces 128-bit carry-propagating unsigned value conservation (`IAdd64` + `PublicValueDelta`),
   strict output non-zero (`OutValues[j] != 0`), `MaxBits` range checks, and 256-bit `ActionHash` binding.
-- **Hardware acceleration & pure-Go fallback:** Uses Go Plan 9 assembly for `GF(2^128)` (`PCLMULQDQ` on `amd64`,
-  `VPMULL` on `arm64`) and 4-lane SHA-256 compression (`CPUID`-guarded SHA-NI on `amd64`, 2-lane interleaved NEON
-  `SHA256H`/`SHA256H2` on `arm64`), with bit-exact portable Go fallbacks selectable via `-tags purego`.
-- **Measured Apple M1 Max performance (`CGO_ENABLED=0`, `arm64` asm, 2×2 transfer, rate 1/8, 128-bit security):**
-  - Proof size: **208,400 B (203.5 KiB)**
-  - Single-threaded prove: **80.1 ms/op** (`13.30 proofs/s` at `W=1`); verify: **5.11 ms/op**
-  - Concurrent proving throughput: `W=2`: **25.45 proofs/s**, `W=4`: **49.78 proofs/s**, `W=8`: **89.80 proofs/s**
-- **Cross-language wire parity:** Byte-for-byte compatible with the audited Rust Gate-2B `binius64` implementation
+- **Hardware acceleration & pure-Go fallback:** Uses 43 Go Plan 9 assembly kernels (33 `amd64`, 10 `arm64`) for
+  `GF(2^128)` (`PCLMULQDQ` + 4-wide AVX-512 `VPCLMULQDQ` on `amd64`, `VPMULL` on `arm64`), SHA-256 (`CPUID`-guarded
+  SHA-NI + 16-way AVX-512F+BW+VL SHA-256 & fused SoA transpose on `amd64`, 2-lane interleaved NEON `SHA256H`/`SHA256H2`
+  on `arm64`), and `GF(2^8)` GFNI+AVX-512 univariate skip (`amd64`), with bit-exact portable Go fallbacks via
+  `-tags purego`.
+- **Measured performance (`CGO_ENABLED=0`, 2×2 transfer, 128-bit FRI query security):**
+  - Proof size (rate $1/8$ default, canonical deduplicated multiproofs): **~200–206 KiB**
+  - **Sapphire Rapids (`linux/amd64`, `r7`, 32 vCPUs / 16 cores, 30s/step unprofiled, end-to-end with `pqidemix`):**
+    - Prover `rate=1/2`: `W=1` **17.8 ms**, `W=32` **1,529.8 ops/s** (`0.65 ms/tx`)
+    - Prover `rate=1/8` (default): `W=1` **37.2 ms**, `W=32` **759.7 ops/s** (`1.32 ms/tx`, CV `9.4%`)
+    - Validator `rate=1/8` (default): `W=1` **5.8 ms**, `W=32` **5,054.4 ops/s** (CV `15.0%`)
+  - **Apple M1 Max (`darwin/arm64`, `r0` baseline, rate $1/8$):** `80.1 ms` prove, `5.11 ms` verify (`89.80 proofs/s` at `W=8`).
+- **Cross-language wire parity:** Byte-for-byte compatible with the reference Gate-2B Rust `binius64` implementation
   (verified bidirectionally: Rust proves → Go verifies, and Go proves → Rust verifies).
 
 ```go
@@ -852,8 +859,9 @@ Because validators parse untrusted bytes from the network, every backend and des
   rather than silently truncating via `Uint64()`.
 - **Public parameter envelope hardening:** `pp.DeserializePublicParams` bounds-checks curve IDs before casting,
   enforces canonical omission of default `WHIRLogInvRate = 3`, runs `p.Validate()`, and checks `container.Identifier`.
-- **Fuzz coverage:** 22 Go native `FuzzXxx` targets (covering backends, `plonkfri`/`hyperplonk` decoders, action
-  deserialization including zero-copy transfer decoding, validator limits, legacy parsers, and auditor checks) run nightly in
+- **Fuzz coverage:** 26 Go native `FuzzXxx` targets (22 covering `plonkfri`/`hyperplonk` decoders, action
+  deserialization including zero-copy transfer decoding, validator limits, legacy parsers, and auditor checks, plus 4
+  covering `binius64` transcript, Merkle multiproof, VK v2 codec, and verifier) run nightly in
   `.github/workflows/nightly-fuzz.yml`.
 
 ### Assumption & TCB Ledger
@@ -862,6 +870,7 @@ The table below summarizes the current verification tier, classical/QROM bounds,
 
 | Tuple (`ProofSystem`, `Curve`, `Commitment`, `Identity`) | Classical Soundness | Unbounded QROM Bound | Epistemic Status & Key Caveats |
 |---|---|---|---|
+| `binius64`, `sha256-binius` ($\mathrm{GF}(2^{128})$ + BaseFold + IronSpartan) | ~128-bit FRI query (`q=155` at rate 1/8) + Corollary-56 SHA-256 binding | ~62.7-bit query ($T^2\varepsilon$), ~85-bit BHT on 256-bit SHA-256 commitments; QROM-hardened `StreamHasherChallenger` | Pure-Go (`CGO_ENABLED=0`) implementation of ePrint 2026/3591 ($\Pi^*$); 256-bit salted Merkle trees + `BiniusCompressIV`; experimental, no external audit. |
 | `hyperplonk` (`UniqueDecoding`), BN254, `poseidon2`/`sha256`, Idemix/X.509 | ~128-bit RBR | ~62.7-bit query ($T^2\varepsilon$), ~84.5-bit BHT on 254-bit commitments | WHIR unique-decoding MCA is paper-proved (`2024/1586`); custom HyperPlonk PIOP + `piop/packer.go` + HVZK are unreviewed research code. |
 | `hyperplonk-johnson`, BN254, `poseidon2`/`sha256`/`sha256-compact` | ~128-bit RBR (`sha256-compact`: 104-bit `TokenType` collision) | ~62.7-bit query (`sha256-compact`: ~69.3-bit BHT, ~80-bit Grover hiding) | Relies on unreviewed Johnson MCA preprints (`2025/2051`, `2025/2110`). |
 | `hyperplonk-capacity`, BN254 | **Unproved / benchmark-only** | **Unproved / benchmark-only** | General capacity conjecture refuted (`2025/2010`, `2025/2046`). Do not use in production. |
@@ -869,7 +878,7 @@ The table below summarizes the current verification tier, classical/QROM bounds,
 | `plonk`, BLS12-381 / BN254, `pedersen` | ~128-bit (pairing + KZG SRS) | **Shor-broken** (pairing & Pedersen binding) | Classical-only; trusted SRS. |
 | Any backend + **PQIdemix** identity (`Profile128`, `k=3`, ML-DSA-65) | **~96-bit** ($2\beta$ diff) / **~120-bit** ($\text{NTRU-ISIS}^{\mathcal{O}}$); ~141-bit Ajtai `k=3` | **~87-bit** ($2\beta$ diff) / **~109-bit** ($\text{NTRU-ISIS}^{\mathcal{O}}$), Falcon-512 (Level 1) | Pure-Go (`CGO_ENABLED=0`); unproven classical-ROM weak SSE / open QROM SSE for `P2`; `nymRH` revocation list unchecked. |
 
-**TCB & Zeroization Boundaries:** TCB comprises `gnark`/`gnark-crypto`, in-tree PIOP/WHIR/`piop/packer.go`, 115 AMD64/ARM64 assembly kernels (guarded by `-tags purego` CI), optional Metal GPU kernels, and pure-Go `pqidemix` (including its Go-Asm NTT/AES kernels). Secret `fr.Element` slabs in `whir/pool.go` (`putFrSlice`) and salts (`putSaltBuf`) are zeroized on release, whereas public pools (`putPublicFrSlice`, `putDigestSlab`) are not; `crypto/subtle` is not currently used in `zkatsnark`.
+**TCB & Zeroization Boundaries:** TCB comprises `gnark`/`gnark-crypto`, in-tree PIOP/WHIR/`piop/packer.go` (115 AMD64/ARM64 assembly kernels), in-tree `binius64` (43 AMD64/ARM64 assembly kernels, zero-on-`Put` secret freelists and `defer clear(...)` wiping across prover/action/salt buffers), optional Metal GPU kernels, and pure-Go `pqidemix` (including its Go-Asm NTT/AES kernels). All assembly kernels are guarded by `-tags purego` CI. Secret `fr.Element` slabs in `whir/pool.go` (`putFrSlice`) and salts (`putSaltBuf`) are zeroized on release, whereas public pools (`putPublicFrSlice`, `putDigestSlab`) are not; `crypto/subtle` is not currently used in `zkatsnark`.
 
 ---
 
@@ -1103,9 +1112,9 @@ tokengen gen zkatsnark.v1 \
 | `--pqidemix` | *(required)* | PQIdemix issuer directories (`msp/IssuerPublicKey` or `IssuerPublicKey`; one or more, earlier keys preferred) |
 | `-s`, `--issuers` | none | Issuer MSP directories (X.509) |
 | `-a`, `--auditors` | none | Auditor MSP directories (X.509) |
-| `-p`, `--proof-system` | `plonk` | `plonk`, `plonkfri`, `hyperplonk`, `hyperplonk-johnson`, or `hyperplonk-capacity` |
+| `-p`, `--proof-system` | `plonk` | `plonk`, `plonkfri`, `hyperplonk`, `hyperplonk-johnson`, `hyperplonk-capacity`, or `binius64` |
 | `-c`, `--curve` | `bls12_381` | `bn254` or `bls12_381` (transparent backends require `bn254`) |
-| `--commitment-scheme` | `poseidon2` | `poseidon2`, `mimc`, `pedersen`, `sha256`, `sha256-compact`, `sha3`, or `keccak256` |
+| `--commitment-scheme` | `poseidon2` | `poseidon2`, `mimc`, `pedersen`, `sha256`, `sha256-compact`, `sha256-binius`, `sha3`, or `keccak256` |
 | `-b`, `--bits` | `64` | `MaxBits` (`1..64`), circuit value bit-width |
 | `--precision` | `0` (`= --bits`) | Token quantity precision, at most `--bits` |
 | `--legacy-dlog` | none | Path to serialized BLS12-381 ZKAT-DLOG public parameters (triggers `SetupMigration`) |
@@ -1162,7 +1171,7 @@ go run . -configs=plonk-bn254-16      # single configuration
 
 ### Status, Limits, and Panurus Collisions
 
-- **Experimental & unaudited:** In-tree `plonkfri` and `hyperplonk` backends have not undergone external cryptographic
+- **Experimental & unaudited:** In-tree `plonkfri`, `hyperplonk`, and `binius64` backends have not undergone external cryptographic
   audit. `hyperplonk-johnson` additionally depends on unreviewed 2025 preprints, and `hyperplonk-capacity` depends on
   the unproven list-decoding capacity conjecture ([BCIKS20](#bibliography) Conj. 8.4).
 - **Dependencies:** Separate Go module `github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark` depending on a

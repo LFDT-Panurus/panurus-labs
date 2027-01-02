@@ -76,10 +76,10 @@ func ReconstructInfosetCodeword(infoset []field.B128, logInvRate int) ([]field.B
 	if kFin == 0 || (kFin&(kFin-1)) != 0 {
 		return nil, errors.Errorf("binius64/ntt: infoset length %d must be a power of two", kFin)
 	}
-	if logInvRate < 0 || logInvRate > 16 {
-		return nil, errors.Errorf("binius64/ntt: invalid logInvRate %d", logInvRate)
-	}
 	logDim := bits.TrailingZeros(uint(kFin))
+	if logInvRate < 0 || logInvRate > 16 || logDim+logInvRate > 24 {
+		return nil, errors.Errorf("binius64/ntt: invalid logDim=%d logInvRate=%d", logDim, logInvRate)
+	}
 	fullLen := kFin << logInvRate
 	if logDim == 0 {
 		out := make([]field.B128, fullLen)

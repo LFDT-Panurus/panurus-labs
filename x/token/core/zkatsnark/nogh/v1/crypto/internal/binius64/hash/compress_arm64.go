@@ -33,8 +33,13 @@ func hasAVX512SHA256BW() bool {
 	return false
 }
 
-func transposeBlock16BE(_ *[16][16]uint32, _ *byte, _ uintptr)    {}
-func transposeHalfBlock16BE(_ *[8][16]uint32, _ *byte, _ uintptr) {}
+func transposeBlock16BE(_ *[16][16]uint32, _ *byte, _ uintptr) {
+	panic("binius64/hash: TransposeBlock16BE requires AVX-512BW+VL")
+}
+
+func transposeHalfBlock16BE(_ *[8][16]uint32, _ *byte, _ uintptr) {
+	panic("binius64/hash: TransposeHalfBlock16BE requires AVX-512BW+VL")
+}
 
 func compressBlock(state *[8]uint32, block *[64]byte) {
 	if useARM64SHA2 {

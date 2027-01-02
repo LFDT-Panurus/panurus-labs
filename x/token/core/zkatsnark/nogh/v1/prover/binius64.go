@@ -4,7 +4,6 @@
 package prover
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 
 	biniusaction "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/binius64"
@@ -55,6 +54,7 @@ func (p *ActionProver) ProveBinius64(
 	cmIn := make([][32]byte, len(snarkInputs))
 	inVals := make([]uint64, len(snarkInputs))
 	inRand := make([][32]byte, len(snarkInputs))
+	defer clear(inRand)
 	for i, in := range snarkInputs {
 		if len(in.CommitmentBytes) != 32 {
 			return nil, errors.Errorf("action prover: binius64 input %d commitment must be 32 bytes, got %d", i, len(in.CommitmentBytes))
@@ -67,6 +67,7 @@ func (p *ActionProver) ProveBinius64(
 	cmOut := make([][32]byte, len(outputs))
 	outVals := make([]uint64, len(outputs))
 	outRand := make([][32]byte, len(outputs))
+	defer clear(outRand)
 	for j, out := range outputs {
 		if len(out.CommitmentBytes) != 32 {
 			return nil, errors.Errorf("action prover: binius64 output %d commitment must be 32 bytes, got %d", j, len(out.CommitmentBytes))
@@ -97,7 +98,7 @@ func (p *ActionProver) ProveBinius64(
 	if err != nil {
 		return nil, errors.Wrapf(err, "action prover: binius64 bundle (%d, %d) failed", len(snarkInputs), len(outputs))
 	}
-	proof, err := bundle.Prove(pub, wit, rand.Reader)
+	proof, err := bundle.Prove(pub, wit, nil)
 	if err != nil {
 		return nil, errors.Wrap(err, "action prover: binius64 proof generation failed")
 	}
