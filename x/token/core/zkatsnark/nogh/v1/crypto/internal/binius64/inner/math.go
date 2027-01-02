@@ -448,29 +448,73 @@ func ContractRingSwitch(ch Channel, sHatV, w []SymElem) SymElem {
 
 type tensor128 [128]field.B128
 
+// transpose64x64 performs an in-place 64x64 bit-matrix transpose in 6 SWAR stages
+// (Hacker's Delight §7-3), mapping bit c of row r to bit r of row c.
+func transpose64x64(a *[64]uint64) {
+	const (
+		m32 = 0x00000000FFFFFFFF
+		m16 = 0x0000FFFF0000FFFF
+		m8  = 0x00FF00FF00FF00FF
+		m4  = 0x0F0F0F0F0F0F0F0F
+		m2  = 0x3333333333333333
+		m1  = 0x5555555555555555
+	)
+	for k := range 32 {
+		t := ((a[k] >> 32) ^ a[k+32]) & m32
+		a[k+32] ^= t
+		a[k] ^= t << 32
+	}
+	for base := 0; base < 64; base += 32 {
+		for k := base; k < base+16; k++ {
+			t := ((a[k] >> 16) ^ a[k+16]) & m16
+			a[k+16] ^= t
+			a[k] ^= t << 16
+		}
+	}
+	for base := 0; base < 64; base += 16 {
+		for k := base; k < base+8; k++ {
+			t := ((a[k] >> 8) ^ a[k+8]) & m8
+			a[k+8] ^= t
+			a[k] ^= t << 8
+		}
+	}
+	for base := 0; base < 64; base += 8 {
+		for k := base; k < base+4; k++ {
+			t := ((a[k] >> 4) ^ a[k+4]) & m4
+			a[k+4] ^= t
+			a[k] ^= t << 4
+		}
+	}
+	for base := 0; base < 64; base += 4 {
+		for k := base; k < base+2; k++ {
+			t := ((a[k] >> 2) ^ a[k+2]) & m2
+			a[k+2] ^= t
+			a[k] ^= t << 2
+		}
+	}
+	for k := 0; k < 64; k += 2 {
+		t := ((a[k] >> 1) ^ a[k+1]) & m1
+		a[k+1] ^= t
+		a[k] ^= t << 1
+	}
+}
+
 func transposeTensor(t *tensor128) tensor128 {
+	var q00, q01, q10, q11 [64]uint64
+	for r := range 64 {
+		q00[r] = t[r].Lo
+		q01[r] = t[r].Hi
+		q10[r] = t[64+r].Lo
+		q11[r] = t[64+r].Hi
+	}
+	transpose64x64(&q00)
+	transpose64x64(&q01)
+	transpose64x64(&q10)
+	transpose64x64(&q11)
 	var out tensor128
-	for row := range 128 {
-		lo := t[row].Lo
-		for lo != 0 {
-			col := bits.TrailingZeros64(lo)
-			if row < 64 {
-				out[col].Lo |= uint64(1) << uint(row)
-			} else {
-				out[col].Hi |= uint64(1) << uint(row-64)
-			}
-			lo &= lo - 1
-		}
-		hi := t[row].Hi
-		for hi != 0 {
-			col := 64 + bits.TrailingZeros64(hi)
-			if row < 64 {
-				out[col].Lo |= uint64(1) << uint(row)
-			} else {
-				out[col].Hi |= uint64(1) << uint(row-64)
-			}
-			hi &= hi - 1
-		}
+	for c := range 64 {
+		out[c] = field.B128{Lo: q00[c], Hi: q10[c]}
+		out[64+c] = field.B128{Lo: q01[c], Hi: q11[c]}
 	}
 	return out
 }

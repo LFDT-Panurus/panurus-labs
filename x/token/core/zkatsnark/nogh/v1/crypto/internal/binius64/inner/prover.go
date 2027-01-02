@@ -337,6 +337,7 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	}
 	addOutTerms := func(col int, cIdx int, op cs.Operand) {
 		wgt := opTensor[col].Mul(rXTensor[cIdx])
+		var xorMask0 uint64
 		for _, term := range op {
 			var word uint64
 			switch term.ValueIndex.Segment() {
@@ -351,10 +352,18 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 			if innerWord == 0 {
 				continue
 			}
-			base := int(shiftIndex(term.Outer)) * 64
+			outIdx := shiftIndex(term.Outer)
+			if outIdx == 0 {
+				xorMask0 ^= innerWord
+				continue
+			}
+			base := int(outIdx) * 64
 			for m := innerWord; m != 0; m &= m - 1 {
 				gOut[base+bits.TrailingZeros64(m)] = gOut[base+bits.TrailingZeros64(m)].Add(wgt)
 			}
+		}
+		for m := xorMask0; m != 0; m &= m - 1 {
+			gOut[bits.TrailingZeros64(m)] = gOut[bits.TrailingZeros64(m)].Add(wgt)
 		}
 	}
 	for i, z := range v.CS.ZeroConstraints {
@@ -408,6 +417,7 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	addInTerms := func(col int, cIdx int, op cs.Operand) {
 		baseW := opTensor[col].Mul(rXTensor[cIdx])
 		wZero := baseW.Mul(eqOuter512[0])
+		var xorMask00 uint64
 		for _, term := range op {
 			var word uint64
 			switch term.ValueIndex.Segment() {
@@ -422,16 +432,24 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 				continue
 			}
 			outIdx := shiftIndex(term.Outer)
+			inIdx := shiftIndex(term.Inner)
+			if outIdx == 0 && inIdx == 0 {
+				xorMask00 ^= word
+				continue
+			}
 			var w field.B128
 			if outIdx == 0 {
 				w = wZero
 			} else {
 				w = baseW.Mul(eqOuter512[outIdx])
 			}
-			base := int(shiftIndex(term.Inner)) * 64
+			base := int(inIdx) * 64
 			for m := word; m != 0; m &= m - 1 {
 				gIn[base+bits.TrailingZeros64(m)] = gIn[base+bits.TrailingZeros64(m)].Add(w)
 			}
+		}
+		for m := xorMask00; m != 0; m &= m - 1 {
+			gIn[bits.TrailingZeros64(m)] = gIn[bits.TrailingZeros64(m)].Add(wZero)
 		}
 	}
 	for i, z := range v.CS.ZeroConstraints {

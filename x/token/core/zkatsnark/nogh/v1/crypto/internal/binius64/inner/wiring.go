@@ -84,24 +84,25 @@ func (c *PublicEvalClaim) CheckNative(ch Channel, publicWords []uint64) error {
 	return nil
 }
 
-// wiringTermGroup represents a contiguous run of y-indices sharing one (x, termID).
-type wiringTermGroup struct {
-	termID uint32
-	yEnd   uint32
+// wiringXRun represents a contiguous run of y-indices sharing one (termID, x).
+type wiringXRun struct {
+	x    uint32
+	yEnd uint32
 }
 
-// wiringXGroup represents a contiguous run of (termID, y-run) groups sharing one constraint x.
-type wiringXGroup struct {
-	x      uint32
-	grpEnd uint32
+// wiringTermSection represents a contiguous run of (x, y-run) entries sharing one termID.
+type wiringTermSection struct {
+	termID uint32
+	xEnd   uint32
 }
 
 // wiringPlan is an immutable Setup-time grouped representation of sparse wiring indices
-// sorted by (x, termID, y), minimizing B128 multiplications during verification.
+// sorted by (termID, x, y), enabling 4-wide AVX-512 VPCLMULQDQ batching in both
+// evalWiringPlan (verifier) and accumulateWiringPlanHY (prover).
 type wiringPlan struct {
-	xGroups []wiringXGroup
-	groups  []wiringTermGroup
-	ys      []uint32
+	terms []wiringTermSection
+	xRuns []wiringXRun
+	ys    []uint32
 }
 
 // WiringInfo holds the sparse GF(2) indicator vectors for the shift reduction wiring MLE,
@@ -122,8 +123,8 @@ func buildWiringPlan(indices []uint64, logY int, termToID map[uint32]uint32) wir
 		return wiringPlan{}
 	}
 	type triple struct {
-		x      uint32
 		termID uint32
+		x      uint32
 		y      uint32
 	}
 	shiftX := uint(22 + logY)
@@ -132,20 +133,20 @@ func buildWiringPlan(indices []uint64, logY int, termToID map[uint32]uint32) wir
 	for i, idx := range indices {
 		termBits := uint32(idx & ((1 << 22) - 1))
 		triples[i] = triple{
-			x:      uint32(idx >> shiftX),
 			termID: termToID[termBits],
+			x:      uint32(idx >> shiftX),
 			y:      uint32((idx >> 22) & yMask),
 		}
 	}
 	slices.SortFunc(triples, func(a, b triple) int {
-		if a.x != b.x {
-			if a.x < b.x {
+		if a.termID != b.termID {
+			if a.termID < b.termID {
 				return -1
 			}
 			return 1
 		}
-		if a.termID != b.termID {
-			if a.termID < b.termID {
+		if a.x != b.x {
+			if a.x < b.x {
 				return -1
 			}
 			return 1
@@ -160,21 +161,21 @@ func buildWiringPlan(indices []uint64, logY int, termToID map[uint32]uint32) wir
 	})
 
 	ys := make([]uint32, 0, len(triples))
-	var groups []wiringTermGroup
-	var xGroups []wiringXGroup
+	var xRuns []wiringXRun
+	var terms []wiringTermSection
 	for i := 0; i < len(triples); {
-		x := triples[i].x
-		for i < len(triples) && triples[i].x == x {
-			tid := triples[i].termID
-			for i < len(triples) && triples[i].x == x && triples[i].termID == tid {
+		tid := triples[i].termID
+		for i < len(triples) && triples[i].termID == tid {
+			x := triples[i].x
+			for i < len(triples) && triples[i].termID == tid && triples[i].x == x {
 				ys = append(ys, triples[i].y)
 				i++
 			}
-			groups = append(groups, wiringTermGroup{termID: tid, yEnd: uint32(len(ys))})
+			xRuns = append(xRuns, wiringXRun{x: x, yEnd: uint32(len(ys))})
 		}
-		xGroups = append(xGroups, wiringXGroup{x: x, grpEnd: uint32(len(groups))})
+		terms = append(terms, wiringTermSection{termID: tid, xEnd: uint32(len(xRuns))})
 	}
-	return wiringPlan{xGroups: xGroups, groups: groups, ys: ys}
+	return wiringPlan{terms: terms, xRuns: xRuns, ys: ys}
 }
 
 func shiftIndex(s cs.Shift) uint64 {
@@ -387,49 +388,72 @@ func (c *WiringEvalClaim) CheckNative(ch Channel) error {
 	return nil
 }
 
-// accumulateWiringPlanHY computes dst[y] ^= sum_{(x, termID) touching y} rXTensor[x] * tTerm[termID]
-// using the Setup-time pre-grouped (x, termID, y) plan (1 mul per unique (x, termID)).
+// accumulateWiringPlanHY computes dst[y] ^= sum_{(termID, x) touching y} rXTensor[x] * tTerm[termID]
+// using 4-wide AVX-512 VPCLMULQDQ batch multiplication per unique termID.
 func accumulateWiringPlanHY(dst []field.B128, plan *wiringPlan, tTerm, rXTensor []field.B128) {
-	gStart := uint32(0)
+	const chunk = 64
+	var rxBuf, wBuf [chunk]field.B128
+	xStart := uint32(0)
 	yStart := uint32(0)
-	for _, xg := range plan.xGroups {
-		rx := rXTensor[xg.x]
-		for g := gStart; g < xg.grpEnd; g++ {
-			grp := plan.groups[g]
-			w := rx.Mul(tTerm[grp.termID])
-			for yIdx := yStart; yIdx < grp.yEnd; yIdx++ {
-				y := plan.ys[yIdx]
-				dst[y] = dst[y].Add(w)
+	for _, ts := range plan.terms {
+		tt := tTerm[ts.termID]
+		for xIdx := xStart; xIdx < ts.xEnd; {
+			n := min(int(ts.xEnd-xIdx), chunk)
+			for j := range n {
+				rxBuf[j] = rXTensor[plan.xRuns[xIdx+uint32(j)].x]
+				wBuf[j] = field.Zero
 			}
-			yStart = grp.yEnd
+			field.MulAddSliceScalar(wBuf[:n], rxBuf[:n], tt)
+			for j := range n {
+				w := wBuf[j]
+				yEnd := plan.xRuns[xIdx+uint32(j)].yEnd
+				for yIdx := yStart; yIdx < yEnd; yIdx++ {
+					y := plan.ys[yIdx]
+					dst[y] = dst[y].Add(w)
+				}
+				yStart = yEnd
+			}
+			xIdx += uint32(n)
 		}
-		gStart = xg.grpEnd
+		xStart = ts.xEnd
 	}
 }
 
-// evalWiringPlan evaluates sum_{x, termID, y} tRX[x] * tTerm[termID] * tRY[y] using the
-// Setup-time pre-grouped (x, termID, y) plan (1 mul per unique (x, termID), 1 mul per unique x).
+// evalWiringPlan evaluates sum_{termID, x, y} tTerm[termID] * tRX[x] * tRY[y] using the
+// Setup-time pre-grouped (termID, x, y) plan and 4-wide AVX-512 VPCLMULQDQ field.InnerProd.
 func evalWiringPlan(plan *wiringPlan, tTerm, tRY, tRX []field.B128) field.B128 {
+	const chunk = 64
+	var bufY, bufX [chunk]field.B128
 	var acc field.B128
-	gStart := uint32(0)
+	xStart := uint32(0)
 	yStart := uint32(0)
-	for _, xg := range plan.xGroups {
-		var accX field.B128
-		for g := gStart; g < xg.grpEnd; g++ {
-			grp := plan.groups[g]
+	for _, ts := range plan.terms {
+		var accTerm field.B128
+		n := 0
+		for xIdx := xStart; xIdx < ts.xEnd; xIdx++ {
+			xr := plan.xRuns[xIdx]
 			var accY field.B128
-			for yIdx := yStart; yIdx < grp.yEnd; yIdx++ {
+			for yIdx := yStart; yIdx < xr.yEnd; yIdx++ {
 				accY = accY.Add(tRY[plan.ys[yIdx]])
 			}
-			yStart = grp.yEnd
+			yStart = xr.yEnd
 			if !accY.IsZero() {
-				accX = accX.Add(accY.Mul(tTerm[grp.termID]))
+				bufY[n] = accY
+				bufX[n] = tRX[xr.x]
+				n++
+				if n == chunk {
+					accTerm = accTerm.Add(field.InnerProd(bufY[:], bufX[:]))
+					n = 0
+				}
 			}
 		}
-		gStart = xg.grpEnd
-		if !accX.IsZero() {
-			acc = acc.Add(accX.Mul(tRX[xg.x]))
+		if n > 0 {
+			accTerm = accTerm.Add(field.InnerProd(bufY[:n], bufX[:n]))
 		}
+		if !accTerm.IsZero() {
+			acc = acc.Add(accTerm.Mul(tTerm[ts.termID]))
+		}
+		xStart = ts.xEnd
 	}
 	return acc
 }

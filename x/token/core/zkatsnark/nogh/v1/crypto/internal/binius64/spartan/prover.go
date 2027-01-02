@@ -544,18 +544,15 @@ func proveOuterMulcheck(
 	for round := range logMul {
 		varIdx := logMul - 1 - round
 		half := 1 << uint(varIdx)
-		eqLow := fri.EqIndPartialEval(rMulcheck[:varIdx])
+		eqLow := fri.EqIndPartialEvalPooled(rMulcheck[:varIdx])
 
-		var m0, m2, p1 field.B128
+		m0 := field.MulAddTriple(eqLow, mulA[:half], mulB[:half], mulC[:half])
+		p1 := field.MulAddTriple(eqLow, mulA[half:2*half], mulB[half:2*half], mulC[half:2*half])
+		var m2 field.B128
 		for i := range half {
-			e := eqLow[i]
-			a0, a1 := mulA[i], mulA[i+half]
-			b0, b1 := mulB[i], mulB[i+half]
-			c0, c1 := mulC[i], mulC[i+half]
-			m0 = m0.Add(e.Mul(a0.Mul(b0).Add(c0)))
-			p1 = p1.Add(e.Mul(a1.Mul(b1).Add(c1)))
-			m2 = m2.Add(e.Mul(a1.Add(a0).Mul(b1.Add(b0))))
+			m2 = m2.Add(eqLow[i].Mul(mulA[i+half].Add(mulA[i]).Mul(mulB[i+half].Add(mulB[i]))))
 		}
+		field.PutB128Buf(eqLow)
 		m1 := m0.Add(p1).Add(m2)
 
 		g1 := maskBuf[varIdx*rowStride+1]
