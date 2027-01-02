@@ -22,7 +22,8 @@ and $\mathrm{GF}(2^{128})$ (`IMUL=0, BMUL=0`). As a result:
   propagation + 1-AND `Ch`/`Maj`), so a full 2×2 transfer with 10 SHA-256 blocks compiles to **7,296 `AND`
   constraints** (padded to $2^{13}$) instead of hundreds of thousands of prime-field gates.
 - **Post-quantum & transparent:** Relies solely on SHA-256, Reed-Solomon codes over $\mathrm{GF}(2^{128})$, and
-  256-bit salted binary Merkle trees—no trusted setup, no elliptic curves, and no CGo/Rust runtime dependency.
+  256-bit salted binary Merkle trees (a Panurus extension over unsalted $\Pi^*$; see Section 3)—no trusted setup, no
+  elliptic curves, and no CGo/Rust runtime dependency.
 - **Strictly additive:** Enabled only when `PublicParams.ProofSystem == "binius64"` and
   `PublicParams.CommitmentScheme == "sha256-binius"`. All existing proof systems remain untouched.
 
@@ -80,23 +81,56 @@ flowchart TB
 
 ## 3. Cryptographic Specification & Security Invariants
 
-### Corollary-56 Commitments (`sha256-binius`)
+### Corollary-56 Commitments (`sha256-binius`) & Salted-Merkle Extension
 
-Binius64+1 (ePrint 2026/3591 Corollary 56) requires all application SHA-256 preimages to have byte lengths strictly
-outside the protocol's forbidden transcript/Merkle length set:
+Binius64+1 (ePrint 2026/3591 Corollary 56, p. 89) requires auxiliary application SHA-256 preimages to have byte lengths
+strictly outside the protocol's forbidden transcript/Merkle length set. For unsalted $\Pi^*_{[m]}$ (Corollary 51), that
+set is $\{0, 33\} \cup \{16 \cdot 2^a : a \ge 0\} \cup \{n \ge 40 : n \equiv 8 \pmod{16}\}$ together with the byte
+lengths of the $m$ relation-tag preimages.
 
-$$L_\Pi = \{0, 33, 63\} \cup \{16 \cdot 2^a : a \ge 0\} \cup \{32 + 16 \cdot 2^a : a \ge 0\} \cup \{n \ge 40 : n \equiv 8 \pmod{16}\}$$
+Panurus's `binius64` **extends $\Pi^*$** with 256-bit per-leaf Merkle salts (`DeriveLeafSalt` on a 63-byte KDF input
+from a fresh per-tree 256-bit seed, and `HashSaltedLeaf` on $32 + 16 \cdot 2^a$ bytes) in addition to the Lemma 30
+$q + 1$ pad. This preserves Definition 7 length separation and expands the forbidden length set enforced by
+`action.AssertCorollary56Safe` to:
 
-`sha256-binius` enforces this at circuit construction time via `action.AssertCorollary56Safe`:
+$$L_\Pi^{\text{Panurus}} = \underbrace{\{0, 33\} \cup \{16 \cdot 2^a : a \ge 0\} \cup \{n \ge 40 : n \equiv 8 \pmod{16}\}}_{\text{ePrint 2026/3591 Cor. 56 (unsalted }\Pi^*\text{)}} \cup \underbrace{\{63\} \cup \{32 + 16 \cdot 2^a : a \ge 0\}}_{\text{Panurus salted-Merkle extension}}$$
 
-- **NoteCommitment (97 bytes, 2 SHA-256 blocks, $97 \equiv 1 \pmod{16} \notin L_\Pi$):**
+*(Relation-tag preimages for `ActionCircuit` are tens of KiB—$58 + |\mathrm{csBytes}| + 8|\mathrm{FoldArities}|$—so they
+cannot collide with 65 B or 97 B, though `AssertCorollary56Safe` does not check arbitrary tag preimage lengths.)*
+
+- **NoteCommitment (97 bytes, 2 SHA-256 blocks, $97 \equiv 1 \pmod{16} \notin L_\Pi^{\text{Panurus}}$):**
   $$\mathrm{SHA256}\!\left((v + \Delta_{\mathrm{NC}})_{\text{32B BE}} \parallel \mathrm{tokenType}_{\text{32B}} \parallel r_{\text{32B}} \parallel \mathtt{0x11}\right)$$
   where $\Delta_{\mathrm{NC}} = 2^{251} + 2 \cdot 2^{64}$.
-- **TypeCommitment (65 bytes, 2 SHA-256 blocks, $65 \equiv 1 \pmod{16} \notin L_\Pi$):**
+- **TypeCommitment (65 bytes, 2 SHA-256 blocks, $65 \equiv 1 \pmod{16} \notin L_\Pi^{\text{Panurus}}$):**
   $$\mathrm{SHA256}\!\left(\mathrm{tokenType}_{\text{32B}} \parallel r_{\text{type, 32B}} \parallel \mathtt{0x12}\right)$$
 - **Raw 32-byte digests:** Digests are unreduced 256-bit SHA-256 outputs (never reduced mod $F_r$). `validator/decode.go`
   relaxes `< Fr` **only** when `params.IsRaw32CommitmentScheme(scheme)` is true (`sha256-binius`), preserving canonical
   `< Fr` checks for all other hash schemes.
+- **In-circuit SHA-256 caveat:** Per ePrint 2026/3591 p. 90, Corollary 56 does not automatically justify modeling an
+  *in-circuit* SHA-256 boolean gadget as an independent random oracle; commitment binding relies on standard-model
+  SHA-256 collision resistance.
+
+### Proven Security Bounds, Parameters & Model Boundaries
+
+- **FRI query target vs. proven QROM security:** `binius64` hardcodes grinding $g = 0$ (Lemma 13(i) combined
+  final-fold and query round) with a **128-bit FRI query-phase target** ($\lambda = 128$), yielding exact query counts
+  $q = 309$ (`WHIRLogInvRate = 1`, rate $1/2$), $q = 189$ (`WHIRLogInvRate = 2`, rate $1/4$), and $q = 155$
+  (`WHIRLogInvRate = 3`, rate $1/8$). As ePrint 2026/3591 §8.3 (Tables 11–12) emphasizes, $\lambda = 128$ is a query-phase
+  parameter and **not** a 128-bit provable post-quantum security level: over $\mathrm{GF}(2^{128})$, the unique-decoding
+  folding term $2^{\ell_{\max} + \ell_\rho} / 2^{128}$ dominates $\varepsilon^*_{\mathrm{rbr}}$ (e.g. $\sim 2^{-111}$
+  for `ActionCircuit 2x2` at `LogLen = 14`, $\ell_\rho = 3$), capping Theorem 50's provable QROM extraction bound at
+  $\approx 2^{52}\text{–}2^{54}$ quantum queries (at error $1/2$), and unsalted QROM ZK at $2^{31.8}\text{–}2^{54.3}$
+  (vacuous at error $2^{-64}$).
+- **Salted-Merkle & CSPRNG deviations:** Per-leaf salting (derived via 63-byte SHA-256 from a per-tree 256-bit seed)
+  plausibly strengthens QROM leaf hiding beyond the paper's 128-bit pad min-entropy if formalized via an additional O2H
+  hop on the KDF, and the per-proof AES-256-CTR CSPRNG (`aesCTRRNG`) downgrades statistical ZK to computational ZK.
+  Neither deviation is proved in ePrint 2026/3591 Theorem 50, and salting breaks wire compatibility with unsalted
+  upstream $\Pi^*$.
+- **Random-oracle & extraction model:** Following ePrint 2026/3591 §2.1 (fn. 1), modeling full SHA-256 ($H$) and
+  custom-IV unpadded compression ($f$) as independent random oracles is a heuristic. Theorem 50 proves statement-level
+  *weak* true-simulation extractability ($x^* \notin Q_S$), which is sufficient for ZKAT-SNARK value conservation and
+  `ActionHash` binding (any modified action produces a fresh statement), but does not formally prove proof-byte
+  non-malleability for an identical statement $x$.
 
 ### ActionCircuit Soundness & Parameter Coupling
 
@@ -123,8 +157,8 @@ $$L_\Pi = \{0, 33, 63\} \cup \{16 \cdot 2^a : a \ge 0\} \cup \{32 + 16 \cdot 2^a
 
 ### Bidirectional Cross-Language Parity (Rust ↔ Go)
 
-Wire compatibility was verified bidirectionally against the reference Gate-2B Rust Binius64+1 implementation at
-production parameters (`log_inv_rate = 3`, `security_bits = 128`):
+Wire compatibility was verified bidirectionally against the salted Gate-2B Rust Binius64+1 reference fork at
+production parameters (`log_inv_rate = 3`, `security_bits = 128`, `g = 0`):
 
 - **Rust proves → Pure-Go verifies:** `compact-2x2`, `full-2x2`, `full-4x4` real Rust proofs verify end-to-end in pure
   Go with bit-identical `outer_mc_sha256`, `relation_tag` $\tau$, and `fold_arities`.
@@ -240,8 +274,8 @@ The following items remain before considering `binius64` production-ready:
 
 1. **Circuit & `pqidemix` Next-Wave Optimizations (Tier B):**
    - `SHA256Fixed2x32` 2×32-bit lane-packed SHA-256 + linear-op inlining + constant folding in `ActionCircuit`
-     (preserves the 128-bit PQ Binius64+1 protocol and verifier engine while dropping `LogAnd` $13 \to 12$, `LogZero`
-     $14 \to 12$, and Round-0 `Layouts[0].LogLen` $14 \to 13$).
+     (preserves the Binius64+1 protocol, 128-bit FRI query target, and verifier engine while dropping `LogAnd`
+     $13 \to 12$, `LogZero` $14 \to 12$, and Round-0 `Layouts[0].LogLen` $14 \to 13$).
    - `pqidemix/lnp` verifier optimization and zero-copy driver framing to push `W=32` end-to-end validator throughput
      further beyond `5,054 ops/s` (where `pqidemix` currently accounts for `~48%` of validator CPU).
 2. **Golden Regression Vectors:**
@@ -253,4 +287,6 @@ The following items remain before considering `binius64` production-ready:
      `arm64` post-`r7` latencies alongside the Sapphire Rapids `amd64` tables.
 4. **External Cryptographic Audit:**
    - Conduct an independent third-party audit of `crypto/internal/binius64/`, its 43 Plan 9 `arm64`/`amd64` assembly
-     kernels, and its Fiat-Shamir transcript / Corollary-56 bindings prior to any production deployment.
+     kernels, its Fiat-Shamir transcript / Corollary-56 bindings, and a formal QROM proof extension covering Panurus's
+     per-leaf salted Merkle trees (`DeriveLeafSalt`/`HashSaltedLeaf`) and `aesCTRRNG` prior to any production
+     deployment.
