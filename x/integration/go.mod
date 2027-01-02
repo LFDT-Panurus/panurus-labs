@@ -4,18 +4,18 @@ go 1.27.5
 
 require (
 	github.com/IBM/mathlib v0.4.0
-	github.com/LFDT-Panurus/panurus v0.28.1-0.20261204154123-22ea89e5bc8c
+	github.com/LFDT-Panurus/panurus v0.28.1-0.20270102064107-b7bd9d546a73
 	github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken v0.0.0
 	github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark v0.0.0
 	github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix v0.0.0
 	github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm v0.0.0
-	github.com/LFDT-Panurus/panurus/cmd/tokengen v0.27.1-0.20261204154123-22ea89e5bc8c
-	github.com/LFDT-Panurus/panurus/integration v0.27.1-0.20261204154123-22ea89e5bc8c
+	github.com/LFDT-Panurus/panurus/cmd/tokengen v0.27.1-0.20270102064107-b7bd9d546a73
+	github.com/LFDT-Panurus/panurus/integration v0.27.1-0.20270102064107-b7bd9d546a73
 	github.com/consensys/gnark-crypto v0.22.1-0.20261109214502-1b28c4e97311
-	github.com/hyperledger-labs/fabric-smart-client v0.31.0
-	github.com/hyperledger-labs/fabric-smart-client/integration v0.31.0
-	github.com/onsi/ginkgo/v2 v2.34.0
-	github.com/onsi/gomega v1.44.0
+	github.com/hyperledger-labs/fabric-smart-client v0.33.0
+	github.com/hyperledger-labs/fabric-smart-client/integration v0.33.0
+	github.com/onsi/ginkgo/v2 v2.37.0
+	github.com/onsi/gomega v1.45.0
 	github.com/prometheus/common v0.74.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.21.0
@@ -26,10 +26,10 @@ require (
 require (
 	filippo.io/bigmod v0.1.1-0.20260103110540-f8a47775ebe5 // indirect
 	filippo.io/keygen v1.0.0 // indirect
-	github.com/Chaguar/common v0.2.15 // indirect
+	github.com/Chaguar/common v0.2.19 // indirect
 	github.com/DATA-DOG/go-sqlmock v1.5.2 // indirect
 	github.com/IBM/idemix v0.4.0 // indirect
-	github.com/LFDT-Panurus/panurus/x/token/services/network/evm v0.27.0 // indirect
+	github.com/LFDT-Panurus/panurus/x/token/services/network/evm v0.27.1-0.20270102064107-b7bd9d546a73 // indirect
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/XSAM/otelsql v0.44.0 // indirect
@@ -42,7 +42,7 @@ require (
 	github.com/bytedance/gopkg v0.1.3 // indirect
 	github.com/bytedance/sonic v1.15.0 // indirect
 	github.com/bytedance/sonic/loader v0.5.0 // indirect
-	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
+	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cloudflare/circl v1.6.5 // indirect
 	github.com/cloudwego/base64x v0.1.6 // indirect
@@ -86,13 +86,13 @@ require (
 	github.com/gogo/protobuf v1.3.2 // indirect
 	github.com/google/flatbuffers v25.12.19+incompatible // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
-	github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 // indirect
+	github.com/google/pprof v0.0.0-20261207092506-5fc685c84086 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674 // indirect
-	github.com/grpc-ecosystem/grpc-gateway/v2 v2.32.0 // indirect
+	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
 	github.com/huin/goupnp v1.3.1 // indirect
-	github.com/hyperledger-labs/fabric-smart-client/platform/fabric/services/state/cc/query v0.31.0 // indirect
-	github.com/hyperledger-labs/fabric-smart-client/platform/view/services/comm/host/libp2p v0.31.0 // indirect
+	github.com/hyperledger-labs/fabric-smart-client/platform/fabric/services/state/cc/query v0.33.0 // indirect
+	github.com/hyperledger-labs/fabric-smart-client/platform/view/services/comm/host/libp2p v0.33.0 // indirect
 	github.com/hyperledger/fabric-amcl v0.0.0-20230602173724-9e02669dceb2 // indirect
 	github.com/hyperledger/fabric-chaincode-go/v2 v2.3.1-0.20260831054443-83a556592560 // indirect
 	github.com/hyperledger/fabric-lib-go v1.1.6 // indirect
@@ -139,8 +139,8 @@ require (
 	github.com/mitchellh/copystructure v1.2.0 // indirect
 	github.com/mitchellh/reflectwalk v1.0.2 // indirect
 	github.com/moby/docker-image-spec v1.3.1 // indirect
-	github.com/moby/moby/api v1.57.0 // indirect
-	github.com/moby/moby/client v0.6.3 // indirect
+	github.com/moby/moby/api v1.57.1 // indirect
+	github.com/moby/moby/client v0.6.4 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.2 // indirect
 	github.com/mr-tron/base58 v1.3.0 // indirect
@@ -205,17 +205,17 @@ require (
 	github.com/x448/float16 v0.8.4 // indirect
 	github.com/xhit/go-str2duration/v2 v2.2.0 // indirect
 	go.mongodb.org/mongo-driver/v2 v2.5.0 // indirect
-	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
-	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0 // indirect
-	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 // indirect
-	go.opentelemetry.io/otel v1.47.0 // indirect
-	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.47.0 // indirect
-	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.47.0 // indirect
-	go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.47.0 // indirect
-	go.opentelemetry.io/otel/log v1.47.0 // indirect
-	go.opentelemetry.io/otel/metric v1.47.0 // indirect
-	go.opentelemetry.io/otel/sdk v1.47.0 // indirect
-	go.opentelemetry.io/otel/trace v1.47.0 // indirect
+	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
+	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.73.0 // indirect
+	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0 // indirect
+	go.opentelemetry.io/otel v1.48.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.48.0 // indirect
+	go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.48.0 // indirect
+	go.opentelemetry.io/otel/log v1.48.0 // indirect
+	go.opentelemetry.io/otel/metric v1.48.0 // indirect
+	go.opentelemetry.io/otel/sdk v1.48.0 // indirect
+	go.opentelemetry.io/otel/trace v1.48.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.11.1 // indirect
 	go.uber.org/fx v1.24.0 // indirect
 	go.uber.org/mock v0.6.0 // indirect
@@ -224,25 +224,25 @@ require (
 	go.uber.org/zap/exp v0.3.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/arch v0.22.0 // indirect
-	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 // indirect
-	golang.org/x/mod v0.43.0 // indirect
+	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/telemetry v0.0.0-20261111153349-cdaf7e97dd7b // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/telemetry v0.0.0-20261116191925-e77a43154acb // indirect
+	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
-	golang.org/x/tools v0.52.1-0.20261106145633-d407941a339a // indirect
-	google.golang.org/genproto/googleapis/api v0.0.0-20261019180522-ce908d29299b // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261019180522-ce908d29299b // indirect
-	google.golang.org/grpc v1.85.0 // indirect
+	golang.org/x/tools v0.53.0 // indirect
+	google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972 // indirect
+	google.golang.org/grpc v1.86.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	lukechampine.com/blake3 v1.4.1 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	modernc.org/sqlite v1.63.0 // indirect
+	modernc.org/sqlite v1.64.0 // indirect
 )
 
 replace github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken => ../token/core/cfabtoken

@@ -12,7 +12,7 @@ import (
 
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	gposeidon2 "github.com/consensys/gnark-crypto/ecc/bn254/fr/poseidon2"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // Spec-recommended Poseidon2 parameters (ePrint 2023/323, Table 1):

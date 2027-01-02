@@ -8,7 +8,7 @@ package actions
 
 import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/token"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // Output is an action output: the ledger form (Owner, Data) plus the clear opening.

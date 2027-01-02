@@ -16,7 +16,7 @@ import (
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/anoncreds"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ephem"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 const (

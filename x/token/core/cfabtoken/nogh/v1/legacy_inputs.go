@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 package v1
 
 import (
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // splitUpgradeTotal splits total into values in [1, maxToken] that sum to total,

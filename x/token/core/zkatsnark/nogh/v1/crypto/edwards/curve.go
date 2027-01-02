@@ -19,7 +19,7 @@ import (
 	"encoding/binary"
 	"math/big"
 
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // Field is the constraint satisfied by gnark-crypto's fr.Element (via *fr.Element).

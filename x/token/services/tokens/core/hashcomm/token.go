@@ -8,7 +8,7 @@ package hashcomm
 
 import (
 	"github.com/LFDT-Panurus/panurus/token/token"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // Token is the ledger form of a hash-commitment token: the owner identity and the commitment.

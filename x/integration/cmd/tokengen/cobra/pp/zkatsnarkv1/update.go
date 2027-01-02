@@ -16,7 +16,7 @@ import (
 	"github.com/LFDT-Panurus/panurus/cmd/tokengen/cobra/pp/common"
 	pp3 "github.com/LFDT-Panurus/panurus/token/core/common/encoding/pp"
 	"github.com/LFDT-Panurus/panurus/token/driver"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 	"github.com/spf13/cobra"
 )
 

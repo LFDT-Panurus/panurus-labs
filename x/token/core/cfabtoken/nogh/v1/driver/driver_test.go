@@ -21,24 +21,25 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/identity/multisig"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
+	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto/x509test"
 	"github.com/LFDT-Panurus/panurus/token/services/interop/htlc"
 	"github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/LFDT-Panurus/panurus/token/token"
-	"github.com/hyperledger-labs/fabric-smart-client/platform/view/view"
+	"github.com/hyperledger-labs/fabric-smart-client/platform/view"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 type env struct {
 	pp   *setup.PublicParams
-	root *crypto.TestCertificate
+	root *x509test.TestCertificate
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	pp, err := setup.Setup(16)
 	require.NoError(t, err)
-	root := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("root"), nil)
+	root := x509test.NewTestCertificate(t, x509test.NewTestCATemplate("root"), nil)
 	require.NoError(t, cdriver.SetOwnerCAs(pp, [][]byte{root.PEM}, nil))
 
 	return &env{pp: pp, root: root}
@@ -52,7 +53,7 @@ func (e *env) owner(t *testing.T, eid string) (driver.Identity, *cid.Signer) {
 	require.NoError(t, err)
 	id, err := identity.WrapWithType(cid.IdentityType, com)
 	require.NoError(t, err)
-	cert := crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate(eid), e.root)
+	cert := x509test.NewTestCertificate(t, x509test.NewTestLeafTemplate(eid), e.root)
 	s, err := cid.NewSigner(crypto.NewEcdsaSigner(cert.Key), cert.PEM, r)
 	require.NoError(t, err)
 
@@ -124,7 +125,7 @@ func TestValidatorDriver(t *testing.T) {
 
 func TestOwnerCAs(t *testing.T) {
 	e := newEnv(t)
-	inter := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("inter"), e.root)
+	inter := x509test.NewTestCertificate(t, x509test.NewTestCATemplate("inter"), e.root)
 	require.NoError(t, cdriver.SetOwnerCAs(e.pp, [][]byte{e.root.PEM}, [][]byte{inter.PEM}))
 	_, err := cdriver.OwnerCAsFromPP(e.pp)
 	require.NoError(t, err)
@@ -182,7 +183,7 @@ func TestDeserializerRegistry(t *testing.T) {
 	})
 
 	t.Run("htlc wrapping x509 is deserialized for legacy inputs", func(t *testing.T) {
-		cert := crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate("carol"), e.root)
+		cert := x509test.NewTestCertificate(t, x509test.NewTestLeafTemplate("carol"), e.root)
 		x, err := identity.WrapWithType(x509.IdentityType, cert.PEM)
 		require.NoError(t, err)
 		raw, err := json.Marshal(&htlc.Script{Sender: view.Identity(x), Recipient: view.Identity(alice), Deadline: time.Now().Add(time.Hour)})
@@ -195,7 +196,7 @@ func TestDeserializerRegistry(t *testing.T) {
 	})
 
 	t.Run("x509 issuer and auditor", func(t *testing.T) {
-		cert := crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate("issuer"), e.root)
+		cert := x509test.NewTestCertificate(t, x509test.NewTestLeafTemplate("issuer"), e.root)
 		x, err := identity.WrapWithType(x509.IdentityType, cert.PEM)
 		require.NoError(t, err)
 		sig, err := crypto.NewEcdsaSigner(cert.Key).Sign(msg)
@@ -224,8 +225,8 @@ func TestDeserializerRegistry(t *testing.T) {
 	})
 
 	t.Run("untrusted owner root", func(t *testing.T) {
-		other := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("other"), nil)
-		cert := crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate("mallory"), other)
+		other := x509test.NewTestCertificate(t, x509test.NewTestCATemplate("other"), nil)
+		cert := x509test.NewTestCertificate(t, x509test.NewTestLeafTemplate("mallory"), other)
 		r, err := cid.NewRandomness()
 		require.NoError(t, err)
 		com, err := cid.Commit("mallory", r)
@@ -324,8 +325,8 @@ func TestNewTokenDriver(t *testing.T) {
 func TestSetOwnerCAs_NoTrailingNewline(t *testing.T) {
 	pp, err := setup.Setup(32)
 	require.NoError(t, err)
-	ca1 := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("ca1"), nil)
-	ca2 := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("ca2"), nil)
+	ca1 := x509test.NewTestCertificate(t, x509test.NewTestCATemplate("ca1"), nil)
+	ca2 := x509test.NewTestCertificate(t, x509test.NewTestCATemplate("ca2"), nil)
 	p1 := make([]byte, len(ca1.PEM))
 	copy(p1, ca1.PEM)
 	for len(p1) > 0 && (p1[len(p1)-1] == '\n' || p1[len(p1)-1] == '\r') {

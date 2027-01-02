@@ -16,11 +16,11 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/driver/protos-go/v1/request"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
-	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
+	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto/x509test"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/LFDT-Panurus/panurus/token/token"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace/noop"
 )
@@ -69,7 +69,7 @@ func (f *fixture) checkTransfer(a *actions.TransferAction, md *driver.TransferMe
 func TestAuditorCheckIssue(t *testing.T) {
 	f := newFixture(t)
 	alice, bob := f.newParty("alice"), f.newParty("bob")
-	otherRoot := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("other-root"), nil)
+	otherRoot := x509test.NewTestCertificate(t, x509test.NewTestCATemplate("other-root"), nil)
 	certMismatch := f.partyWith("alice", "mallory", f.root)
 	untrusted := f.partyWith("alice", "alice", otherRoot)
 	foreign, err := identity.WrapWithType(1, []byte("x"))

@@ -18,7 +18,7 @@ package validator
 
 import (
 	dlogvalidator "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/validator"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 var (

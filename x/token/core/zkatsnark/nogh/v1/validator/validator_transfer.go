@@ -8,7 +8,7 @@ package validator
 import (
 	"context"
 
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // TransferZKValidate is a ValidateTransferFunc callback that performs the

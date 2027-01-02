@@ -8,7 +8,7 @@ package identity
 
 import (
 	"github.com/LFDT-Panurus/panurus/token/services/identity/marshal"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // AuditInfo is the opening of a committed-EID identity plus the certificate.

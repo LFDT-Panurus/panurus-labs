@@ -28,8 +28,8 @@ import (
 	endorsementfsc "github.com/LFDT-Panurus/panurus/token/services/network/fabric/endorsement/fsc"
 	"github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/api"
+	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/chaguar"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fabric"
-	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fabricx"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fsc"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fsc/node"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/monitoring"
@@ -168,8 +168,8 @@ func newBackendTopology(backend string, orgs []string) (api.Topology, string) {
 		fabricTopology.SetNamespaceApproverOrgs(orgs[0])
 
 		return fabricTopology, fabricTopology.Channels[0].Name
-	case fabricx.PlatformName:
-		chaguarTopology := fabricx.NewDefaultTopology()
+	case chaguar.PlatformName:
+		chaguarTopology := chaguar.NewDefaultTopology()
 		chaguarTopology.EnableIdemix()
 		chaguarTopology.AddOrganizationsByName(orgs...)
 		chaguarTopology.SetNamespaceApproverOrgs(orgs[0])
@@ -319,7 +319,7 @@ func addEndorsers(fscTopology *fsc.Topology, opts common.Opts, orgs []string) []
 	)
 	fscTopology.AddNodeFromTemplate("endorser-1", endorserTemplate).AddOptions(opts.ReplicationOpts.For("endorser-1")...)
 	endorserIDs = append(endorserIDs, "endorser-1")
-	if opts.Backend != fabricx.PlatformName {
+	if opts.Backend != chaguar.PlatformName {
 		fscTopology.AddNodeFromTemplate("endorser-2", endorserTemplate).AddOptions(opts.ReplicationOpts.For("endorser-2")...)
 		fscTopology.AddNodeFromTemplate("endorser-3", endorserTemplate).AddOptions(opts.ReplicationOpts.For("endorser-3")...)
 		endorserIDs = append(endorserIDs, "endorser-2", "endorser-3")

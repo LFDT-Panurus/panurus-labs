@@ -11,7 +11,7 @@ import (
 	"crypto/x509"
 
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // Verifier verifies the signatures of one committed-EID identity.

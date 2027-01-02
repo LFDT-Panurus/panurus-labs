@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // log2 of the bn254 scalar field size.

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	benchmark2 "github.com/LFDT-Panurus/panurus/token/services/benchmark"
+	benchmark2 "github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/internal/benchmark"
 	"github.com/stretchr/testify/require"
 )
 

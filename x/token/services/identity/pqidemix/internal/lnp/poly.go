@@ -11,7 +11,7 @@ import (
 	"math"
 	"math/bits"
 
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // PolyRedP reduces each coefficient of src mod m into [0, m) and writes to dst.

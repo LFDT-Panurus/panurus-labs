@@ -9,11 +9,10 @@ package testutils
 import (
 	"context"
 
-	nbenchmark "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/benchmark"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
 	"github.com/LFDT-Panurus/panurus/token/services/storage/db/kvs"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/identity/pqidemix/ca"
@@ -21,7 +20,7 @@ import (
 
 // LoadPQIdemixOwnerIdentity creates a pqidemix issuer and an owner identity issued by it.
 // It returns the owner identity and the issuer public key.
-func LoadPQIdemixOwnerIdentity(ctx context.Context) (*nbenchmark.OwnerIdentity, []byte, error) {
+func LoadPQIdemixOwnerIdentity(ctx context.Context) (*OwnerIdentity, []byte, error) {
 	backend, err := kvs.NewInMemory()
 	if err != nil {
 		return nil, nil, err
@@ -67,5 +66,5 @@ func LoadPQIdemixOwnerIdentity(ctx context.Context) (*nbenchmark.OwnerIdentity, 
 		return nil, nil, err
 	}
 
-	return &nbenchmark.OwnerIdentity{ID: id, AuditInfo: desc.AuditInfo, Signer: signingIdentity}, ipk, nil
+	return &OwnerIdentity{ID: id, AuditInfo: desc.AuditInfo, Signer: signingIdentity}, ipk, nil
 }

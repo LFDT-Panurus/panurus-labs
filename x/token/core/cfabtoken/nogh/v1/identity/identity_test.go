@@ -17,28 +17,29 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/identity/interop/htlc"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/membership"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
+	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto/x509test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 type fixture struct {
-	root *crypto.TestCertificate
+	root *x509test.TestCertificate
 	cas  *crypto.OwnerCAs
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	root := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("root"), nil)
-	cas, err := crypto.NewOwnerCAs([][]byte{root.PEM}, nil)
+	root := x509test.NewTestCertificate(t, x509test.NewTestCATemplate("root"), nil)
+	cas, err := crypto.NewOwnerCAs([][]byte{root.PEM}, nil, nil)
 	require.NoError(t, err)
 
 	return &fixture{root: root, cas: cas}
 }
 
-func (f *fixture) leaf(t *testing.T, cn string) *crypto.TestCertificate {
+func (f *fixture) leaf(t *testing.T, cn string) *x509test.TestCertificate {
 	t.Helper()
 
-	return crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate(cn), f.root)
+	return x509test.NewTestCertificate(t, x509test.NewTestLeafTemplate(cn), f.root)
 }
 
 func (f *fixture) rand(t *testing.T) []byte {
@@ -59,7 +60,7 @@ func rawSig(t *testing.T, s *Sig) []byte {
 }
 
 // sign returns E and a Sig over msg by cert with the opening (eid, r).
-func (f *fixture) sign(t *testing.T, cert *crypto.TestCertificate, eid string, r []byte, msg []byte) ([]byte, []byte) {
+func (f *fixture) sign(t *testing.T, cert *x509test.TestCertificate, eid string, r []byte, msg []byte) ([]byte, []byte) {
 	t.Helper()
 	e, err := Commit(eid, r)
 	require.NoError(t, err)
@@ -202,8 +203,8 @@ func TestVerifier(t *testing.T) {
 	r := f.rand(t)
 	e, sig := f.sign(t, alice, "alice", r, msg)
 
-	otherRoot := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("other"), nil)
-	otherCAs, err := crypto.NewOwnerCAs([][]byte{otherRoot.PEM}, nil)
+	otherRoot := x509test.NewTestCertificate(t, x509test.NewTestCATemplate("other"), nil)
+	otherCAs, err := crypto.NewOwnerCAs([][]byte{otherRoot.PEM}, nil, nil)
 	require.NoError(t, err)
 
 	_, sigBob := f.sign(t, bob, "bob", r, msg)
@@ -212,7 +213,7 @@ func TestVerifier(t *testing.T) {
 	noCN := f.leaf(t, "")
 	eNoCN, sigNoCN := f.sign(t, noCN, "x", r, msg)
 	_ = eNoCN
-	untrusted := crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate("alice"), nil)
+	untrusted := x509test.NewTestCertificate(t, x509test.NewTestLeafTemplate("alice"), nil)
 	_, sigUntrusted := f.sign(t, untrusted, "alice", r, msg)
 
 	parsed, err := DeserializeSig(sig)
@@ -359,7 +360,7 @@ func TestDeserializerAndMatcher(t *testing.T) {
 	require.NoError(t, err)
 	bobAI, err := (&AuditInfo{EID: "alice", R: r, Cert: bob.PEM}).Bytes() // cert eid != EID
 	require.NoError(t, err)
-	untrusted := crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate("alice"), nil)
+	untrusted := x509test.NewTestCertificate(t, x509test.NewTestLeafTemplate("alice"), nil)
 	untrustedAI, err := (&AuditInfo{EID: "alice", R: r, Cert: untrusted.PEM}).Bytes()
 	require.NoError(t, err)
 	wrongR, err := (&AuditInfo{EID: "alice", R: f.rand(t), Cert: alice.PEM}).Bytes()
@@ -468,7 +469,7 @@ func TestHTLCComposition(t *testing.T) {
 }
 
 type stubKM struct {
-	cert   *crypto.TestCertificate
+	cert   *x509test.TestCertificate
 	eid    string
 	remote bool
 }

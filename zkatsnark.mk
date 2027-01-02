@@ -25,8 +25,8 @@ unit-tests-zkatsnark-regression:
 FABRIC_VERSION ?= 3.1.4
 FABRIC_CA_VERSION ?= 1.5.7
 FABRIC_TWO_DIGIT_VERSION = $(shell echo $(FABRIC_VERSION) | cut -d '.' -f 1,2)
-CHAGUAR_TOOLS_VERSION ?= v1.0.4
-CHAGUAR_COMMITTER_VERSION ?= 1.0.8
+CHAGUAR_TOOLS_VERSION ?= v1.0.5
+CHAGUAR_COMMITTER_VERSION ?= 1.0.9
 
 # The fabric binaries live outside the repository tree (chaincode packaging needs a stable path).
 FABRIC_BINARY_BASE ?= $(abspath $(TOP)/../fabric)
@@ -50,13 +50,13 @@ download-fabric:
 # install fxconfig into $(FAB_BINS_CHAGUAR)
 fxconfig:
 	@mkdir -p $(FAB_BINS_CHAGUAR)
-	@env GOBIN=$(FAB_BINS_CHAGUAR) go install github.com/hyperledger/fabric-x/tools/fxconfig@$(CHAGUAR_TOOLS_VERSION)
+	@env GOBIN=$(FAB_BINS_CHAGUAR) go install github.com/Chaguar/chaguar/tools/fxconfig@$(CHAGUAR_TOOLS_VERSION)
 
 .PHONY: configtxgen
 # install the Chaguar configtxgen into $(FAB_BINS_CHAGUAR)
 configtxgen:
 	@mkdir -p $(FAB_BINS_CHAGUAR)
-	@env GOBIN=$(FAB_BINS_CHAGUAR) go install github.com/hyperledger/fabric-x/tools/configtxgen@$(CHAGUAR_TOOLS_VERSION)
+	@env GOBIN=$(FAB_BINS_CHAGUAR) go install github.com/Chaguar/chaguar/tools/configtxgen@$(CHAGUAR_TOOLS_VERSION)
 
 .PHONY: integration-docker-images
 # pull the docker images of the integration tests (fabric and the Chaguar committer)

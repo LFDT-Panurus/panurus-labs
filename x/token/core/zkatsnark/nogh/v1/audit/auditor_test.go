@@ -18,15 +18,15 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/audit"
+	mock "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/internal/drivermock"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	"github.com/LFDT-Panurus/panurus/token/core/fabtoken/v1/actions"
 	"github.com/LFDT-Panurus/panurus/token/driver"
-	"github.com/LFDT-Panurus/panurus/token/driver/mock"
 	"github.com/LFDT-Panurus/panurus/token/driver/protos-go/v1/request"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/LFDT-Panurus/panurus/token/token"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 var (
@@ -455,19 +455,19 @@ func TestTransferAuditValidate(t *testing.T) {
 					t.Helper()
 					other := id2
 					f.transfer.InputIDs[1] = &other
-				}, "input [1]: metadata token ID does not match the spent token ID"},
+				}, "transfer action does not match metadata: token ID mismatch at input [1]"},
 				{"input IDs swapped", func(t *testing.T, f *fixture) {
 					t.Helper()
 					f.transfer.InputIDs[0], f.transfer.InputIDs[1] = f.transfer.InputIDs[1], f.transfer.InputIDs[0]
-				}, "input [0]: metadata token ID does not match the spent token ID"},
+				}, "transfer action does not match metadata: token ID mismatch at input [0]"},
 				{"missing input metadata token ID", func(t *testing.T, f *fixture) {
 					t.Helper()
 					f.transferMD.Inputs[0].TokenID = nil
-				}, "input [0]: metadata token ID does not match the spent token ID"},
+				}, "transfer action does not match metadata: missing token ID at input [0]"},
 				{"no sender", func(t *testing.T, f *fixture) {
 					t.Helper()
 					f.transferMD.Inputs[0].Senders = nil
-				}, "input [0]: expected exactly one sender, found [0]"},
+				}, "transfer action does not match metadata: missing input senders at input [0]"},
 				{"two senders", func(t *testing.T, f *fixture) {
 					t.Helper()
 					s := f.transferMD.Inputs[1].Senders
@@ -657,7 +657,7 @@ func TestTransferAuditValidate_NilEntries(t *testing.T) {
 	t.Run("nil input metadata", func(t *testing.T) {
 		f := newTransferFixture(t, ecc.BN254)
 		f.transferMD.Inputs[1] = nil
-		require.ErrorContains(t, validate(f, newCtx(f)), "input [1]: missing metadata")
+		require.ErrorContains(t, validate(f, newCtx(f)), "transfer action does not match metadata: missing token ID at input [1]")
 	})
 	t.Run("nil action", func(t *testing.T) {
 		f := newTransferFixture(t, ecc.BN254)

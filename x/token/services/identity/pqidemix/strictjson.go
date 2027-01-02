@@ -15,7 +15,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // strictUnmarshal decodes raw into v and rejects what encoding/json accepts
