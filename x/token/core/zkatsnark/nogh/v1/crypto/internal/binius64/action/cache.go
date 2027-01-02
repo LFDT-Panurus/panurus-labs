@@ -6,7 +6,7 @@ package action
 import (
 	"sync"
 
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // ArityKey uniquely identifies a compiled Binius64+1 ActionCircuit + ZKVerifier + ZKProver bundle.

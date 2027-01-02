@@ -8,7 +8,7 @@ package field
 import (
 	"encoding/binary"
 
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // B128 represents an element of GF(2^128) with irreducible polynomial X^128 + X^7 + X^2 + X + 1.

@@ -6,7 +6,7 @@ package cs
 import (
 	"math/bits"
 
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // Apply applies the shift operation to a 64-bit word, matching binius_core::Shift::apply.
