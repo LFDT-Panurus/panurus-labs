@@ -198,3 +198,33 @@ func TestEqIndStepAndFRIFoldLayerParity(t *testing.T) {
 		assert.Equal(t, friDstRef, friDst, "FRIFoldLayer n=%d", n)
 	}
 }
+
+func TestSumcheckDeg2InterleavedAndFoldInterleavedParity(t *testing.T) {
+	rng := rand.New(rand.NewPCG(101, 202))
+	for _, half := range []int{0, 1, 2, 3, 4, 5, 7, 8, 13, 16, 33} {
+		g := make([]B128, 2*half)
+		tb := make([]B128, 2*half)
+		for i := range g {
+			g[i] = B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+			tb[i] = B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+		}
+		c0, p1, c2 := SumcheckDeg2Interleaved(g, tb)
+		c0Ref, p1Ref, c2Ref := sumcheckDeg2InterleavedGeneric(g, tb)
+		assert.Equal(t, c0Ref, c0, "c0 half=%d", half)
+		assert.Equal(t, p1Ref, p1, "p1 half=%d", half)
+		assert.Equal(t, c2Ref, c2, "c2 half=%d", half)
+
+		r := B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+		dst := make([]B128, half)
+		dstRef := make([]B128, half)
+		FoldInterleaved(dst, g, r)
+		foldInterleavedGeneric(dstRef, g, r)
+		assert.Equal(t, dstRef, dst, "FoldInterleaved half=%d", half)
+
+		// Also verify in-place aliasing dst == src[:half].
+		inPlace := make([]B128, len(g))
+		copy(inPlace, g)
+		FoldInterleaved(inPlace[:half], inPlace, r)
+		assert.Equal(t, dstRef, inPlace[:half], "FoldInterleaved in-place half=%d", half)
+	}
+}

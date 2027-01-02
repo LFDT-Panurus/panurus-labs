@@ -9,7 +9,7 @@ import "golang.org/x/sys/cpu"
 
 var (
 	usePCLMUL     = cpu.X86.HasPCLMULQDQ && cpu.X86.HasSSE41
-	useVPCLMULQDQ = usePCLMUL && cpu.X86.HasAVX512F && cpu.X86.HasAVX512BW && cpu.X86.HasAVX512VL && hasVPCLMULQDQ()
+	useVPCLMULQDQ = usePCLMUL && cpu.X86.HasAVX2 && cpu.X86.HasAVX512F && cpu.X86.HasAVX512BW && cpu.X86.HasAVX512VL && hasVPCLMULQDQ()
 )
 
 //go:noescape
@@ -131,6 +131,23 @@ func friFoldLayer(dst, src, tw []B128, r B128) {
 	friFoldLayerGeneric(dst, src, tw, r)
 }
 
+func sumcheckDeg2Interleaved(g, t []B128) (B128, B128, B128) {
+	if useVPCLMULQDQ && len(g) >= 8 {
+		var res [3]B128
+		sumcheckDeg2InterleavedAVX512(&res, g, t)
+		return res[0], res[1], res[2]
+	}
+	return sumcheckDeg2InterleavedGeneric(g, t)
+}
+
+func foldInterleaved(dst, src []B128, r B128) {
+	if useVPCLMULQDQ && len(dst) >= 4 {
+		foldInterleavedAVX512(dst, src, r)
+		return
+	}
+	foldInterleavedGeneric(dst, src, r)
+}
+
 //go:noescape
 func mulB128Asm(a, b B128) B128
 
@@ -184,3 +201,9 @@ func eqIndStepAVX512(dst, src []B128, r B128)
 
 //go:noescape
 func friFoldLayerAVX512(dst, src, tw []B128, r B128)
+
+//go:noescape
+func sumcheckDeg2InterleavedAVX512(res *[3]B128, g, t []B128)
+
+//go:noescape
+func foldInterleavedAVX512(dst, src []B128, r B128)

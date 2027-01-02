@@ -145,7 +145,7 @@ FRI query security (`q = 155`):*
 | Concurrent Proving Sweep (`W = 4`) | **49.78 proofs/s** |
 | Concurrent Proving Sweep (`W = 8`) | **89.80 proofs/s** (`6.75×` scaling) |
 
-### Measured Intel Xeon Sapphire Rapids (`linux/amd64`) Scaling (`r0 → r1 → r2`, Unprofiled 30s/step)
+### Measured Intel Xeon Sapphire Rapids (`linux/amd64`) Scaling (`r0 → r1 → r2 → r3`, Unprofiled 30s/step)
 
 *Measured on Intel Xeon Sapphire Rapids (32 vCPUs / 16 physical cores, `pclmulqdq`, `vpclmulqdq`, `sha_ni`, `avx512*`),
 full end-to-end 2×2 transfer with `pqidemix` owner signatures (`TestParallelBenchmarkTransferServiceTransfer` and
@@ -157,16 +157,20 @@ full end-to-end 2×2 transfer with `pqidemix` owner signatures (`TestParallelBen
   `hashSaltedLeaves16`), 4-wide AVX-512 `VPCLMULQDQ` `EqIndStep` & contiguous `FRIFoldLayer`, zero-on-`Put` `sync.Pool`
   scratch recycling (`field.GetB128Buf`/`PutB128Buf`, `merkleNodePools`), semantic factored `evalWiringFactored`
   (`21.5×` smaller verifier `eq` tables), and zero-map `spartan.ZKVerifier.Verify`.
+- **Wave 3 (`r3`):** Fused AVX-512F+BW+VL 16×16 SoA transpose + SHA-256 (`compress2To1Slice16AVX512`,
+  `storeDigest16BEAVX512`), 4-wide AVX-512 `VPCLMULQDQ` `SumcheckDeg2Interleaved` & `FoldInterleaved` for
+  `basefold.ProveSumcheckBaseFold`, Setup-time pre-grouped `(x, termID, y)` `wiringPlan`, factored `spartan.Verify`
+  inner sums, and zero-on-`Put` pooling for `basefold` & `inner.Prove` scratch buffers.
 
 #### Prover Scaling (`W = 1 .. 32`)
 
 | Configuration | `W=1` ops/s (P50, CV) | `W=8` ops/s (P50, CV) | `W=16` ops/s (P50, CV) | `W=24` ops/s (P50, CV) | `W=32` ops/s (P50, CV) |
 |---|---:|---:|---:|---:|---:|
-| **Binius64+1 `r2` (`sha256-binius`, rate `1/2`)** | **25.5 (39.1 ms, 2.8%)** | **195.8 (40.4 ms, 4.7%)** | **380.7 (41.4 ms, 4.4%)** | **547.8 (42.9 ms, 5.6%)** | **652.9 (47.5 ms, 11.9%)** |
-| **Binius64+1 `r2` (`sha256-binius`, rate `1/4`)** | **20.0 (49.8 ms, 2.2%)** | **155.3 (51.3 ms, 3.2%)** | **305.1 (52.2 ms, 3.2%)** | **442.0 (53.8 ms, 4.4%)** | **537.3 (58.0 ms, 10.1%)** |
-| **Binius64+1 `r2` (`sha256-binius`, rate `1/8` default)** | **14.3 (69.4 ms, 2.8%)** | **112.5 (70.6 ms, 3.3%)** | **218.2 (71.9 ms, 7.1%)** | **324.6 (73.2 ms, 6.8%)** | **410.5 (76.4 ms, 8.5%)** |
+| **Binius64+1 `r3` (`sha256-binius`, rate `1/2`)** | **29.4 (34.0 ms, 2.6%)** | **226.3 (35.3 ms, 4.1%)** | **444.0 (36.1 ms, 4.6%)** | **636.5 (37.4 ms, 7.7%)** | **747.3 (41.7 ms, 13.5%)** |
+| **Binius64+1 `r3` (`sha256-binius`, rate `1/4`)** | **23.6 (42.2 ms, 2.9%)** | **183.6 (43.2 ms, 5.1%)** | **362.6 (44.3 ms, 3.6%)** | **530.9 (45.4 ms, 5.4%)** | **646.1 (48.4 ms, 10.8%)** |
+| **Binius64+1 `r3` (`sha256-binius`, rate `1/8` default)** | **17.4 (57.2 ms, 2.6%)** | **136.8 (57.9 ms, 3.5%)** | **270.2 (58.2 ms, 4.2%)** | **397.1 (59.2 ms, 4.8%)** | **493.4 (63.0 ms, 9.5%)** |
+| Binius64+1 `r2` (`sha256-binius`, rate `1/2`) | 25.5 (39.1 ms, 2.8%) | 195.8 (40.4 ms, 4.7%) | 380.7 (41.4 ms, 4.4%) | 547.8 (42.9 ms, 5.6%) | 652.9 (47.5 ms, 11.9%) |
 | Binius64+1 `r1` (`sha256-binius`, rate `1/2`) | 20.2 (49.1 ms, 3.1%) | 152.4 (51.6 ms, 5.4%) | 297.7 (53.1 ms, 4.9%) | 427.9 (55.2 ms, 6.5%) | 534.9 (58.2 ms, 10.2%) |
-| Binius64+1 `r1` (`sha256-binius`, rate `1/8`) | 9.3 (107.1 ms, 2.0%) | 72.3 (109.6 ms, 2.6%) | 143.2 (110.8 ms, 2.5%) | 210.3 (113.2 ms, 2.9%) | 267.2 (117.0 ms, 6.7%) |
 | Binius64+1 `r0` (`sha256-binius`, rate `1/2` baseline) | 13.8 (72.0 ms, 2.0%) | 105.2 (75.5 ms, 2.9%) | 203.9 (77.8 ms, 3.2%) | 295.5 (80.5 ms, 3.3%) | 342.8 (92.1 ms, 8.9%) |
 | Binius64+1 `r0` (`sha256-binius`, rate `1/8` baseline) | 7.2 (138.8 ms, 1.8%) | 53.9 (147.2 ms, 2.9%) | 103.1 (153.9 ms, 3.1%) | 147.9 (160.6 ms, 3.4%) | 168.2 (187.7 ms, 8.9%) |
 | HyperPlonk `r24 PQ` (`sha256-compact`, rate `1/2`) | 20.9 (47.5 ms, 4.5%) | 127.8 (61.8 ms, 4.5%) | 164.2 (97.3 ms, 2.8%) | 188.4 (126.6 ms, 6.5%) | 213.0 (149.0 ms, 2.7%) |
@@ -180,28 +184,26 @@ full end-to-end 2×2 transfer with `pqidemix` owner signatures (`TestParallelBen
 
 | Configuration | `W=1` ops/s (P50, CV) | `W=8` ops/s (P50, CV) | `W=16` ops/s (P50, CV) | `W=24` ops/s (P50, CV) | `W=32` ops/s (P50, CV) |
 |---|---:|---:|---:|---:|---:|
-| **Binius64+1 `r2` (`sha256-binius`, rate `1/8` default)** | **101.4 (9.8 ms, 3.7%)** | **751.5 (10.3 ms, 7.0%)** | **1448.3 (10.5 ms, 8.5%)** | **2095.1 (10.6 ms, 11.2%)** | **2475.7 (12.1 ms, 21.6%)** |
-| **Binius64+1 `r2` (`sha256-binius`, rate `1/4`)** | **98.1 (10.1 ms, 4.3%)** | **743.9 (10.4 ms, 7.5%)** | **1425.9 (10.5 ms, 10.2%)** | **2070.2 (10.8 ms, 11.6%)** | **2405.0 (12.4 ms, 23.1%)** |
+| **Binius64+1 `r3` (`sha256-binius`, rate `1/8` default)** | **112.9 (8.8 ms, 4.2%)** | **845.6 (9.1 ms, 7.9%)** | **1612.7 (9.3 ms, 10.3%)** | **2303.3 (9.6 ms, 12.8%)** | **2677.7 (11.2 ms, 23.1%)** |
+| **Binius64+1 `r3` (`sha256-binius`, rate `1/4`)** | **113.1 (8.7 ms, 4.6%)** | **844.2 (9.1 ms, 8.2%)** | **1590.4 (9.3 ms, 12.2%)** | **2273.1 (9.7 ms, 14.3%)** | **2645.4 (11.3 ms, 24.5%)** |
+| Binius64+1 `r2` (`sha256-binius`, rate `1/8`) | 101.4 (9.8 ms, 3.7%) | 751.5 (10.3 ms, 7.0%) | 1448.3 (10.5 ms, 8.5%) | 2095.1 (10.6 ms, 11.2%) | 2475.7 (12.1 ms, 21.6%) |
 | Binius64+1 `r1` (`sha256-binius`, rate `1/8`) | 55.7 (17.8 ms, 3.6%) | 422.4 (19.0 ms, 4.6%) | 813.0 (19.8 ms, 4.4%) | 1157.5 (20.7 ms, 4.6%) | 1430.7 (21.7 ms, 14.5%) |
 | Binius64+1 `r0` (`sha256-binius`, rate `1/8` baseline) | 57.4 (17.4 ms, 3.5%) | 405.5 (19.8 ms, 7.1%) | 749.5 (21.3 ms, 7.7%) | 1055.5 (22.8 ms, 8.9%) | 1278.6 (24.5 ms, 14.7%) |
 | HyperPlonk `r25 PQ` (`sha256-compact`, rate `1/4`) | 140.2 (7.1 ms, 5.0%) | 1082.5 (7.3 ms, 5.7%) | 2115.2 (7.4 ms, 9.4%) | 3142.5 (7.5 ms, 10.3%) | 4050.9 (7.7 ms, 15.1%) |
 
 ![Binius64+1 vs HyperPlonk+WHIR Validator Scaling on Sapphire Rapids](images/zkatsnark-amd64-binius64-verifier-w-scaling.png)
 
-#### Separate `pprof` Hotspot Breakdown After Wave 2 (`r2`, `rate=1/8`, `W=1`)
+#### Separate `pprof` Hotspot Breakdown After Wave 3 (`r3`, `rate=1/8`, `W=1`)
 
-- **Prover (`69.4 ms` P50, `~18 MB/op` allocs, down from `56.3 MB/op` in `r0`):**
-  - `merkle.CommitSalted` (`42.85%` cum): `sha256Blocks16AVX512` (`21.40%` flat) + Go SoA transpose in
-    `hashSaltedLeaves16` (`9.64%` flat) & `Compress2To1Batch16` (`5.35%` flat). Next lever: AVX-512 SIMD 16×16
-    transpose (`VPUNPCKLDQ`/`VPUNPCKHDQ`) in assembly to remove the `~15%` Go transpose overhead.
-  - `field.mulB128Asm` (`13.61%` flat) + `inner.evalWordLUT8` (`6.25%` cum): remaining scalar `B128.Mul` in
-    `inner.Prove` and `basefold.ProveSumcheckBaseFold`.
-  - Remaining unpooled allocations: `inner.Prove` (`33.3%`) and `spartan.Prove` (`14.5%`).
-- **Validator (`9.76 ms` P50):**
-  - `pqidemix.VerifyP2` is now **`28.98%` cum** of total end-to-end validator CPU.
-  - Inside Binius64+1 verification (`~6.5 ms`): `inner.evalWiringFactored` (`21.02%` cum), `inner.ContractRingSwitch`
-    (`13.27%` cum, including `transposeTensor` `3.95%` and `karatsubaConst` `4.16%`), and `spartan.Verify` (`26.4%` of
-    validator allocs).
+- **Prover (`57.2 ms` P50, down from `138.8 ms` in `r0`, `-58.8%`):**
+  - `merkle.hashSaltedLeaves16` (`30.21%` cum: `sha256Blocks16AVX512` `21.39%` flat + `6.95%` leaf payload packing) +
+    `hash.compress2To1Slice16AVX512` (`6.63%` flat — down from `11.44%` in `r2`, zero Go transpose overhead).
+  - `field.mulB128Asm` (`11.82%` flat), `inner.evalWordLUT8` (`7.38%` cum), `field.nttButterflySliceAVX512` (`5.51%`),
+    `runtime.memclrNoHeapPointers` (`4.97%`).
+- **Validator (`8.8 ms` P50, down from `17.4 ms` in `r0`, `-49.4%`):**
+  - `pqidemix` verification is now **`~35%`** of total end-to-end validator CPU.
+  - Inside Binius64+1 verification (`~5.5 ms`): `inner.evalWiringPlan` dropped to `11.95%` cum (down from `21.02%` in
+    `r2` and `42.86%` in `r1`), `inner.transposeTensor` (`3.79%`), and `spartan.Verify` (`3.79%`).
 
 ### Nightly Fuzz Targets
 

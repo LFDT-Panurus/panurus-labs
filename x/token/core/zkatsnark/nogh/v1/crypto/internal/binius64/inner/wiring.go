@@ -84,14 +84,97 @@ func (c *PublicEvalClaim) CheckNative(ch Channel, publicWords []uint64) error {
 	return nil
 }
 
+// wiringTermGroup represents a contiguous run of y-indices sharing one (x, termID).
+type wiringTermGroup struct {
+	termID uint32
+	yEnd   uint32
+}
+
+// wiringXGroup represents a contiguous run of (termID, y-run) groups sharing one constraint x.
+type wiringXGroup struct {
+	x      uint32
+	grpEnd uint32
+}
+
+// wiringPlan is an immutable Setup-time grouped representation of sparse wiring indices
+// sorted by (x, termID, y), minimizing B128 multiplications during verification.
+type wiringPlan struct {
+	xGroups []wiringXGroup
+	groups  []wiringTermGroup
+	ys      []uint32
+}
+
 // WiringInfo holds the sparse GF(2) indicator vectors for the shift reduction wiring MLE,
 // matching crates/verifier/src/protocols/shift/wiring.rs.
 type WiringInfo struct {
 	PublicIndices   []uint64 // sorted unique indices (repeated terms cancelled mod 2)
 	HiddenIndices   []uint64
+	UniqueTerms     []uint32 // sorted unique 22-bit termBits (col | inner<<4 | outer<<13)
+	publicPlan      wiringPlan
+	hiddenPlan      wiringPlan
 	LogPublicWords  int
 	LogSegmentWords int
 	LogConstraintPt int
+}
+
+func buildWiringPlan(indices []uint64, logY int, termToID map[uint32]uint32) wiringPlan {
+	if len(indices) == 0 {
+		return wiringPlan{}
+	}
+	type triple struct {
+		x      uint32
+		termID uint32
+		y      uint32
+	}
+	shiftX := uint(22 + logY)
+	yMask := (uint64(1) << uint(logY)) - 1
+	triples := make([]triple, len(indices))
+	for i, idx := range indices {
+		termBits := uint32(idx & ((1 << 22) - 1))
+		triples[i] = triple{
+			x:      uint32(idx >> shiftX),
+			termID: termToID[termBits],
+			y:      uint32((idx >> 22) & yMask),
+		}
+	}
+	slices.SortFunc(triples, func(a, b triple) int {
+		if a.x != b.x {
+			if a.x < b.x {
+				return -1
+			}
+			return 1
+		}
+		if a.termID != b.termID {
+			if a.termID < b.termID {
+				return -1
+			}
+			return 1
+		}
+		if a.y < b.y {
+			return -1
+		}
+		if a.y > b.y {
+			return 1
+		}
+		return 0
+	})
+
+	ys := make([]uint32, 0, len(triples))
+	var groups []wiringTermGroup
+	var xGroups []wiringXGroup
+	for i := 0; i < len(triples); {
+		x := triples[i].x
+		for i < len(triples) && triples[i].x == x {
+			tid := triples[i].termID
+			for i < len(triples) && triples[i].x == x && triples[i].termID == tid {
+				ys = append(ys, triples[i].y)
+				i++
+			}
+			groups = append(groups, wiringTermGroup{termID: tid, yEnd: uint32(len(ys))})
+		}
+		xGroups = append(xGroups, wiringXGroup{x: x, grpEnd: uint32(len(groups))})
+	}
+	return wiringPlan{xGroups: xGroups, groups: groups, ys: ys}
 }
 
 func shiftIndex(s cs.Shift) uint64 {
@@ -156,9 +239,33 @@ func BuildWiringInfo(sys *cs.ConstraintSystem) *WiringInfo {
 		addOp(3, uint64(i), a.C)
 	}
 
+	pub := cancelMod2(pubIdx)
+	hid := cancelMod2(hidIdx)
+
+	// Collect all unique 22-bit termBits across public and hidden indices once at Setup time.
+	termSet := make(map[uint32]struct{}, 128)
+	for _, idx := range pub {
+		termSet[uint32(idx&((1<<22)-1))] = struct{}{}
+	}
+	for _, idx := range hid {
+		termSet[uint32(idx&((1<<22)-1))] = struct{}{}
+	}
+	uniqueTerms := make([]uint32, 0, len(termSet))
+	for tb := range termSet {
+		uniqueTerms = append(uniqueTerms, tb)
+	}
+	slices.Sort(uniqueTerms)
+	termToID := make(map[uint32]uint32, len(uniqueTerms))
+	for id, tb := range uniqueTerms {
+		termToID[tb] = uint32(id)
+	}
+
 	return &WiringInfo{
-		PublicIndices:   cancelMod2(pubIdx),
-		HiddenIndices:   cancelMod2(hidIdx),
+		PublicIndices:   pub,
+		HiddenIndices:   hid,
+		UniqueTerms:     uniqueTerms,
+		publicPlan:      buildWiringPlan(pub, logPub, termToID),
+		hiddenPlan:      buildWiringPlan(hid, logSeg, termToID),
 		LogPublicWords:  logPub,
 		LogSegmentWords: logSeg,
 		LogConstraintPt: logC,
@@ -256,8 +363,17 @@ func (c *WiringEvalClaim) CheckNative(ch Channel) error {
 	tRY := fri.EqIndPartialEval(rY)
 	tRX := fri.EqIndPartialEval(rX)
 
-	pubVal := evalWiringFactored(c.Wiring.PublicIndices, c.Wiring.LogPublicWords, tColInner, tOuter, tRY, tRX)
-	hidVal := evalWiringFactored(c.Wiring.HiddenIndices, c.Wiring.LogSegmentWords, tColInner, tOuter, tRY, tRX)
+	// Precompute tTerm[u] = tColInner[ci(u)] * tOuter[out(u)] for only the unique termBits
+	// actually present in the constraint system (~50-150 entries vs. tens of thousands of terms).
+	tTerm := make([]field.B128, len(c.Wiring.UniqueTerms))
+	for u, tb := range c.Wiring.UniqueTerms {
+		ciKey := (tb & 0x3) | ((tb >> 2) & 0x7FC)
+		outIdx := (tb >> 13) & 0x1FF
+		tTerm[u] = tColInner[ciKey].Mul(tOuter[outIdx])
+	}
+
+	pubVal := evalWiringPlan(&c.Wiring.publicPlan, tTerm, tRY, tRX)
+	hidVal := evalWiringPlan(&c.Wiring.hiddenPlan, tTerm, tRY, tRX)
 
 	// extrapolate_line(pubVal, hidVal, rSeg) = pubVal + rSeg*(hidVal + pubVal).
 	got := pubVal.Add(rSeg.Mul(hidVal.Add(pubVal)))
@@ -267,43 +383,28 @@ func (c *WiringEvalClaim) CheckNative(ch Channel) error {
 	return nil
 }
 
-// evalWiringFactored evaluates sum_{idx in indices} eq(point, idx) where indices are sorted
-// ascending with bit layout: col(0..1) | 0(2..3) | inner(4..12) | outer(13..21) | y(22..22+logY-1) | x(22+logY..).
-func evalWiringFactored(indices []uint64, logY int, tColInner, tOuter, tRY, tRX []field.B128) field.B128 {
-	if len(indices) == 0 {
-		return field.Zero
-	}
-	shiftX := uint(22 + logY)
-	yMask := (uint64(1) << uint(logY)) - 1
+// evalWiringPlan evaluates sum_{x, termID, y} tRX[x] * tTerm[termID] * tRY[y] using the
+// Setup-time pre-grouped (x, termID, y) plan (1 mul per unique (x, termID), 1 mul per unique x).
+func evalWiringPlan(plan *wiringPlan, tTerm, tRY, tRX []field.B128) field.B128 {
 	var acc field.B128
-	for i := 0; i < len(indices); {
-		x := indices[i] >> shiftX
-		var accY field.B128
-		for i < len(indices) && (indices[i]>>shiftX) == x {
-			xy := indices[i] >> 22
-			y := xy & yMask
-			var accOut field.B128
-			for i < len(indices) && (indices[i]>>22) == xy {
-				xyOut := indices[i] >> 13
-				outIdx := xyOut & 0x1FF
-				var accCI field.B128
-				for i < len(indices) && (indices[i]>>13) == xyOut {
-					idx := indices[i]
-					// col is bits 0..1 (bits 2..3 are 0), inner is bits 4..12 -> pack into 11-bit key.
-					ciKey := (idx & 0x3) | ((idx >> 2) & 0x7FC)
-					accCI = accCI.Add(tColInner[ciKey])
-					i++
-				}
-				if !accCI.IsZero() {
-					accOut = accOut.Add(accCI.Mul(tOuter[outIdx]))
-				}
+	gStart := uint32(0)
+	yStart := uint32(0)
+	for _, xg := range plan.xGroups {
+		var accX field.B128
+		for g := gStart; g < xg.grpEnd; g++ {
+			grp := plan.groups[g]
+			var accY field.B128
+			for yIdx := yStart; yIdx < grp.yEnd; yIdx++ {
+				accY = accY.Add(tRY[plan.ys[yIdx]])
 			}
-			if !accOut.IsZero() {
-				accY = accY.Add(accOut.Mul(tRY[y]))
+			yStart = grp.yEnd
+			if !accY.IsZero() {
+				accX = accX.Add(accY.Mul(tTerm[grp.termID]))
 			}
 		}
-		if !accY.IsZero() {
-			acc = acc.Add(accY.Mul(tRX[x]))
+		gStart = xg.grpEnd
+		if !accX.IsZero() {
+			acc = acc.Add(accX.Mul(tRX[xg.x]))
 		}
 	}
 	return acc

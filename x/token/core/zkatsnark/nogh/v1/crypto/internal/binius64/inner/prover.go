@@ -140,8 +140,8 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	}
 
 	// 1. Pack private witness words into B128 elements (2 words per B128) and commit trace oracle.
-	witnessElems := make([]field.B128, v.NWitnessElems)
-	defer clear(witnessElems)
+	witnessElems := field.GetB128Buf(v.NWitnessElems)
+	defer field.PutB128Buf(witnessElems)
 	for i := range v.NWitnessElems {
 		w0 := private[2*i]
 		var w1 uint64
@@ -215,13 +215,15 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	lutZ := buildByteLUT8(lagZ)
 
 	// Evaluate a_z, b_z, c_z over 2^logNAnd hypercube.
-	az := make([]field.B128, nAndPadded)
-	bz := make([]field.B128, nAndPadded)
-	cz := make([]field.B128, nAndPadded)
-	eqCur := append([]field.B128(nil), eqZero...)
-	defer clear(az)
-	defer clear(bz)
-	defer clear(cz)
+	az := field.GetB128Buf(nAndPadded)
+	bz := field.GetB128Buf(nAndPadded)
+	cz := field.GetB128Buf(nAndPadded)
+	eqCur := field.GetB128Buf(len(eqZero))
+	copy(eqCur, eqZero)
+	defer field.PutB128Buf(az)
+	defer field.PutB128Buf(bz)
+	defer field.PutB128Buf(cz)
+	defer field.PutB128Buf(eqCur)
 	for k := range len(v.CS.AndConstraints) {
 		az[k] = evalWordLUT8(&lutZ, andA[k])
 		bz[k] = evalWordLUT8(&lutZ, andB[k])
@@ -331,9 +333,10 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	// Stage 1: First 9 rounds (r_v_outer[3], r_s_outer[6]) over 512 outer shift specs x 64 k-bits.
 	//   F_out[outKey][k] = sum_i lagZ[i] * ind_{outKey}(i, k)
 	//   G_out[outKey][k] = sum_{terms with Outer == outKey} wgt * bit_k(Inner.Apply(word))
-	fOut := make([]field.B128, 512*64)
-	gOut := make([]field.B128, 512*64)
-	defer clear(gOut)
+	fOut := field.GetB128Buf(512 * 64)
+	gOut := field.GetB128Buf(512 * 64)
+	defer field.PutB128Buf(fOut)
+	defer field.PutB128Buf(gOut)
 	for vIdx := range 8 {
 		variant := cs.ShiftVariant(vIdx)
 		for amt := range 64 {
@@ -400,9 +403,10 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	// Stage 2: Next 9 rounds (r_v_inner[3], r_s_inner[6]) over 512 inner shift specs x 64 j-bits.
 	//   F_in[inKey][j] = sum_k lk[k] * ind_{inKey}(k, j)
 	//   G_in[inKey][j] = sum_{terms with Inner == inKey} wgt * eqOuter(term.Outer) * bit_j(word)
-	fIn := make([]field.B128, 512*64)
-	gIn := make([]field.B128, 512*64)
-	defer clear(gIn)
+	fIn := field.GetB128Buf(512 * 64)
+	gIn := field.GetB128Buf(512 * 64)
+	defer field.PutB128Buf(fIn)
+	defer field.PutB128Buf(gIn)
 	for vIdx := range 8 {
 		variant := cs.ShiftVariant(vIdx)
 		for amt := range 64 {

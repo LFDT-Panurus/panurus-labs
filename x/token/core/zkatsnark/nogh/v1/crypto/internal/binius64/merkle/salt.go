@@ -198,11 +198,5 @@ func hashSaltedLeaves16(dst *[16][32]byte, base *saltedLeafBaseWords, baseLeafId
 		blk[15][lane] = loBits
 	}
 	hash.CompressBlocks16SoA(&leafStates, &blk)
-
-	for lane := range 16 {
-		d := &dst[lane]
-		for w := range 8 {
-			binary.BigEndian.PutUint32(d[4*w:4*(w+1)], leafStates[w][lane])
-		}
-	}
+	hash.StoreDigest16BE(dst, &leafStates)
 }

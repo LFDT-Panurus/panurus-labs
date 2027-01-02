@@ -117,6 +117,36 @@ func Compress2To1Batch16(dst *[16][32]byte, left, right *[16][32]byte) {
 	}
 }
 
+// Compress2To1Slice16 computes sixteen independent 2-to-1 Merkle inner-node compressions from
+// 16 contiguous (left, right) digest pairs directly into dst without intermediate Go copies.
+func Compress2To1Slice16(dst *[16][32]byte, pairs *[32][32]byte) {
+	compress2To1Slice16(dst, pairs)
+}
+
+func compress2To1Slice16Generic(dst *[16][32]byte, pairs *[32][32]byte) {
+	var l16, r16 [16][32]byte
+	for lane := range 16 {
+		l16[lane] = pairs[2*lane]
+		r16[lane] = pairs[2*lane+1]
+	}
+	Compress2To1Batch16(dst, &l16, &r16)
+}
+
+// StoreDigest16BE transposes 8x16 SoA SHA-256 state words and writes 16 contiguous big-endian
+// 32-byte digests into dst.
+func StoreDigest16BE(dst *[16][32]byte, states *[8][16]uint32) {
+	storeDigest16BE(dst, states)
+}
+
+func storeDigest16BEGeneric(dst *[16][32]byte, states *[8][16]uint32) {
+	for lane := range 16 {
+		d := &dst[lane]
+		for w := range 8 {
+			binary.BigEndian.PutUint32(d[4*w:4*(w+1)], states[w][lane])
+		}
+	}
+}
+
 // Compress2To1 computes Binius64+1's domain-separated 2-to-1 SHA-256 Merkle inner-node compression.
 // Output is the 8-word state reinterpreted as 32 bytes in little-endian word order.
 func Compress2To1(left, right [32]byte) [32]byte {

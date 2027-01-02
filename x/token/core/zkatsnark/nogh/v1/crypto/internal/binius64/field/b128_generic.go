@@ -157,3 +157,22 @@ func friFoldLayerGeneric(dst, src, tw []B128, r B128) {
 		dst[i] = u.Add(v.Add(u).Mul(r))
 	}
 }
+
+func sumcheckDeg2InterleavedGeneric(g, t []B128) (c0, p1, c2 B128) {
+	half := len(g) >> 1
+	for i := range half {
+		g0, g1 := g[2*i], g[2*i+1]
+		t0, t1 := t[2*i], t[2*i+1]
+		c0 = c0.Add(g0.Mul(t0))
+		p1 = p1.Add(g1.Mul(t1))
+		c2 = c2.Add(g1.Add(g0).Mul(t1.Add(t0)))
+	}
+	return c0, p1, c2
+}
+
+func foldInterleavedGeneric(dst, src []B128, r B128) {
+	for i := range dst {
+		lo, hi := src[2*i], src[2*i+1]
+		dst[i] = lo.Add(hi.Add(lo).Mul(r))
+	}
+}

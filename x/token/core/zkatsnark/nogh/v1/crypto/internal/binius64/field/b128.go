@@ -280,3 +280,27 @@ func FRIFoldLayer(dst, src, tw []B128, r B128) {
 	}
 	friFoldLayer(dst, src, tw[:len(dst)], r)
 }
+
+// SumcheckDeg2Interleaved computes (sum g[2i]*t[2i], sum g[2i+1]*t[2i+1],
+// sum (g[2i+1]^g[2i])*(t[2i+1]^t[2i])) over interleaved tables of equal even length.
+func SumcheckDeg2Interleaved(g, t []B128) (c0, p1, c2 B128) {
+	if len(g) != len(t) || (len(g)&1) != 0 {
+		panic("binius64/field: SumcheckDeg2Interleaved mismatched or odd slice lengths")
+	}
+	if len(g) == 0 {
+		return Zero, Zero, Zero
+	}
+	return sumcheckDeg2Interleaved(g, t)
+}
+
+// FoldInterleaved computes dst[i] = src[2i] ^ (src[2i+1] ^ src[2i])*r for i in 0..len(dst).
+// Safe when dst aliases src[:len(dst)].
+func FoldInterleaved(dst, src []B128, r B128) {
+	if len(src) != 2*len(dst) {
+		panic("binius64/field: FoldInterleaved mismatched slice lengths")
+	}
+	if len(dst) == 0 {
+		return
+	}
+	foldInterleaved(dst, src, r)
+}

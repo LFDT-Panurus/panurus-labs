@@ -120,16 +120,16 @@ func ProveSumcheckBaseFold(
 	// (binding Z low-to-high first, then X low-to-high).
 	// For round r with logLen l_r <= nVars, its entries sit at X indices whose low (nVars - l_r)
 	// bits are 0 (matching eq_ind_zero(&rho[..nVars - l_r]) in multiplicandEval!).
-	gTbl := make([]field.B128, totalElems)
-	tTbl := make([]field.B128, totalElems)
-	defer clear(gTbl)
-	defer clear(tTbl)
+	gTbl := field.GetB128Buf(totalElems)
+	tTbl := field.GetB128Buf(totalElems)
+	defer field.PutB128Buf(gTbl)
+	defer field.PutB128Buf(tTbl)
 
 	for r := range nRounds {
 		l := layouts[r]
 		rLen := 1 << uint(l.LogLen)
 		// Fold (msg, mask) at gamma: g_r[i] = msg[i] + gamma * (mask[i] + msg[i]).
-		gRound := make([]field.B128, rLen)
+		gRound := field.GetB128Buf(rLen)
 		field.FoldSlice(gRound, roundMsgs[r], roundMasks[r], gamma)
 
 		xShift := uint(nVars - l.LogLen)
@@ -139,7 +139,7 @@ func ProveSumcheckBaseFold(
 			gTbl[flatIdx] = gRound[i]
 			tTbl[flatIdx] = roundTransparents[r][i]
 		}
-		clear(gRound)
+		field.PutB128Buf(gRound)
 	}
 
 	foldProver := fri.NewFoldProver(params, dom, roundCodewords, roundTrees)
@@ -155,19 +155,11 @@ func ProveSumcheckBaseFold(
 	curLen := totalElems
 	for range logNOracles + nVars {
 		half := curLen >> 1
-		var c0, c2 field.B128
 		// p(X) = sum_i (g0 + (g1-g0)X) * (t0 + (t1-t0)X)
 		//   p(0) = sum g0*t0 = c0
 		//   c2   = sum (g1-g0)*(t1-t0)
 		//   p(1) = sum g1*t1 => c1 = p(0) + p(1) + c2 (char 2)
-		var p1 field.B128
-		for i := range half {
-			g0, g1 := gTbl[2*i], gTbl[2*i+1]
-			t0, t1 := tTbl[2*i], tTbl[2*i+1]
-			c0 = c0.Add(g0.Mul(t0))
-			p1 = p1.Add(g1.Mul(t1))
-			c2 = c2.Add(g1.Add(g0).Mul(t1.Add(t0)))
-		}
+		c0, p1, c2 := field.SumcheckDeg2Interleaved(gTbl[:curLen], tTbl[:curLen])
 		c1 := c0.Add(p1).Add(c2)
 
 		// Truncate highest coeff c2 -> send [c0, c1].
@@ -181,12 +173,8 @@ func ProveSumcheckBaseFold(
 		foldProver.ReceiveChallenge(r)
 
 		// Fold gTbl and tTbl in place on the lowest bit.
-		for i := range half {
-			g0, g1 := gTbl[2*i], gTbl[2*i+1]
-			t0, t1 := tTbl[2*i], tTbl[2*i+1]
-			gTbl[i] = g0.Add(g1.Add(g0).Mul(r))
-			tTbl[i] = t0.Add(t1.Add(t0).Mul(r))
-		}
+		field.FoldInterleaved(gTbl[:half], gTbl[:curLen], r)
+		field.FoldInterleaved(tTbl[:half], tTbl[:curLen], r)
 		curLen = half
 	}
 

@@ -20,3 +20,11 @@ func hasAVX512SHA256() bool {
 func compressBlocks16SoA(states *[8][16]uint32, blocks *[16][16]uint32) {
 	compressBlocks16SoAGeneric(states, blocks)
 }
+
+func compress2To1Slice16(dst *[16][32]byte, pairs *[32][32]byte) {
+	compress2To1Slice16Generic(dst, pairs)
+}
+
+func storeDigest16BE(dst *[16][32]byte, states *[8][16]uint32) {
+	storeDigest16BEGeneric(dst, states)
+}

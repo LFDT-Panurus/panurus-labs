@@ -75,9 +75,27 @@ func TestHashAndChallengerRustKATs(t *testing.T) {
 	}
 	Compress2To1Batch16(&dst16, &l16, &r16)
 	assert.Equal(t, want, dst16[0])
+	var pairs [32][32]byte
 	for lane := range 16 {
 		assert.Equal(t, Compress2To1(l16[lane], r16[lane]), dst16[lane], "lane16 %d", lane)
+		pairs[2*lane] = l16[lane]
+		pairs[2*lane+1] = r16[lane]
 	}
+	var dstSlice16 [16][32]byte
+	Compress2To1Slice16(&dstSlice16, &pairs)
+	assert.Equal(t, dst16, dstSlice16, "Compress2To1Slice16 parity")
+
+	// Verify StoreDigest16BE matches storeDigest16BEGeneric bit-for-bit.
+	var soaStates [8][16]uint32
+	for w := range 8 {
+		for lane := range 16 {
+			soaStates[w][lane] = rng.Uint32()
+		}
+	}
+	var gotBE, wantBE [16][32]byte
+	StoreDigest16BE(&gotBE, &soaStates)
+	storeDigest16BEGeneric(&wantBE, &soaStates)
+	assert.Equal(t, wantBE, gotBE, "StoreDigest16BE parity")
 
 	// Verify StreamHasherChallenger exact multi-round sequence (including 33B counter ext).
 	ch := NewStreamHasherChallenger()

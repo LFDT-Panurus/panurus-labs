@@ -467,24 +467,34 @@ func (v *ZKVerifier) Verify(inout []uint64, proofBytes []byte) error {
 	batchedSum := abc[0].Add(lambda.Mul(abc[1])).Add(lambdaSq.Mul(abc[2]))
 	rXTensor := fri.EqIndPartialEval(rX)
 
-	// Public segment wiring MLE evaluation.
+	// Public segment wiring MLE evaluation (factor w = rXTensor[i] outside inner sums).
 	var pubA, pubB, pubC field.B128
 	for i, mc := range v.Outer.MulConstraints {
 		w := rXTensor[i]
+		var subA, subB, subC field.B128
 		for _, idx := range mc.A {
 			if idx.Seg == SegPublic {
-				pubA = pubA.Add(w.Mul(public[idx.Index]))
+				subA = subA.Add(public[idx.Index])
 			}
 		}
 		for _, idx := range mc.B {
 			if idx.Seg == SegPublic {
-				pubB = pubB.Add(w.Mul(public[idx.Index]))
+				subB = subB.Add(public[idx.Index])
 			}
 		}
 		for _, idx := range mc.C {
 			if idx.Seg == SegPublic {
-				pubC = pubC.Add(w.Mul(public[idx.Index]))
+				subC = subC.Add(public[idx.Index])
 			}
+		}
+		if !subA.IsZero() {
+			pubA = pubA.Add(w.Mul(subA))
+		}
+		if !subB.IsZero() {
+			pubB = pubB.Add(w.Mul(subB))
+		}
+		if !subC.IsZero() {
+			pubC = pubC.Add(w.Mul(subC))
 		}
 	}
 	publicEval := pubA.Add(lambda.Mul(pubB)).Add(lambdaSq.Mul(pubC))
@@ -501,20 +511,30 @@ func (v *ZKVerifier) Verify(inout []uint64, proofBytes []byte) error {
 			var sA, sB, sC field.B128
 			for i, mc := range v.Outer.MulConstraints {
 				w := rXTensor[i]
+				var subA, subB, subC field.B128
 				for _, idx := range mc.A {
 					if idx.Seg == seg {
-						sA = sA.Add(w.Mul(rYTensor[idx.Index]))
+						subA = subA.Add(rYTensor[idx.Index])
 					}
 				}
 				for _, idx := range mc.B {
 					if idx.Seg == seg {
-						sB = sB.Add(w.Mul(rYTensor[idx.Index]))
+						subB = subB.Add(rYTensor[idx.Index])
 					}
 				}
 				for _, idx := range mc.C {
 					if idx.Seg == seg {
-						sC = sC.Add(w.Mul(rYTensor[idx.Index]))
+						subC = subC.Add(rYTensor[idx.Index])
 					}
+				}
+				if !subA.IsZero() {
+					sA = sA.Add(w.Mul(subA))
+				}
+				if !subB.IsZero() {
+					sB = sB.Add(w.Mul(subB))
+				}
+				if !subC.IsZero() {
+					sC = sC.Add(w.Mul(subC))
 				}
 			}
 			return sA.Add(lambda.Mul(sB)).Add(lambdaSq.Mul(sC)), nil

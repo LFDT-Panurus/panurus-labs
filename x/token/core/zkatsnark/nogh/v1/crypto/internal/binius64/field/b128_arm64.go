@@ -86,6 +86,14 @@ func friFoldLayer(dst, src, tw []B128, r B128) {
 	friFoldLayerGeneric(dst, src, tw, r)
 }
 
+func sumcheckDeg2Interleaved(g, t []B128) (B128, B128, B128) {
+	return sumcheckDeg2InterleavedGeneric(g, t)
+}
+
+func foldInterleaved(dst, src []B128, r B128) {
+	foldInterleavedGeneric(dst, src, r)
+}
+
 //go:noescape
 func mulB128Asm(a, b B128) B128
 
