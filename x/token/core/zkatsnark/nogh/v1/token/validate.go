@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package token
 
 import (
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // Byte lengths used by structural validation. These mirror the constants in

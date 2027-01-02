@@ -24,10 +24,10 @@ import (
 	token2 "github.com/LFDT-Panurus/panurus/integration/token"
 	"github.com/LFDT-Panurus/panurus/integration/token/common"
 	"github.com/hyperledger-labs/fabric-smart-client/integration"
-	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fabricx"
+	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/chaguar"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fsc"
-	"github.com/hyperledger-labs/fabric-smart-client/node"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
+	node "github.com/hyperledger-labs/fabric-smart-client/platform/view/driver"
 	. "github.com/onsi/ginkgo/v2"
 )
 
@@ -238,7 +238,7 @@ func (s *testSuite) TearDown() {
 func newTestSuite(commType fsc.P2PCommunicationType, mask int, factor int, tokenSelector string, names ...string) (*testSuite, *token2.ReplicaSelector) {
 	opts, selector := token2.NewReplicationOptions(factor, names...)
 	tmsOpts := common.Opts{
-		Backend:  fabricx.PlatformName, // select fabricx platform for NWO
+		Backend:  chaguar.PlatformName, // select fabricx platform for NWO
 		CommType: commType,
 		DefaultTMSOpts: common.TMSOpts{
 			TokenSDKDriver: zkatsnarkv1.DriverIdentifier,
@@ -270,7 +270,7 @@ func newTestSuite(commType fsc.P2PCommunicationType, mask int, factor int, token
 func newUpgradeTestSuite(commType fsc.P2PCommunicationType, fabtokenPrecision int, factor int, names ...string) (*testSuite, *token2.ReplicaSelector) {
 	opts, selector := token2.NewReplicationOptions(factor, names...)
 	tmsOpts := common.Opts{
-		Backend:  fabricx.PlatformName, // select fabricx platform for NWO
+		Backend:  chaguar.PlatformName, // select fabricx platform for NWO
 		CommType: commType,
 		DefaultTMSOpts: common.TMSOpts{
 			TokenSDKDriver:      fabtokenv1.DriverIdentifier,
@@ -300,7 +300,7 @@ func newUpgradeTestSuite(commType fsc.P2PCommunicationType, fabtokenPrecision in
 func newDLogUpgradeTestSuite(commType fsc.P2PCommunicationType, dlogPrecision int, factor int, names ...string) (*testSuite, *token2.ReplicaSelector) {
 	opts, selector := token2.NewReplicationOptions(factor, names...)
 	tmsOpts := common.Opts{
-		Backend:  fabricx.PlatformName,
+		Backend:  chaguar.PlatformName,
 		CommType: commType,
 		DefaultTMSOpts: common.TMSOpts{
 			TokenSDKDriver:      zkatdlognoghv1.DriverIdentifier,
@@ -324,7 +324,7 @@ func newDLogUpgradeTestSuite(commType fsc.P2PCommunicationType, dlogPrecision in
 	return newSuiteWithP2PLimit(tmsOpts, 64<<20, topology.WithLegacyDLog()), selector
 }
 
-// newSuite returns a suite whose infrastructure runs the topology described by tmsOpts on fabricx.
+// newSuite returns a suite whose infrastructure runs the topology described by tmsOpts on chaguar.
 func newSuite(tmsOpts common.Opts, topologyOpts ...topology.Option) *testSuite {
 	return newSuiteWithP2PLimit(tmsOpts, 0, topologyOpts...)
 }
@@ -345,7 +345,7 @@ func newSuiteWithP2PLimit(tmsOpts common.Opts, maxP2PMsgBytes int, topologyOpts 
 		if integration.WithRaceDetection {
 			i.EnableRaceDetector()
 		}
-		i.RegisterPlatformFactory(fabricx.NewPlatformFactory())
+		i.RegisterPlatformFactory(chaguar.NewPlatformFactory())
 		tokenPlatformFactory := token.NewPlatformFactory(i)
 		i.RegisterPlatformFactory(tokenPlatformFactory)
 		i.Generate()

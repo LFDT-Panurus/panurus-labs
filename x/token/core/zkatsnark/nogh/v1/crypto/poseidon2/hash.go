@@ -11,7 +11,7 @@ import (
 
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
 	gposeidon2 "github.com/consensys/gnark-crypto/ecc/bls12-381/fr/poseidon2"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 var compressPerm = sync.OnceValue(func() *gposeidon2.Permutation {

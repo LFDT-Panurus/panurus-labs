@@ -23,8 +23,8 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/LFDT-Panurus/panurus/token/services/storage/db/kvs"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
-	"github.com/hyperledger-labs/fabric-smart-client/platform/common/utils/collections"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/collections/sets"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 var logger = logging.MustGetLogger()
@@ -92,7 +92,7 @@ func (d *ZkatsnarkPublicParamsGenerator) Generate(tms *topology.TMS, wallets *to
 		if len(wallets.Issuers) == 0 {
 			return nil, errors.Errorf("no issuer wallets provided")
 		}
-		issuersSet := collections.NewSet(tms.Issuers...)
+		issuersSet := sets.New(tms.Issuers...)
 		for _, issuer := range wallets.Issuers {
 			// Build an MSP Identity
 			km, _, err := x509.NewKeyManager(issuer.Path, issuer.Opts, keyStore)

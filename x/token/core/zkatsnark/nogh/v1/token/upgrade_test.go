@@ -11,10 +11,10 @@ import (
 
 	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils"
 	snarktoken "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/token"
 	fabtoken "github.com/LFDT-Panurus/panurus/token/core/fabtoken/v1"
 	"github.com/LFDT-Panurus/panurus/token/core/fabtoken/v1/actions"
-	nbenchmark "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/benchmark"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
@@ -31,9 +31,9 @@ func fabtokenOutput(t *testing.T, owner driver.Identity, typ token2.Type, quanti
 	return raw
 }
 
-func newOwner(t *testing.T) *nbenchmark.Signer {
+func newOwner(t *testing.T) *testutils.Signer {
 	t.Helper()
-	s, err := nbenchmark.NewECDSASigner()
+	s, err := testutils.NewECDSASigner()
 	require.NoError(t, err)
 
 	return s

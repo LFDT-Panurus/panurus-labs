@@ -7,10 +7,12 @@ SPDX-License-Identifier: Apache-2.0
 package custodian
 
 import (
+	"context"
+
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible/views"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
-	dig2 "github.com/hyperledger-labs/fabric-smart-client/platform/common/sdk/dig"
-	"github.com/hyperledger-labs/fabric-smart-client/platform/view/services/view"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
+	dig2 "github.com/hyperledger-labs/fabric-smart-client/platform/view/driver"
+	view "github.com/hyperledger-labs/fabric-smart-client/platform/view/services/viewservice"
 )
 
 type SDK struct {
@@ -21,9 +23,9 @@ func NewFrom(sdk dig2.SDK) *SDK {
 	return &SDK{SDK: sdk}
 }
 
-func (p *SDK) Install() error {
+func (p *SDK) Install(ctx context.Context) error {
 	// get dig from registry, this was installed by the Panurus's sdk
-	if err := p.SDK.Install(); err != nil {
+	if err := p.SDK.Install(ctx); err != nil {
 		return err
 	}
 

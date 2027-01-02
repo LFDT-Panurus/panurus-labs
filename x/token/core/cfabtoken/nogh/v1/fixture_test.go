@@ -19,9 +19,10 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
+	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto/x509test"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/LFDT-Panurus/panurus/token/token"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
 
@@ -69,7 +70,7 @@ type fixture struct {
 	t      *testing.T
 	pp     *setup.PublicParams
 	ppm    *fakePPM
-	root   *crypto.TestCertificate
+	root   *x509test.TestCertificate
 	des    *fakeDes
 	issuer driver.Identity
 }
@@ -78,8 +79,8 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	pp, err := setup.Setup(testPrecision)
 	require.NoError(t, err)
-	root := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("root"), nil)
-	cas, err := crypto.NewOwnerCAs([][]byte{root.PEM}, nil)
+	root := x509test.NewTestCertificate(t, x509test.NewTestCATemplate("root"), nil)
+	cas, err := crypto.NewOwnerCAs([][]byte{root.PEM}, nil, nil)
 	require.NoError(t, err)
 	real, err := cid.NewDeserializer(cas)
 	require.NoError(t, err)
@@ -106,14 +107,14 @@ func (f *fixture) newParty(eid string) *party {
 	return f.partyWith(eid, eid, f.root)
 }
 
-func (f *fixture) partyWith(eid, certEID string, ca *crypto.TestCertificate) *party {
+func (f *fixture) partyWith(eid, certEID string, ca *x509test.TestCertificate) *party {
 	f.t.Helper()
 	r := f.rand()
 	e, err := cid.Commit(eid, r)
 	require.NoError(f.t, err)
 	owner, err := identity.WrapWithType(cid.IdentityType, e)
 	require.NoError(f.t, err)
-	cert := crypto.NewTestCertificate(f.t, crypto.NewTestLeafTemplate(certEID), ca)
+	cert := x509test.NewTestCertificate(f.t, x509test.NewTestLeafTemplate(certEID), ca)
 	ai, err := (&cid.AuditInfo{EID: eid, R: r, Cert: cert.PEM}).Bytes()
 	require.NoError(f.t, err)
 	f.des.ais[string(owner)] = ai

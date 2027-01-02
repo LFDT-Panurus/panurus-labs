@@ -11,7 +11,7 @@ import (
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/cfabtoken/nogh/v1/setup"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 const (
@@ -34,7 +34,7 @@ func SetOwnerCAs(pp *setup.PublicParams, roots, intermediates [][]byte) error {
 	if len(roots) == 0 {
 		return errors.New("no x509 owner roots")
 	}
-	if _, err := crypto.NewOwnerCAs(roots, intermediates); err != nil {
+	if _, err := crypto.NewOwnerCAs(roots, intermediates, nil); err != nil {
 		return errors.Wrap(err, "invalid x509 owner CAs")
 	}
 	if pp.ExtraData == nil {
@@ -63,7 +63,7 @@ func OwnerCAsFromPP(pp *setup.PublicParams) (*crypto.OwnerCAs, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "invalid x509 owner intermediates")
 	}
-	cas, err := crypto.NewOwnerCAs(roots, intermediates)
+	cas, err := crypto.NewOwnerCAs(roots, intermediates, nil)
 	if err != nil {
 		return nil, errors.Wrap(err, "invalid x509 owner CAs")
 	}

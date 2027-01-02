@@ -22,8 +22,8 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
 	"github.com/LFDT-Panurus/panurus/token/services/storage/db/kvs"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
-	"github.com/hyperledger-labs/fabric-smart-client/platform/common/utils/collections"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/collections/sets"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // PublicParamsGenerator generates the cfabtoken public parameters.
@@ -88,7 +88,7 @@ func (g *PublicParamsGenerator) Generate(tms *topology.TMS, wallets *topology.Wa
 		if len(wallets.Issuers) == 0 {
 			return nil, errors.Errorf("no issuer wallets provided")
 		}
-		issuersSet := collections.NewSet(tms.Issuers...)
+		issuersSet := sets.New(tms.Issuers...)
 		for _, issuer := range wallets.Issuers {
 			if !issuersSet.Contains(issuer.ID) {
 				continue

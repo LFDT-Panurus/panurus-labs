@@ -10,31 +10,14 @@ import (
 	"context"
 
 	"github.com/consensys/gnark-crypto/ecc"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/pp"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prepared"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/prover"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/testutils/dlogpp"
-	nbenchmark "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/benchmark"
 	dlogsetup "github.com/LFDT-Panurus/panurus/token/core/zkatdlog/nogh/v1/setup"
-)
-
-// Signer and OwnerIdentity are the generic x509/ECDSA and owner identity
-// helpers shared with the zkatdlog/nogh/v1 benchmark package: they carry no
-// zkatdlog-specific logic, so this package reuses them directly instead of
-// duplicating them.
-type (
-	Signer        = nbenchmark.Signer
-	OwnerIdentity = nbenchmark.OwnerIdentity
-)
-
-// PrepareECDSASigner and NewECDSASigner are re-exported from
-// zkatdlog/nogh/v1/benchmark for the same reason as Signer/OwnerIdentity above.
-var (
-	PrepareECDSASigner = nbenchmark.PrepareECDSASigner
-	NewECDSASigner     = nbenchmark.NewECDSASigner
 )
 
 // SetupConfiguration holds the prepared public parameters and related

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
+	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto/x509test"
 	"github.com/stretchr/testify/require"
 )
 
@@ -91,8 +92,8 @@ func FuzzEIDOpeningDeserialize(f *testing.F) {
 }
 
 func FuzzDeserializerVerifier(f *testing.F) {
-	root := crypto.NewTestCertificate(f, crypto.NewTestCATemplate("root"), nil)
-	cas, err := crypto.NewOwnerCAs([][]byte{root.PEM}, nil)
+	root := x509test.NewTestCertificate(f, x509test.NewTestCATemplate("root"), nil)
+	cas, err := crypto.NewOwnerCAs([][]byte{root.PEM}, nil, nil)
 	require.NoError(f, err)
 	d, err := NewDeserializer(cas)
 	require.NoError(f, err)

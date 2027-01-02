@@ -14,14 +14,14 @@ import (
 
 	putils "github.com/LFDT-Panurus/panurus/token/services/utils"
 
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 	"github.com/stretchr/testify/require"
 
+	benchmark2 "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/internal/benchmark"
+	drivermock "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/internal/drivermock"
 	"github.com/LFDT-Panurus/panurus/token/core/common"
 	"github.com/LFDT-Panurus/panurus/token/driver"
-	drivermock "github.com/LFDT-Panurus/panurus/token/driver/mock"
 	"github.com/LFDT-Panurus/panurus/token/driver/protos-go/v1/request"
-	benchmark2 "github.com/LFDT-Panurus/panurus/token/services/benchmark"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
 
 	mathlib "github.com/IBM/mathlib"

@@ -18,8 +18,8 @@ import (
 	tfabric "github.com/LFDT-Panurus/panurus/integration/nwo/token/fabric"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/fabric/cc"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/api"
+	fscchaguar "github.com/hyperledger-labs/fabric-smart-client/integration/nwo/chaguar"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fabric"
-	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fabricx"
 	"github.com/onsi/gomega"
 )
 
@@ -62,7 +62,7 @@ func (p *PlatformFactory) New(ctx api.Context, t api.Topology, builder api.Build
 	chaguarHandler := tfabric.NewNetworkHandler(tp, builder, chaguarzkatsnark.NewBackend(chaguarBackend))
 	zkatsnark.ConfigureHandler(chaguarHandler, tp, builder)
 	cfabtoken.ConfigureHandler(chaguarHandler, tp, builder)
-	tp.AddNetworkHandler(fabricx.PlatformName, chaguarHandler)
+	tp.AddNetworkHandler(fscchaguar.PlatformName, chaguarHandler)
 
 	tp.AddNetworkHandler(tevm.TopologyName, tevm.NewNetworkHandler(tp, builder))
 

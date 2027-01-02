@@ -11,7 +11,7 @@ import (
 	"math"
 	"math/bits"
 
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // Decoder implements lazer's bounded bitstream decoder (coder_dec_begin_bnd).

@@ -9,7 +9,8 @@ SPDX-License-Identifier: Apache-2.0
 package chaguarzkatsnark
 
 import (
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"context"
+	"errors"
 
 	zkatsnark "github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/driver"
 	fabtoken "github.com/LFDT-Panurus/panurus/token/core/fabtoken/v1/driver"
@@ -20,71 +21,69 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/network/chaguar/pp"
 	"github.com/LFDT-Panurus/panurus/token/services/network/chaguar/tms"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fsc/support/libp2p"
-	common "github.com/hyperledger-labs/fabric-smart-client/platform/common/sdk/dig"
-	digutils "github.com/hyperledger-labs/fabric-smart-client/platform/common/utils/dig"
-	"github.com/hyperledger-labs/fabric-smart-client/platform/fabric/services/state"
-	chaguarsdk "github.com/hyperledger-labs/fabric-smart-client/platform/fabricx/sdk/dig"
-	"github.com/hyperledger-labs/fabric-smart-client/platform/view/services"
+	chaguarsdk "github.com/hyperledger-labs/fabric-smart-client/platform/chaguar/sdk"
+	fabricsdk "github.com/hyperledger-labs/fabric-smart-client/platform/fabric/sdk"
+	"github.com/hyperledger-labs/fabric-smart-client/platform/view/driver"
+	viewsdk "github.com/hyperledger-labs/fabric-smart-client/platform/view/sdk"
 	"go.uber.org/dig"
 )
 
 // SDK wraps the Chaguar SDK and registers the ZKAT-SNARK and fabtoken drivers.
 type SDK struct {
-	common.SDK
+	driver.SDK
 }
 
 // NewSDK returns an SDK built on the passed service registry.
-func NewSDK(registry services.Registry) *SDK {
-	return &SDK{SDK: libp2p.NewFrom(tokensdk.NewFrom(chaguarsdk.NewSDK(registry)))}
+func NewSDK(registry driver.Registry) *SDK {
+	base := viewsdk.Compose(registry, &viewsdk.Module{}, &fabricsdk.Module{}, &chaguarsdk.Module{})
+
+	return &SDK{SDK: viewsdk.Wrap(viewsdk.Wrap(tokensdk.NewFrom(base), libp2p.Module{}), &module{})}
 }
 
-// NewFrom wraps the passed SDK.
-func NewFrom(sdk common.SDK) *SDK {
-	return &SDK{SDK: libp2p.NewFrom(sdk)}
-}
+type module struct{ enabled bool }
 
-// FabricEnabled reports whether the Fabric backend is enabled in the node configuration.
-func (p *SDK) FabricEnabled() bool {
-	return p.ConfigService().GetBool("fabric.enabled")
-}
-
-// Install registers the ZKAT-SNARK and fabtoken token and validator drivers and the Chaguar
-// network services, then installs the wrapped SDK. The fabtoken drivers are needed by the
-// fabtoken to ZKAT-SNARK upgrade scenarios, whose network starts with fabtoken public parameters.
-// The public parameters select the driver in use, so the extra drivers are inert otherwise.
-func (p *SDK) Install() error {
-	if !p.FabricEnabled() {
-		return p.SDK.Install()
+func (m *module) Install(c *dig.Container, cfg driver.ConfigService) error {
+	// The Chaguar token services need the token platform's services, so they need both.
+	m.enabled = cfg.GetBool("fabric.enabled") && cfg.GetBool("token.enabled")
+	if !m.enabled {
+		return nil
 	}
 
-	err := errors.Join(
-		// token drivers
-		sdk.RegisterTokenDriverDependencies(p.Container()),
-		p.Container().Provide(zkatsnark.NewTokenDriver, dig.Group("token-drivers")),
-		p.Container().Provide(zkatsnark.NewValidatorDriver, dig.Group("validator-drivers")),
-		p.Container().Provide(fabtoken.NewTokenDriver, dig.Group("token-drivers")),
-		p.Container().Provide(fabtoken.NewValidatorDriver, dig.Group("validator-drivers")),
-		p.Container().Provide(zkatdlog.NewTokenDriver, dig.Group("token-drivers")),
-		p.Container().Provide(zkatdlog.NewValidatorDriver, dig.Group("validator-drivers")),
+	return provideChaguarZkatSnark(c)
+}
+
+func (m *module) Init(_ context.Context, c *dig.Container) error {
+	if !m.enabled {
+		return nil
+	}
+
+	return initChaguarZkatSnark(c)
+}
+
+func provideChaguarZkatSnark(c *dig.Container) error {
+	return errors.Join(
+		// token drivers: fabtoken and zkatdlog are needed by legacy-token upgrade scenarios;
+		// public parameters select the driver in use, so the extra drivers are inert otherwise.
+		sdk.RegisterTokenDriverDependencies(c),
+		c.Provide(zkatsnark.NewTokenDriver, dig.Group("token-drivers")),
+		c.Provide(zkatsnark.NewValidatorDriver, dig.Group("validator-drivers")),
+		c.Provide(fabtoken.NewTokenDriver, dig.Group("token-drivers")),
+		c.Provide(fabtoken.NewValidatorDriver, dig.Group("validator-drivers")),
+		c.Provide(zkatdlog.NewTokenDriver, dig.Group("token-drivers")),
+		c.Provide(zkatdlog.NewValidatorDriver, dig.Group("validator-drivers")),
 
 		// Chaguar
-		p.Container().Provide(chaguar.NewDriver, dig.Group("network-drivers")),
-		p.Container().Provide(tms.NewSubmitterFromFNS, dig.As(new(tms.Submitter))),
-		p.Container().Provide(tms.NewTMSDeployerService, dig.As(new(tms.DeployerService))),
-		p.Container().Provide(pp.NewPublicParametersService),
-		p.Container().Provide(digutils.Identity[*pp.PublicParametersService](), dig.As(new(pp.Loader))),
+		c.Provide(chaguar.NewDriver, dig.Group("network-drivers")),
+		c.Provide(tms.NewSubmitterFromFNS, dig.As(new(tms.Submitter))),
+		c.Provide(tms.NewTMSDeployerService, dig.As(new(tms.DeployerService))),
+		c.Provide(pp.NewPublicParametersService),
+		c.Provide(viewsdk.Identity[*pp.PublicParametersService](), dig.As(new(pp.Loader))),
 	)
-	if err != nil {
-		return err
-	}
+}
 
-	if err := p.SDK.Install(); err != nil {
-		return err
-	}
-
+func initChaguarZkatSnark(c *dig.Container) error {
 	return errors.Join(
-		digutils.Register[state.VaultService](p.Container()),
-		digutils.Register[tms.DeployerService](p.Container()),
-		digutils.Register[pp.Loader](p.Container()),
+		viewsdk.Register[tms.DeployerService](c),
+		viewsdk.Register[pp.Loader](c),
 	)
 }

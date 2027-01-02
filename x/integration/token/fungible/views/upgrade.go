@@ -14,10 +14,10 @@ import (
 	"github.com/LFDT-Panurus/panurus/token/services/tokens"
 	"github.com/LFDT-Panurus/panurus/token/services/ttx"
 	token2 "github.com/LFDT-Panurus/panurus/token/token"
-	"github.com/hyperledger-labs/fabric-smart-client/platform/common/utils/assert"
-	"github.com/hyperledger-labs/fabric-smart-client/platform/common/utils/collections"
+	"github.com/hyperledger-labs/fabric-smart-client/integration/assert"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/collections/iterators"
+	"github.com/hyperledger-labs/fabric-smart-client/platform/view"
 	"github.com/hyperledger-labs/fabric-smart-client/platform/view/services/id"
-	"github.com/hyperledger-labs/fabric-smart-client/platform/view/view"
 )
 
 type TokensUpgrade struct {
@@ -52,7 +52,7 @@ func (i *TokensUpgradeInitiatorView) Call(context view.Context) (any, error) {
 	assert.NotNil(tokens, "failed getting tokens")
 	it, err := tokens.UnsupportedTokensIteratorBy(context.Context(), w.ID(), i.TokenType)
 	assert.NoError(err, "failed getting tokens iterator")
-	unspendableTokens, err := collections.ReadAll(it)
+	unspendableTokens, err := iterators.ReadAllValues(it)
 	assert.NoError(err, "failed getting tokens")
 
 	// Then, the initiator sends a upgrade request to the issuer.
@@ -162,7 +162,7 @@ func (p *TokensUpgradeResponderView) Call(context view.Context) (any, error) {
 		} else {
 			auditorID = p.Auditor
 		}
-		idProvider, err := id.GetProvider(context)
+		idProvider, err := id.GetService(context)
 		assert.NoError(err, "failed getting id provider")
 		auditor := idProvider.Identity(auditorID)
 		if !upgradeRequest.NotAnonymous {

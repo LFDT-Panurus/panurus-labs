@@ -12,7 +12,7 @@ import (
 	"math/bits"
 	"runtime"
 
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 // DCompressMakeGhint computes the compression hint polynomial for z and r under

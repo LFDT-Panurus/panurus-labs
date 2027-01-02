@@ -29,10 +29,11 @@ import (
 	idemixcrypto "github.com/LFDT-Panurus/panurus/token/services/identity/idemix/crypto"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto"
+	"github.com/LFDT-Panurus/panurus/token/services/identity/x509/crypto/x509test"
 	"github.com/LFDT-Panurus/panurus/token/services/logging"
 	"github.com/LFDT-Panurus/panurus/token/services/utils"
 	"github.com/LFDT-Panurus/panurus/token/token"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -45,9 +46,9 @@ type x509Party struct {
 	signer driver.Signer
 }
 
-func newX509Party(t *testing.T, eid string, ca *crypto.TestCertificate) *x509Party {
+func newX509Party(t *testing.T, eid string, ca *x509test.TestCertificate) *x509Party {
 	t.Helper()
-	cert := crypto.NewTestCertificate(t, crypto.NewTestLeafTemplate(eid), ca)
+	cert := x509test.NewTestCertificate(t, x509test.NewTestLeafTemplate(eid), ca)
 	owner, err := identity.WrapWithType(x509.IdentityType, cert.PEM)
 	require.NoError(t, err)
 	rh, err := crypto.GetRevocationHandle(cert.PEM)
@@ -161,8 +162,8 @@ func (d *realDesFixture) GetAuditInfo(_ context.Context, id driver.Identity, _ d
 }
 
 func TestTokensServiceLegacyFormatsAndDeobfuscate(t *testing.T) {
-	root := crypto.NewTestCertificate(t, crypto.NewTestCATemplate("root"), nil)
-	cas, err := crypto.NewOwnerCAs([][]byte{root.PEM}, nil)
+	root := x509test.NewTestCertificate(t, x509test.NewTestCATemplate("root"), nil)
+	cas, err := crypto.NewOwnerCAs([][]byte{root.PEM}, nil, nil)
 	require.NoError(t, err)
 
 	dlogPP64, err := dlogsetup.Setup(64, newTestIdemixIPK(t, mathlib.BN254), mathlib.BN254)
@@ -266,7 +267,7 @@ func TestInPlaceTransferWithLegacyFabtokenAndCommInputs(t *testing.T) {
 			f.pp.AddIssuer(issuerX509.owner)
 			f.issuer = issuerX509.owner
 
-			cas, err := crypto.NewOwnerCAs([][]byte{f.root.PEM}, nil)
+			cas, err := crypto.NewOwnerCAs([][]byte{f.root.PEM}, nil, nil)
 			require.NoError(t, err)
 			realDes, err := cdriver.NewDeserializer(f.pp, cas)
 			require.NoError(t, err)
@@ -409,7 +410,7 @@ func TestIssuerMediatedUpgradeFabtokenAndComm(t *testing.T) {
 	issuerX509 := newX509Party(t, "issuer", f.root)
 	f.pp.AddIssuer(issuerX509.owner)
 
-	cas, err := crypto.NewOwnerCAs([][]byte{f.root.PEM}, nil)
+	cas, err := crypto.NewOwnerCAs([][]byte{f.root.PEM}, nil, nil)
 	require.NoError(t, err)
 	realDes, err := cdriver.NewDeserializer(f.pp, cas)
 	require.NoError(t, err)

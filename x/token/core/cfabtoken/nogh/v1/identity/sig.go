@@ -12,7 +12,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/token/services/tokens/core/hashcomm"
 	"github.com/LFDT-Panurus/panurus/token/driver"
 	"github.com/LFDT-Panurus/panurus/token/services/identity/marshal"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 )
 
 const (

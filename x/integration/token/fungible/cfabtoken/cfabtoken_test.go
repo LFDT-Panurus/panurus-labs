@@ -29,10 +29,10 @@ import (
 	token2 "github.com/LFDT-Panurus/panurus/integration/token"
 	"github.com/LFDT-Panurus/panurus/integration/token/common"
 	"github.com/hyperledger-labs/fabric-smart-client/integration"
-	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fabricx"
+	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/chaguar"
 	"github.com/hyperledger-labs/fabric-smart-client/integration/nwo/fsc"
-	"github.com/hyperledger-labs/fabric-smart-client/node"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
+	node "github.com/hyperledger-labs/fabric-smart-client/platform/view/driver"
 	. "github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 )
@@ -222,7 +222,7 @@ func (s *testSuite) TearDown() {
 func newTestSuite(commType fsc.P2PCommunicationType, mask int, factor int, tokenSelector string, names ...string) (*testSuite, *token2.ReplicaSelector) {
 	opts, selector := token2.NewReplicationOptions(factor, names...)
 	tmsOpts := common.Opts{
-		Backend:  fabricx.PlatformName, // select fabricx platform for NWO
+		Backend:  chaguar.PlatformName, // select fabricx platform for NWO
 		CommType: commType,
 		DefaultTMSOpts: common.TMSOpts{
 			TokenSDKDriver: cfabtokenv1.DriverIdentifier,
@@ -249,7 +249,7 @@ func newTestSuite(commType fsc.P2PCommunicationType, mask int, factor int, token
 func newUpgradeTestSuite(commType fsc.P2PCommunicationType, legacyDriver string, legacyPrecision int, factor int, names ...string) (*testSuite, *token2.ReplicaSelector) {
 	opts, selector := token2.NewReplicationOptions(factor, names...)
 	tmsOpts := common.Opts{
-		Backend:  fabricx.PlatformName, // select fabricx platform for NWO
+		Backend:  chaguar.PlatformName, // select fabricx platform for NWO
 		CommType: commType,
 		DefaultTMSOpts: common.TMSOpts{
 			TokenSDKDriver:      legacyDriver,
@@ -285,7 +285,7 @@ func newSuite(tmsOpts common.Opts) *testSuite {
 		if integration.WithRaceDetection {
 			i.EnableRaceDetector()
 		}
-		i.RegisterPlatformFactory(fabricx.NewPlatformFactory())
+		i.RegisterPlatformFactory(chaguar.NewPlatformFactory())
 		tokenPlatformFactory := token.NewPlatformFactory(i)
 		i.RegisterPlatformFactory(tokenPlatformFactory)
 		i.Generate()

@@ -30,7 +30,7 @@ import (
 	bls12381mimc "github.com/consensys/gnark-crypto/ecc/bls12-381/fr/mimc"
 	bn254fr "github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	bn254mimc "github.com/consensys/gnark-crypto/ecc/bn254/fr/mimc"
-	"github.com/hyperledger-labs/fabric-smart-client/pkg/utils/errors"
+	"github.com/hyperledger-labs/fabric-smart-client/pkg/errors"
 	"golang.org/x/crypto/sha3"
 
 	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/crypto/edwards"
