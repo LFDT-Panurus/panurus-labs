@@ -111,16 +111,27 @@ func newSaltedLeafBaseWords(seed [32]byte) saltedLeafBaseWords {
 	return b
 }
 
-// hashSaltedLeaves16 derives 16 per-leaf salts and hashes 16 consecutive salted leaves
-// [baseLeafIdx, baseLeafIdx+16) in parallel using 16-way SoA SHA-256 compression.
-// data must have length >= 16 * leafSize.
-func hashSaltedLeaves16(dst *[16][32]byte, base *saltedLeafBaseWords, baseLeafIdx uint64, data []field.B128, leafSize int) {
-	var saltStates [8][16]uint32
-	var blk [16][16]uint32
-	defer func() {
-		clear(saltStates[:])
-		clear(blk[:])
-	}()
+// saltedLeafScratch holds reusable stack-allocated SoA buffers across all 16-leaf chunks of a
+// tree so CommitSalted wipes once via a single defer instead of 4096 per-chunk defers.
+type saltedLeafScratch struct {
+	saltStates [8][16]uint32
+	leafStates [8][16]uint32
+	blk        [16][16]uint32
+}
+
+func (s *saltedLeafScratch) wipe() {
+	clear(s.saltStates[:])
+	clear(s.leafStates[:])
+	clear(s.blk[:])
+}
+
+// hashSaltedLeaves16WithScratch derives 16 per-leaf salts and hashes 16 consecutive salted leaves
+// [baseLeafIdx, baseLeafIdx+16) in parallel using 16-way SoA SHA-256 compression and caller-owned
+// scratch buffers. data must have length >= 16 * leafSize.
+func hashSaltedLeaves16WithScratch(dst *[16][32]byte, base *saltedLeafBaseWords, sc *saltedLeafScratch, baseLeafIdx uint64, data []field.B128, leafSize int) {
+	saltStates := &sc.saltStates
+	leafStates := &sc.leafStates
+	blk := &sc.blk
 
 	// 1. DeriveLeafSalt Block 0 for all 16 lanes.
 	for w := range 8 {
@@ -147,19 +158,14 @@ func hashSaltedLeaves16(dst *[16][32]byte, base *saltedLeafBaseWords, baseLeafId
 			(uint32(byte(idx>>56)) << 8) |
 			0x80
 	}
-	hash.CompressBlocks16SoA(&saltStates, &blk)
+	hash.CompressBlocks16SoA(saltStates, blk)
 
-	// 2. DeriveLeafSalt Block 1: 15 zero words + 63*8 = 504 bit length.
-	clear(blk[:15])
-	for lane := range 16 {
-		blk[15][lane] = 63 * 8
-	}
-	hash.CompressBlocks16SoA(&saltStates, &blk)
+	// 2. DeriveLeafSalt Block 1: constant 63-byte FIPS 180-4 padding block (precomputed K+W).
+	hash.CompressPad504Block16SoA(saltStates)
 
 	// 3. HashSaltedLeaf for all 16 lanes.
 	// Note: saltStates[0..7][lane] are already the exact big-endian uint32 words of the
 	// serialized 32-byte salt [salt0, salt1] because BE32(LE64(BE32(s0)||BE32(s1))) == (s0, s1).
-	var leafStates [8][16]uint32
 	for w := range 8 {
 		iv := hash.SHA256StdIV[w]
 		for lane := range 16 {
@@ -178,7 +184,7 @@ func hashSaltedLeaves16(dst *[16][32]byte, base *saltedLeafBaseWords, baseLeafId
 		}
 		pos += 4
 		if pos == 16 {
-			hash.CompressBlocks16SoA(&leafStates, &blk)
+			hash.CompressBlocks16SoA(leafStates, blk)
 			pos = 0
 		}
 	}
@@ -197,6 +203,6 @@ func hashSaltedLeaves16(dst *[16][32]byte, base *saltedLeafBaseWords, baseLeafId
 		blk[14][lane] = hiBits
 		blk[15][lane] = loBits
 	}
-	hash.CompressBlocks16SoA(&leafStates, &blk)
-	hash.StoreDigest16BE(dst, &leafStates)
+	hash.CompressBlocks16SoA(leafStates, blk)
+	hash.StoreDigest16BE(dst, leafStates)
 }

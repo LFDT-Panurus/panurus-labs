@@ -349,7 +349,8 @@ func (c *WiringEvalClaim) CheckNative(ch Channel) error {
 	colInnerPt = append(colInnerPt, opBatch[0], opBatch[1])
 	colInnerPt = append(colInnerPt, rSI...)
 	colInnerPt = append(colInnerPt, rVI...)
-	tColInner := fri.EqIndPartialEval(colInnerPt) // 2048 entries
+	tColInner := fri.EqIndPartialEvalPooled(colInnerPt) // 2048 entries
+	defer field.PutB128Buf(tColInner)
 	colHiScale := field.One.Add(opBatch[2]).Mul(field.One.Add(opBatch[3]))
 	for i := range tColInner {
 		tColInner[i] = tColInner[i].Mul(colHiScale)
@@ -358,10 +359,13 @@ func (c *WiringEvalClaim) CheckNative(ch Channel) error {
 	outerPt := make([]field.B128, 0, 9)
 	outerPt = append(outerPt, rSO...)
 	outerPt = append(outerPt, rVO...)
-	tOuter := fri.EqIndPartialEval(outerPt) // 512 entries
+	tOuter := fri.EqIndPartialEvalPooled(outerPt) // 512 entries
+	defer field.PutB128Buf(tOuter)
 
-	tRY := fri.EqIndPartialEval(rY)
-	tRX := fri.EqIndPartialEval(rX)
+	tRY := fri.EqIndPartialEvalPooled(rY)
+	defer field.PutB128Buf(tRY)
+	tRX := fri.EqIndPartialEvalPooled(rX)
+	defer field.PutB128Buf(tRX)
 
 	// Precompute tTerm[u] = tColInner[ci(u)] * tOuter[out(u)] for only the unique termBits
 	// actually present in the constraint system (~50-150 entries vs. tens of thousands of terms).
@@ -381,6 +385,26 @@ func (c *WiringEvalClaim) CheckNative(ch Channel) error {
 		return errors.New("binius64/inner: native shift wiring MLE evaluation mismatch")
 	}
 	return nil
+}
+
+// accumulateWiringPlanHY computes dst[y] ^= sum_{(x, termID) touching y} rXTensor[x] * tTerm[termID]
+// using the Setup-time pre-grouped (x, termID, y) plan (1 mul per unique (x, termID)).
+func accumulateWiringPlanHY(dst []field.B128, plan *wiringPlan, tTerm, rXTensor []field.B128) {
+	gStart := uint32(0)
+	yStart := uint32(0)
+	for _, xg := range plan.xGroups {
+		rx := rXTensor[xg.x]
+		for g := gStart; g < xg.grpEnd; g++ {
+			grp := plan.groups[g]
+			w := rx.Mul(tTerm[grp.termID])
+			for yIdx := yStart; yIdx < grp.yEnd; yIdx++ {
+				y := plan.ys[yIdx]
+				dst[y] = dst[y].Add(w)
+			}
+			yStart = grp.yEnd
+		}
+		gStart = xg.grpEnd
+	}
 }
 
 // evalWiringPlan evaluates sum_{x, termID, y} tRX[x] * tTerm[termID] * tRY[y] using the

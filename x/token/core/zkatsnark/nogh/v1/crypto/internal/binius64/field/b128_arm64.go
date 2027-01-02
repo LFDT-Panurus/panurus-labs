@@ -94,6 +94,10 @@ func foldInterleaved(dst, src []B128, r B128) {
 	foldInterleavedGeneric(dst, src, r)
 }
 
+func sumcheckDeg3Rerand(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi []B128) (B128, B128, B128) {
+	return sumcheckDeg3RerandGeneric(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi)
+}
+
 //go:noescape
 func mulB128Asm(a, b B128) B128
 

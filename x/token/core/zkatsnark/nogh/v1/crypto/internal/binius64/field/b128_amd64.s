@@ -894,3 +894,148 @@ tloop:
 	JNZ	tloop
 done:
 	RET
+
+// func sumcheckDeg3RerandAVX512(res *[3]B128, ptrs *[8]*B128, n int)
+// ptrs = [eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi].
+TEXT ·sumcheckDeg3RerandAVX512(SB), NOSPLIT, $0-24
+	MOVQ	res+0(FP), R10
+	MOVQ	ptrs+8(FP), R11
+	MOVQ	n+16(FP), CX
+
+	MOVQ	0(R11), R12   // eqLo
+	MOVQ	8(R11), R13   // eqHi
+	MOVQ	16(R11), DI   // aLo
+	MOVQ	24(R11), SI   // aHi
+	MOVQ	32(R11), DX   // bLo
+	MOVQ	40(R11), BX   // bHi
+	MOVQ	48(R11), R14  // cLo
+	MOVQ	56(R11), R15  // cHi
+
+	VPXORQ	Z8, Z8, Z8
+	VPXORQ	Z9, Z9, Z9
+	VPXORQ	Z10, Z10, Z10
+	MOVQ	$0x87, AX
+	VPBROADCASTQ AX, Z15
+
+	XORQ	R8, R8        // byte offset
+	MOVQ	CX, R9
+	SHRQ	$2, R9
+	JZ	reduce
+loop4:
+	VMOVDQU64 (DI)(R8*1), Z16     // a0
+	VMOVDQU64 (SI)(R8*1), Z17
+	VPXORQ	Z16, Z17, Z17         // da = a1 ^ a0
+	VMOVDQU64 (DX)(R8*1), Z18     // b0
+	VMOVDQU64 (BX)(R8*1), Z19
+	VPXORQ	Z18, Z19, Z19         // db = b1 ^ b0
+	VMOVDQU64 (R14)(R8*1), Z20    // cc0
+	VMOVDQU64 (R15)(R8*1), Z21
+	VPXORQ	Z20, Z21, Z21         // dc = cc1 ^ cc0
+
+	// q0 = a0*b0 ^ cc0
+	MUL_B128_ZMM(Z16, Z18, Z22, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z20, Z22, Z22
+
+	// q1 = a0*db ^ da*b0 ^ dc
+	MUL_B128_ZMM(Z16, Z19, Z23, Z3, Z4, Z5, Z6, Z15)
+	MUL_B128_ZMM(Z17, Z18, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z23, Z23
+	VPXORQ	Z21, Z23, Z23
+
+	// q2 = da*db
+	MUL_B128_ZMM(Z17, Z19, Z24, Z3, Z4, Z5, Z6, Z15)
+
+	// e0, de = e1 ^ e0
+	VMOVDQU64 (R12)(R8*1), Z16
+	VMOVDQU64 (R13)(R8*1), Z17
+	VPXORQ	Z16, Z17, Z17
+
+	// c0 ^= e0*q0
+	MUL_B128_ZMM(Z16, Z22, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z8, Z8
+
+	// c1 ^= e0*q1 ^ de*q0
+	MUL_B128_ZMM(Z16, Z23, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z9, Z9
+	MUL_B128_ZMM(Z17, Z22, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z9, Z9
+
+	// c2 ^= e0*q2 ^ de*q1
+	MUL_B128_ZMM(Z16, Z24, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z10, Z10
+	MUL_B128_ZMM(Z17, Z23, Z2, Z3, Z4, Z5, Z6, Z15)
+	VPXORQ	Z2, Z10, Z10
+
+	ADDQ	$64, R8
+	DECQ	R9
+	JNZ	loop4
+
+reduce:
+	VEXTRACTI64X4 $1, Z8, Y0
+	VPXORQ	Y0, Y8, Y8
+	VEXTRACTI128 $1, Y8, X0
+	VPXORQ	X0, X8, X8
+
+	VEXTRACTI64X4 $1, Z9, Y0
+	VPXORQ	Y0, Y9, Y9
+	VEXTRACTI128 $1, Y9, X0
+	VPXORQ	X0, X9, X9
+
+	VEXTRACTI64X4 $1, Z10, Y0
+	VPXORQ	Y0, Y10, Y10
+	VEXTRACTI128 $1, Y10, X0
+	VPXORQ	X0, X10, X10
+
+	VZEROUPPER
+	ANDQ	$3, CX
+	JZ	done
+	MOVQ	$0x87, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ X15, X15
+tloop:
+	MOVOU	(DI)(R8*1), X0      // a0
+	MOVOU	(SI)(R8*1), X1
+	PXOR	X0, X1              // da
+	MOVOU	(DX)(R8*1), X11     // b0
+	MOVOU	(BX)(R8*1), X12
+	PXOR	X11, X12            // db
+	// q0 = a0*b0 ^ cc0 -> X13
+	MUL_B128(X0, X11, X13, X3, X4, X5, X6, X15)
+	MOVOU	(R14)(R8*1), X2
+	PXOR	X2, X13
+	// q1 = a0*db ^ da*b0 ^ dc -> X14
+	MUL_B128(X0, X12, X14, X3, X4, X5, X6, X15)
+	MUL_B128(X1, X11, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X14
+	MOVOU	(R14)(R8*1), X2
+	MOVOU	(R15)(R8*1), X7
+	PXOR	X2, X7
+	PXOR	X7, X14
+	// q2 = da*db -> X7
+	MUL_B128(X1, X12, X7, X3, X4, X5, X6, X15)
+	// e0 -> X0, de -> X1
+	MOVOU	(R12)(R8*1), X0
+	MOVOU	(R13)(R8*1), X1
+	PXOR	X0, X1
+	// c0 ^= e0*q0
+	MUL_B128(X0, X13, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X8
+	// c1 ^= e0*q1 ^ de*q0
+	MUL_B128(X0, X14, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X9
+	MUL_B128(X1, X13, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X9
+	// c2 ^= e0*q2 ^ de*q1
+	MUL_B128(X0, X7, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X10
+	MUL_B128(X1, X14, X2, X3, X4, X5, X6, X15)
+	PXOR	X2, X10
+
+	ADDQ	$16, R8
+	DECQ	CX
+	JNZ	tloop
+done:
+	MOVOU	X8, 0(R10)
+	MOVOU	X9, 16(R10)
+	MOVOU	X10, 32(R10)
+	RET

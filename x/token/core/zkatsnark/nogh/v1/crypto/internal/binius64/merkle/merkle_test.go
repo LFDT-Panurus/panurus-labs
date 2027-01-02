@@ -103,7 +103,9 @@ func TestHashSaltedLeaves16Parity(t *testing.T) {
 		}
 		for _, baseIdx := range []uint64{0, 16, 0x01020304050607F0} {
 			var got [16][32]byte
-			hashSaltedLeaves16(&got, &base, baseIdx, data, leafSize)
+			var sc saltedLeafScratch
+			hashSaltedLeaves16WithScratch(&got, &base, &sc, baseIdx, data, leafSize)
+			sc.wipe()
 			for lane := range 16 {
 				salt := DeriveLeafSalt(seed, baseIdx+uint64(lane))
 				want := HashSaltedLeaf(salt, data[lane*leafSize:(lane+1)*leafSize])

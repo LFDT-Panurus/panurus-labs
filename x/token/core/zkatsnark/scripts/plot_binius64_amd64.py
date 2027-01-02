@@ -284,10 +284,10 @@ def main() -> None:
     args = ap.parse_args()
 
     prover_specs = [
-        ("Binius64+1 r3 (sha256-binius, rate=1/2, AVX512-Fused+Pool)", "binius64-r3-sapphire-rapids/prover_sha256-binius_binius64_rate1.txt", "#d62728", "o", "-", 2.8),
-        ("Binius64+1 r3 (sha256-binius, rate=1/4, AVX512-Fused+Pool)", "binius64-r3-sapphire-rapids/prover_sha256-binius_binius64_rate2.txt", "#ff7f0e", "s", "-", 2.6),
-        ("Binius64+1 r3 (sha256-binius, rate=1/8 default)", "binius64-r3-sapphire-rapids/prover_sha256-binius_binius64_rate3.txt", "#9467bd", "^", "-", 2.6),
-        ("Binius64+1 r2 (sha256-binius, rate=1/2)", "binius64-r2-sapphire-rapids/prover_sha256-binius_binius64_rate1.txt", "#d62728", "o", ":", 1.5),
+        ("Binius64+1 r4 (sha256-binius, rate=1/2, Deg3+LUT8+CTR)", "binius64-r4-sapphire-rapids/prover_sha256-binius_binius64_rate1.txt", "#d62728", "o", "-", 2.8),
+        ("Binius64+1 r4 (sha256-binius, rate=1/4, Deg3+LUT8+CTR)", "binius64-r4-sapphire-rapids/prover_sha256-binius_binius64_rate2.txt", "#ff7f0e", "s", "-", 2.6),
+        ("Binius64+1 r4 (sha256-binius, rate=1/8 default)", "binius64-r4-sapphire-rapids/prover_sha256-binius_binius64_rate3.txt", "#9467bd", "^", "-", 2.6),
+        ("Binius64+1 r3 (sha256-binius, rate=1/2)", "binius64-r3-sapphire-rapids/prover_sha256-binius_binius64_rate1.txt", "#d62728", "o", ":", 1.5),
         ("Binius64+1 r0 (sha256-binius, rate=1/8 baseline)", "binius64-r0-sapphire-rapids/prover_sha256-binius_binius64_rate3.txt", "#9467bd", "^", ":", 1.5),
         ("HyperPlonk r24 PQ (sha256-compact, rate=1/2)", "amd64-ifma52-r24-pqidemix-sapphire-rapids/prover_sha256-compact_johnson_rate1.txt", "#00a86b", "P", "--", 2.0),
         ("HyperPlonk r24 PQ (sha256-compact, rate=1/4)", "amd64-ifma52-r24-pqidemix-sapphire-rapids/prover_sha256-compact_johnson_rate2.txt", "#1f77b4", "D", "--", 2.0),
@@ -301,9 +301,9 @@ def main() -> None:
             prover_loaded.append((label, d, color, marker, ls, lw))
 
     verifier_specs = [
-        ("Binius64+1 r3 (sha256-binius, rate=1/8 default, pre-grouped)", "binius64-r3-sapphire-rapids/verifier_sha256-binius_binius64_rate3.txt", "#9467bd", "^", "-", 2.8),
-        ("Binius64+1 r3 (sha256-binius, rate=1/4, pre-grouped)", "binius64-r3-sapphire-rapids/verifier_sha256-binius_binius64_rate2.txt", "#ff7f0e", "s", "-", 2.4),
-        ("Binius64+1 r2 (sha256-binius, rate=1/8)", "binius64-r2-sapphire-rapids/verifier_sha256-binius_binius64_rate3.txt", "#9467bd", "^", ":", 1.5),
+        ("Binius64+1 r4 (sha256-binius, rate=1/8 default, pooled)", "binius64-r4-sapphire-rapids/verifier_sha256-binius_binius64_rate3.txt", "#9467bd", "^", "-", 2.8),
+        ("Binius64+1 r4 (sha256-binius, rate=1/4, pooled)", "binius64-r4-sapphire-rapids/verifier_sha256-binius_binius64_rate2.txt", "#ff7f0e", "s", "-", 2.4),
+        ("Binius64+1 r3 (sha256-binius, rate=1/8)", "binius64-r3-sapphire-rapids/verifier_sha256-binius_binius64_rate3.txt", "#9467bd", "^", ":", 1.5),
         ("Binius64+1 r0 (sha256-binius, rate=1/8 baseline)", "binius64-r0-sapphire-rapids/verifier_sha256-binius_binius64_rate3.txt", "#7f7f7f", "x", ":", 1.4),
         ("HyperPlonk r25 PQ (sha256-compact, rate=1/4)", "amd64-ifma52-r25-pqidemix-opt-sapphire-rapids/verifier_sha256-compact_johnson_rate2.txt", "#00a86b", "*", "--", 2.2),
         ("HyperPlonk r25 PQ (sha256-full, rate=1/4)", "sha256-full-r25-pqidemix-opt-sapphire-rapids/verifier_sha256_johnson_rate2.txt", "#1f77b4", "D", "-.", 2.1),
@@ -319,13 +319,13 @@ def main() -> None:
 
     plot_2x2_prover(
         prover_loaded,
-        "ZKAT-SNARK Prover Scaling: Pure-Go Binius64+1 (r0 → r2 → r3) vs. HyperPlonk+WHIR (r24 PQ)\n"
+        "ZKAT-SNARK Prover Scaling: Pure-Go Binius64+1 (r0 → r3 → r4) vs. HyperPlonk+WHIR (r24 PQ)\n"
         "Intel Xeon Sapphire Rapids (32 vCPUs / 16 cores, linux/amd64) | 2-in / 2-out Transfer, 64-bit, pqidemix, 30s/step (unprofiled)",
         os.path.join(args.out_dir, "zkatsnark-amd64-binius64-prover-w-scaling.png"),
     )
     plot_1x3_verifier(
         verifier_loaded,
-        "ZKAT-SNARK Validator Scaling: Pure-Go Binius64+1 (r0 → r2 → r3) vs. HyperPlonk+WHIR (r25 PQ)\n"
+        "ZKAT-SNARK Validator Scaling: Pure-Go Binius64+1 (r0 → r3 → r4) vs. HyperPlonk+WHIR (r25 PQ)\n"
         "Intel Xeon Sapphire Rapids (32 vCPUs / 16 cores, linux/amd64) | 2-in / 2-out Transfer, 64-bit, pqidemix, 30s/step (unprofiled)",
         os.path.join(args.out_dir, "zkatsnark-amd64-binius64-verifier-w-scaling.png"),
     )

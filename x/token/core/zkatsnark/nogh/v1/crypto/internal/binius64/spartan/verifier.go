@@ -383,13 +383,16 @@ func (v *ZKVerifier) Verify(inout []uint64, proofBytes []byte) error {
 	}
 
 	// 3. Initialize ZKWrappedVerifierChannel (precommit oracle is 1st of Round 0).
-	public := make([]field.B128, v.Outer.NPublic)
+	public := field.GetB128Buf(v.Outer.NPublic)
+	defer field.PutB128Buf(public)
 	copy(public, v.Outer.Constants)
+	derivedBuf := field.GetB128Buf(len(v.Outer.DerivedToPub))
+	defer field.PutB128Buf(derivedBuf)
 	wc := &wrappedChannel{
 		v:           v,
 		vt:          vt,
 		public:      public,
-		derivedVals: make([]field.B128, 0, len(v.Outer.DerivedToPub)),
+		derivedVals: derivedBuf[:0],
 		relations:   make([]queuedRelation, 0, 4),
 	}
 
@@ -465,7 +468,8 @@ func (v *ZKVerifier) Verify(inout []uint64, proofBytes []byte) error {
 	lambda := vt.SampleB128()
 	lambdaSq := lambda.Square()
 	batchedSum := abc[0].Add(lambda.Mul(abc[1])).Add(lambdaSq.Mul(abc[2]))
-	rXTensor := fri.EqIndPartialEval(rX)
+	rXTensor := fri.EqIndPartialEvalPooled(rX)
+	defer field.PutB128Buf(rXTensor)
 
 	// Public segment wiring MLE evaluation (factor w = rXTensor[i] outside inner sums).
 	var pubA, pubB, pubC field.B128
@@ -507,7 +511,8 @@ func (v *ZKVerifier) Verify(inout []uint64, proofBytes []byte) error {
 
 	makeSegmentTransparent := func(seg WitnessSegment) inner.TransparentEval {
 		return func(rY []field.B128) (field.B128, error) {
-			rYTensor := fri.EqIndPartialEval(rY)
+			rYTensor := fri.EqIndPartialEvalPooled(rY)
+			defer field.PutB128Buf(rYTensor)
 			var sA, sB, sC field.B128
 			for i, mc := range v.Outer.MulConstraints {
 				w := rXTensor[i]

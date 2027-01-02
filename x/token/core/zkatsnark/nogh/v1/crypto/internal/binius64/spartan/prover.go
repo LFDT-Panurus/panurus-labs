@@ -4,6 +4,8 @@
 package spartan
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/binary"
 	"io"
@@ -155,15 +157,15 @@ func (c *wrappedProverChannel) commitRound(round int, constituents [][]field.B12
 	}
 	cw, err := fri.EncodeMasked(c.v.NTTDomain, msg, mask, c.v.LogInvRate)
 	if err != nil {
-		clear(msg)
-		clear(mask)
+		field.PutB128Buf(msg)
+		field.PutB128Buf(mask)
 		return err
 	}
 	leafSize := 1 << uint(c.v.FRIParams.InputOracles[round].LogBatchSize())
 	tree, root, err := merkle.CommitSalted(cw, leafSize, c.rng)
 	if err != nil {
-		clear(msg)
-		clear(mask)
+		field.PutB128Buf(msg)
+		field.PutB128Buf(mask)
 		field.PutB128Buf(cw)
 		return err
 	}
@@ -177,8 +179,14 @@ func (c *wrappedProverChannel) commitRound(round int, constituents [][]field.B12
 
 func (c *wrappedProverChannel) wipeRounds() {
 	for r := range 2 {
-		clear(c.roundMsgs[r])
-		clear(c.roundMasks[r])
+		if c.roundMsgs[r] != nil {
+			field.PutB128Buf(c.roundMsgs[r])
+			c.roundMsgs[r] = nil
+		}
+		if c.roundMasks[r] != nil {
+			field.PutB128Buf(c.roundMasks[r])
+			c.roundMasks[r] = nil
+		}
 		if c.roundCodewords[r] != nil {
 			field.PutB128Buf(c.roundCodewords[r])
 			c.roundCodewords[r] = nil
@@ -582,12 +590,52 @@ func proveOuterMulcheck(
 	return abc, maskEvalOut, rX
 }
 
+// aesZeroBuf is a read-only zero buffer used as CTR plaintext input for aesCTRRNG.
+var aesZeroBuf [1024]byte
+
+// aesCTRRNG is a per-proof AES-256-CTR CSPRNG seeded once from crypto/rand.Reader so
+// Prove makes a single getrandom() syscall per proof while preserving IND-CPA randomness.
+type aesCTRRNG struct {
+	stream cipher.Stream
+}
+
+func newAESCTRRNG() (*aesCTRRNG, func(), error) {
+	var seed [48]byte // 32-byte AES-256 key + 16-byte IV
+	if _, err := io.ReadFull(rand.Reader, seed[:]); err != nil {
+		clear(seed[:])
+		return nil, nil, errors.Wrap(err, "binius64/spartan: CSPRNG seed failed")
+	}
+	blk, err := aes.NewCipher(seed[:32])
+	if err != nil {
+		clear(seed[:])
+		return nil, nil, errors.Wrap(err, "binius64/spartan: aes.NewCipher failed")
+	}
+	r := &aesCTRRNG{stream: cipher.NewCTR(blk, seed[32:48])}
+	clear(seed[:])
+	return r, func() { r.stream = nil }, nil
+}
+
+func (r *aesCTRRNG) Read(p []byte) (int, error) {
+	off := 0
+	for off < len(p) {
+		n := min(len(p)-off, len(aesZeroBuf))
+		r.stream.XORKeyStream(p[off:off+n], aesZeroBuf[:n])
+		off += n
+	}
+	return len(p), nil
+}
+
 // Prove generates a Binius64+1 zero-knowledge proof for (inout, private) using rng (defaults to
-// crypto/rand.Reader when nil). All private witness, OTP key, mask, and Merkle salt buffers are
-// wiped before returning.
+// a fresh per-proof AES-256-CTR CSPRNG seeded from crypto/rand.Reader when nil). All private
+// witness, OTP key, mask, and Merkle salt buffers are wiped before returning.
 func (p *ZKProver) Prove(inout, private []uint64, rng io.Reader) ([]byte, error) {
 	if rng == nil {
-		rng = rand.Reader
+		fastRNG, cleanup, err := newAESCTRRNG()
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		rng = fastRNG
 	}
 	v := p.Verifier
 	if err := v.Inner.CS.CheckWitness(inout, private); err != nil {

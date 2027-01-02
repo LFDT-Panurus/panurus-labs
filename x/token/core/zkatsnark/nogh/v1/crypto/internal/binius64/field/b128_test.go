@@ -228,3 +228,25 @@ func TestSumcheckDeg2InterleavedAndFoldInterleavedParity(t *testing.T) {
 		assert.Equal(t, dstRef, inPlace[:half], "FoldInterleaved in-place half=%d", half)
 	}
 }
+
+func TestSumcheckDeg3RerandParity(t *testing.T) {
+	rng := rand.New(rand.NewPCG(303, 404))
+	for _, n := range []int{0, 1, 2, 3, 4, 5, 7, 8, 13, 16, 33} {
+		mk := func() []B128 {
+			s := make([]B128, n)
+			for i := range s {
+				s[i] = B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+			}
+			return s
+		}
+		eqLo, eqHi := mk(), mk()
+		aLo, aHi := mk(), mk()
+		bLo, bHi := mk(), mk()
+		cLo, cHi := mk(), mk()
+		c0, c1, c2 := SumcheckDeg3Rerand(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi)
+		c0Ref, c1Ref, c2Ref := sumcheckDeg3RerandGeneric(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi)
+		assert.Equal(t, c0Ref, c0, "c0 n=%d", n)
+		assert.Equal(t, c1Ref, c1, "c1 n=%d", n)
+		assert.Equal(t, c2Ref, c2, "c2 n=%d", n)
+	}
+}

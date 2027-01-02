@@ -20,24 +20,31 @@ func sampleRandomB128Slice(n int, rng io.Reader) ([]field.B128, error) {
 	if rng == nil {
 		rng = rand.Reader
 	}
-	raw := make([]byte, n*16)
-	if _, err := io.ReadFull(rng, raw); err != nil {
-		return nil, errors.Wrap(err, "binius64/basefold: CSPRNG read failed")
-	}
-	out := make([]field.B128, n)
-	for i := range n {
-		out[i] = field.B128{
-			Lo: binary.LittleEndian.Uint64(raw[16*i : 16*i+8]),
-			Hi: binary.LittleEndian.Uint64(raw[16*i+8 : 16*i+16]),
+	out := field.GetB128Buf(n)
+	var chunk [1024]byte
+	defer clear(chunk[:])
+	for off := 0; off < n; {
+		batch := min(n-off, len(chunk)/16)
+		if _, err := io.ReadFull(rng, chunk[:batch*16]); err != nil {
+			field.PutB128Buf(out)
+			return nil, errors.Wrap(err, "binius64/basefold: CSPRNG read failed")
 		}
+		for i := range batch {
+			out[off+i] = field.B128{
+				Lo: binary.LittleEndian.Uint64(chunk[16*i : 16*i+8]),
+				Hi: binary.LittleEndian.Uint64(chunk[16*i+8 : 16*i+16]),
+			}
+		}
+		off += batch
 	}
-	clear(raw)
 	return out, nil
 }
 
 // BuildZKRoundTables packs a round's constituent oracles according to layout, fills the top
 // layout.PadLen (q+1) coordinates with fresh CSPRNG randomness, bit-reverses the committed table
 // (zk_commit_index), and samples a fresh uniform CSPRNG mask table of length 2^layout.LogLen.
+// Both committedMsg and mask (when non-nil) are backed by field.GetB128Buf; callers must return
+// them via field.PutB128Buf once no longer needed.
 func BuildZKRoundTables(
 	layout RoundLayout,
 	specs []fri.OracleSpec,
@@ -51,8 +58,8 @@ func BuildZKRoundTables(
 	if layout.IsZK && layout.PadLen > roundLen {
 		return nil, nil, errors.Errorf("binius64/basefold: PadLen %d exceeds roundLen %d", layout.PadLen, roundLen)
 	}
-	table := make([]field.B128, roundLen)
-	defer clear(table)
+	table := field.GetB128Buf(roundLen)
+	defer field.PutB128Buf(table)
 
 	for i, data := range constituents {
 		logBlock := specs[i].LogMsgLen()
@@ -66,10 +73,10 @@ func BuildZKRoundTables(
 			return nil, nil, err
 		}
 		copy(table[roundLen-layout.PadLen:], pad)
-		clear(pad)
+		field.PutB128Buf(pad)
 	}
 
-	committedMsg = make([]field.B128, roundLen)
+	committedMsg = field.GetB128Buf(roundLen)
 	if layout.IsZK {
 		revMask := roundLen - 1
 		for i := range roundLen {
@@ -77,7 +84,7 @@ func BuildZKRoundTables(
 		}
 		mask, err = sampleRandomB128Slice(roundLen, rng)
 		if err != nil {
-			clear(committedMsg)
+			field.PutB128Buf(committedMsg)
 			return nil, nil, err
 		}
 	} else {

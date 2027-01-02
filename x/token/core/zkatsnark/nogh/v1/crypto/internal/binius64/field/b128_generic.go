@@ -176,3 +176,25 @@ func foldInterleavedGeneric(dst, src []B128, r B128) {
 		dst[i] = lo.Add(hi.Add(lo).Mul(r))
 	}
 }
+
+func sumcheckDeg3RerandGeneric(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi []B128) (c0, c1, c2 B128) {
+	for i := range eqLo {
+		e0, e1 := eqLo[i], eqHi[i]
+		a0, a1 := aLo[i], aHi[i]
+		b0, b1 := bLo[i], bHi[i]
+		cc0, cc1 := cLo[i], cHi[i]
+		de := e1.Add(e0)
+		da := a1.Add(a0)
+		db := b1.Add(b0)
+		dc := cc1.Add(cc0)
+
+		q0 := a0.Mul(b0).Add(cc0)
+		q1 := a0.Mul(db).Add(da.Mul(b0)).Add(dc)
+		q2 := da.Mul(db)
+
+		c0 = c0.Add(e0.Mul(q0))
+		c1 = c1.Add(e0.Mul(q1).Add(de.Mul(q0)))
+		c2 = c2.Add(e0.Mul(q2).Add(de.Mul(q1)))
+	}
+	return c0, c1, c2
+}

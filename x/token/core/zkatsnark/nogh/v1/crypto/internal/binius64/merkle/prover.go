@@ -89,9 +89,14 @@ func CommitSalted(data []field.B128, leafSize int, rng io.Reader) (*SaltedTree, 
 	use16 := hash.HasAVX512SHA256()
 	if use16 && nLeaves >= 16 {
 		base := newSaltedLeafBaseWords(seed)
-		defer func() { clear(base.w[:]); base.w13Prefix = 0 }()
+		var sc saltedLeafScratch
+		defer func() {
+			clear(base.w[:])
+			base.w13Prefix = 0
+			sc.wipe()
+		}()
 		for i := 0; i < nLeaves; i += 16 {
-			hashSaltedLeaves16((*[16][32]byte)(leaves[i:i+16]), &base, uint64(i), data[i*leafSize:(i+16)*leafSize], leafSize)
+			hashSaltedLeaves16WithScratch((*[16][32]byte)(leaves[i:i+16]), &base, &sc, uint64(i), data[i*leafSize:(i+16)*leafSize], leafSize)
 		}
 	} else {
 		for i := range nLeaves {

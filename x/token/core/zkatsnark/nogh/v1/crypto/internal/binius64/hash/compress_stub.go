@@ -28,3 +28,7 @@ func compress2To1Slice16(dst *[16][32]byte, pairs *[32][32]byte) {
 func storeDigest16BE(dst *[16][32]byte, states *[8][16]uint32) {
 	storeDigest16BEGeneric(dst, states)
 }
+
+func compressPad504Block16SoA(states *[8][16]uint32) {
+	compressPad504Block16SoAGeneric(states)
+}

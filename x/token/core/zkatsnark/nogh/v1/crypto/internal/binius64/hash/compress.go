@@ -9,6 +9,7 @@ package hash
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"math/bits"
 )
 
 // SHA256StdIV is the standard FIPS 180-4 SHA-256 initial hash value.
@@ -21,10 +22,24 @@ var SHA256StdIV = [8]uint32{
 // matching crates/hash/src/sha256.rs::Sha256Compression::default().
 var BiniusCompressIV [8]uint32
 
+// sha256Pad504KW holds the precomputed K[r] + W[r] schedule for the constant 63-byte
+// FIPS 180-4 second block (W[0..14]=0, W[15]=504) used by DeriveLeafSalt.
+var sha256Pad504KW [64]uint32
+
 func init() {
 	sum := sha256.Sum256([]byte("BINIUS SHA-256 COMPRESS"))
 	for i := range 8 {
 		BiniusCompressIV[i] = binary.LittleEndian.Uint32(sum[4*i : 4*(i+1)])
+	}
+	var w [64]uint32
+	w[15] = 63 * 8
+	for i := 16; i < 64; i++ {
+		s0 := bits.RotateLeft32(w[i-15], -7) ^ bits.RotateLeft32(w[i-15], -18) ^ (w[i-15] >> 3)
+		s1 := bits.RotateLeft32(w[i-2], -17) ^ bits.RotateLeft32(w[i-2], -19) ^ (w[i-2] >> 10)
+		w[i] = w[i-16] + s0 + w[i-7] + s1
+	}
+	for i := range 64 {
+		sha256Pad504KW[i] = sha256K[i] + w[i]
 	}
 }
 
@@ -145,6 +160,20 @@ func storeDigest16BEGeneric(dst *[16][32]byte, states *[8][16]uint32) {
 			binary.BigEndian.PutUint32(d[4*w:4*(w+1)], states[w][lane])
 		}
 	}
+}
+
+// CompressPad504Block16SoA runs 16-way SHA-256 compression on the constant 63-byte FIPS 180-4
+// padding block (W[0..14]=0, W[15]=504) used as Block 1 of DeriveLeafSalt.
+func CompressPad504Block16SoA(states *[8][16]uint32) {
+	compressPad504Block16SoA(states)
+}
+
+func compressPad504Block16SoAGeneric(states *[8][16]uint32) {
+	var blk [16][16]uint32
+	for lane := range 16 {
+		blk[15][lane] = 63 * 8
+	}
+	compressBlocks16SoA(states, &blk)
 }
 
 // Compress2To1 computes Binius64+1's domain-separated 2-to-1 SHA-256 Merkle inner-node compression.

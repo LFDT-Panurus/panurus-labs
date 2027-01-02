@@ -304,3 +304,17 @@ func FoldInterleaved(dst, src []B128, r B128) {
 	}
 	foldInterleaved(dst, src, r)
 }
+
+// SumcheckDeg3Rerand computes one degree-3 rerand sumcheck round polynomial coefficients
+// (c0, c1, c2) for p(X) = sum_i e(X)*(a(X)*b(X) - c(X)) where each linear factor is
+// f(X) = fLo[i] + (fHi[i] ^ fLo[i])*X. Panics if slice lengths differ.
+func SumcheckDeg3Rerand(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi []B128) (c0, c1, c2 B128) {
+	n := len(eqLo)
+	if len(eqHi) != n || len(aLo) != n || len(aHi) != n || len(bLo) != n || len(bHi) != n || len(cLo) != n || len(cHi) != n {
+		panic("binius64/field: SumcheckDeg3Rerand mismatched slice lengths")
+	}
+	if n == 0 {
+		return Zero, Zero, Zero
+	}
+	return sumcheckDeg3Rerand(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi)
+}

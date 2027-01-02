@@ -180,18 +180,19 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 		andC[i] = cs.EvalOperand(ac.C, v.CS.Constants, inout, private)
 	}
 
-	eqZero := fri.EqIndPartialEval(zerocheckChals)
+	eqZero := fri.EqIndPartialEvalPooled(zerocheckChals)
+	defer field.PutB128Buf(eqZero)
 
 	// Univariate skip: compute R_0(D_{64+u}) = sum_k eqZero[k] * (A_k(D_{64+u})*B_k(D_{64+u}) - C_k(D_{64+u})).
 	// For each upper-half point pt = AndDomain.Points[64+u], precompute 8x256 LUT over ShiftDomain.LagrangeEvals(pt),
 	// fill scratch slices (akBuf, bkBuf, ckBuf), and evaluate via 4-wide SIMD field.MulAddTriple!
 	nAnd := len(v.CS.AndConstraints)
-	akBuf := make([]field.B128, nAnd)
-	bkBuf := make([]field.B128, nAnd)
-	ckBuf := make([]field.B128, nAnd)
-	defer clear(akBuf)
-	defer clear(bkBuf)
-	defer clear(ckBuf)
+	akBuf := field.GetB128Buf(nAnd)
+	bkBuf := field.GetB128Buf(nAnd)
+	ckBuf := field.GetB128Buf(nAnd)
+	defer field.PutB128Buf(akBuf)
+	defer field.PutB128Buf(bkBuf)
+	defer field.PutB128Buf(ckBuf)
 
 	upperVals := make([]field.B128, 64)
 	defer clear(upperVals)
@@ -199,11 +200,9 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 		pt := v.AndDomain.Points[64+u]
 		lag := evalNativeLagrange(v.ShiftDomain, pt)
 		lut := buildByteLUT8(lag)
-		for k := range nAnd {
-			akBuf[k] = evalWordLUT8(&lut, andA[k])
-			bkBuf[k] = evalWordLUT8(&lut, andB[k])
-			ckBuf[k] = evalWordLUT8(&lut, andC[k])
-		}
+		evalWordsLUT8(akBuf, &lut, andA)
+		evalWordsLUT8(bkBuf, &lut, andB)
+		evalWordsLUT8(ckBuf, &lut, andC)
 		upperVals[u] = field.MulAddTriple(eqZero[:nAnd], akBuf, bkBuf, ckBuf)
 	}
 	if err := ch.SendMany(upperVals); err != nil {
@@ -224,11 +223,9 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	defer field.PutB128Buf(bz)
 	defer field.PutB128Buf(cz)
 	defer field.PutB128Buf(eqCur)
-	for k := range len(v.CS.AndConstraints) {
-		az[k] = evalWordLUT8(&lutZ, andA[k])
-		bz[k] = evalWordLUT8(&lutZ, andB[k])
-		cz[k] = evalWordLUT8(&lutZ, andC[k])
-	}
+	evalWordsLUT8(az[:nAnd], &lutZ, andA)
+	evalWordsLUT8(bz[:nAnd], &lutZ, andB)
+	evalWordsLUT8(cz[:nAnd], &lutZ, andC)
 
 	// Sample batch_coeff (unused for 1 claim, still sampled to stay transcript-locked).
 	_ = ch.Sample()
@@ -252,25 +249,12 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	curLen := nAndPadded
 	for round := range logNAnd {
 		half := curLen >> 1
-		var c0, c1, c2 field.B128
-		for i := range half {
-			e0, e1 := eqCur[i], eqCur[i+half]
-			a0, a1 := az[i], az[i+half]
-			b0, b1 := bz[i], bz[i+half]
-			cc0, cc1 := cz[i], cz[i+half]
-			de := e1.Add(e0)
-			da := a1.Add(a0)
-			db := b1.Add(b0)
-			dc := cc1.Add(cc0)
-
-			q0 := a0.Mul(b0).Add(cc0)
-			q1 := a0.Mul(db).Add(da.Mul(b0)).Add(dc)
-			q2 := da.Mul(db)
-
-			c0 = c0.Add(e0.Mul(q0))
-			c1 = c1.Add(e0.Mul(q1).Add(de.Mul(q0)))
-			c2 = c2.Add(e0.Mul(q2).Add(de.Mul(q1)))
-		}
+		c0, c1, c2 := field.SumcheckDeg3Rerand(
+			eqCur[:half], eqCur[half:curLen],
+			az[:half], az[half:curLen],
+			bz[:half], bz[half:curLen],
+			cz[:half], cz[half:curLen],
+		)
 		if err := ch.SendMany([]field.B128{c0, c1, c2}); err != nil {
 			return err
 		}
@@ -299,7 +283,8 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	// 3. Shift reduction sumcheck (36 + logSegWords + 1 rounds, degree 2, binding HIGH-TO-LOW).
 	opBatchChals := ch.SampleMany(4)
 	opTensor := fri.EqIndPartialEval(opBatchChals)
-	rXTensor := fri.EqIndPartialEval(rX)
+	rXTensor := fri.EqIndPartialEvalPooled(rX)
+	defer field.PutB128Buf(rXTensor)
 
 	publicWords := make([]uint64, 0, len(v.CS.Constants)+len(inout))
 	publicWords = append(publicWords, v.CS.Constants...)
@@ -422,6 +407,7 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	}
 	addInTerms := func(col int, cIdx int, op cs.Operand) {
 		baseW := opTensor[col].Mul(rXTensor[cIdx])
+		wZero := baseW.Mul(eqOuter512[0])
 		for _, term := range op {
 			var word uint64
 			switch term.ValueIndex.Segment() {
@@ -435,7 +421,13 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 			if word == 0 {
 				continue
 			}
-			w := baseW.Mul(eqOuter512[shiftIndex(term.Outer)])
+			outIdx := shiftIndex(term.Outer)
+			var w field.B128
+			if outIdx == 0 {
+				w = wZero
+			} else {
+				w = baseW.Mul(eqOuter512[outIdx])
+			}
 			base := int(shiftIndex(term.Inner)) * 64
 			for m := word; m != 0; m &= m - 1 {
 				gIn[base+bits.TrailingZeros64(m)] = gIn[base+bits.TrailingZeros64(m)].Add(w)
@@ -466,33 +458,21 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 		}
 	}
 
-	// Build h_y[seg][y] = sum_{terms at (seg, y)} opTensor[col]*rXTensor[cIdx]*eqInner*eqOuter.
-	hPub := make([]field.B128, segSize)
-	hHid := make([]field.B128, segSize)
-	addHY := func(col int, cIdx int, op cs.Operand) {
-		baseW := opTensor[col].Mul(rXTensor[cIdx])
-		for _, term := range op {
-			w := baseW.Mul(eqInner512[shiftIndex(term.Inner)].Mul(eqOuter512[shiftIndex(term.Outer)]))
-			seg := term.ValueIndex.Segment()
-			idx := term.ValueIndex.Index()
-			switch seg {
-			case cs.SegmentConstant:
-				hPub[idx] = hPub[idx].Add(w)
-			case cs.SegmentInOut:
-				hPub[uint32(len(v.CS.Constants))+idx] = hPub[uint32(len(v.CS.Constants))+idx].Add(w)
-			case cs.SegmentPrivate:
-				hHid[idx] = hHid[idx].Add(w)
-			}
-		}
+	// Build h_y[seg][y] = sum_{terms at (seg, y)} opTensor[col]*rXTensor[cIdx]*eqInner*eqOuter
+	// using the Setup-time pre-grouped WiringInfo plans (~10x fewer B128 multiplications).
+	hPub := field.GetB128Buf(segSize)
+	hHid := field.GetB128Buf(segSize)
+	defer field.PutB128Buf(hPub)
+	defer field.PutB128Buf(hHid)
+	tTerm := make([]field.B128, len(v.Wiring.UniqueTerms))
+	for u, tb := range v.Wiring.UniqueTerms {
+		col := tb & 0x3
+		inIdx := (tb >> 4) & 0x1FF
+		outIdx := (tb >> 13) & 0x1FF
+		tTerm[u] = opTensor[col].Mul(eqInner512[inIdx]).Mul(eqOuter512[outIdx])
 	}
-	for i, z := range v.CS.ZeroConstraints {
-		addHY(0, i, z.Val)
-	}
-	for i, a := range v.CS.AndConstraints {
-		addHY(1, i, a.A)
-		addHY(2, i, a.B)
-		addHY(3, i, a.C)
-	}
+	accumulateWiringPlanHY(hPub, &v.Wiring.publicPlan, tTerm, rXTensor)
+	accumulateWiringPlanHY(hHid, &v.Wiring.hiddenPlan, tTerm, rXTensor)
 
 	// Build 64x64 dense matrices S_out[i][k] and S_in[k][j] evaluated at (rVOuter, rSOuter) and (rVInner, rSInner).
 	var sOut [64][64]field.B128
@@ -602,16 +582,12 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 	// Last (1 + logSegWords) rounds: r_segment (top bit) then r_y (high-to-low)!
 	// Table A (len 2*segSize): [evalWord(rJ, pub[0..segSize]) | evalWord(rJ, hid[0..segSize])]
 	// Table B (len 2*segSize): [monsterFactor * hPub[0..segSize] | monsterFactor * hHid[0..segSize]]
-	tblA := make([]field.B128, 2*segSize)
-	tblB := make([]field.B128, 2*segSize)
-	defer clear(tblA)
-	defer clear(tblB)
-	for y, w := range publicWords {
-		tblA[y] = evalWordLUT8(&lutRJ, w)
-	}
-	for y, w := range private {
-		tblA[segSize+y] = evalWordLUT8(&lutRJ, w)
-	}
+	tblA := field.GetB128Buf(2 * segSize)
+	tblB := field.GetB128Buf(2 * segSize)
+	defer field.PutB128Buf(tblA)
+	defer field.PutB128Buf(tblB)
+	evalWordsLUT8(tblA[:len(publicWords)], &lutRJ, publicWords)
+	evalWordsLUT8(tblA[segSize:segSize+len(private)], &lutRJ, private)
 	field.MulAddSliceScalar(tblB[:segSize], hPub, monsterFactor)
 	field.MulAddSliceScalar(tblB[segSize:], hHid, monsterFactor)
 

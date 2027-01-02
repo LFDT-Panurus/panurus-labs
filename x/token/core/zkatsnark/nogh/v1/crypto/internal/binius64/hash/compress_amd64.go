@@ -41,6 +41,14 @@ func storeDigest16BE(dst *[16][32]byte, states *[8][16]uint32) {
 	storeDigest16BEGeneric(dst, states)
 }
 
+func compressPad504Block16SoA(states *[8][16]uint32) {
+	if useAVX512SHA256 {
+		sha256ConstBlock16AVX512(states, &sha256Pad504KW[0])
+		return
+	}
+	compressPad504Block16SoAGeneric(states)
+}
+
 //go:noescape
 func hasSHANI() bool
 
@@ -52,6 +60,9 @@ func compress2To1Slice16AVX512(dst *[16][32]byte, pairs *[32][32]byte, iv *[8]ui
 
 //go:noescape
 func storeDigest16BEAVX512(dst *[16][32]byte, states *[8][16]uint32)
+
+//go:noescape
+func sha256ConstBlock16AVX512(states *[8][16]uint32, kw *uint32)
 
 func compressBlock(state *[8]uint32, block *[64]byte) {
 	if useSHANI {

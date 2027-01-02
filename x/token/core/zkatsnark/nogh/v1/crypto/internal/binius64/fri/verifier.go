@@ -95,6 +95,19 @@ func (f *FoldVerifier) Finalize() ([]MerkleCommitment, error) {
 // out[i] = prod_k (r[k] if bit_k(i)==1 else 1-r[k]).
 func EqIndPartialEval(r []field.B128) []field.B128 {
 	out := make([]field.B128, 1<<uint(len(r)))
+	eqIndPartialEvalInto(out, r)
+	return out
+}
+
+// EqIndPartialEvalPooled computes the 2^len(r) multilinear equality indicator tensor into a
+// pooled buffer obtained from field.GetB128Buf. Callers must return it via field.PutB128Buf.
+func EqIndPartialEvalPooled(r []field.B128) []field.B128 {
+	out := field.GetB128Buf(1 << uint(len(r)))
+	eqIndPartialEvalInto(out, r)
+	return out
+}
+
+func eqIndPartialEvalInto(out, r []field.B128) {
 	out[0] = field.One
 	for k, rk := range r {
 		stride := 1 << uint(k)
@@ -108,7 +121,6 @@ func EqIndPartialEval(r []field.B128) []field.B128 {
 			out[i] = out[i].Add(v)
 		}
 	}
-	return out
 }
 
 // EvalMultilinearInPlace folds vals (len == 2^len(r)) at point r low-to-high.

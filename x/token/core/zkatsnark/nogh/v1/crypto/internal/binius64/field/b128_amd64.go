@@ -148,6 +148,21 @@ func foldInterleaved(dst, src []B128, r B128) {
 	foldInterleavedGeneric(dst, src, r)
 }
 
+func sumcheckDeg3Rerand(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi []B128) (B128, B128, B128) {
+	if useVPCLMULQDQ && len(eqLo) >= 4 {
+		var res [3]B128
+		ptrs := [8]*B128{
+			&eqLo[0], &eqHi[0],
+			&aLo[0], &aHi[0],
+			&bLo[0], &bHi[0],
+			&cLo[0], &cHi[0],
+		}
+		sumcheckDeg3RerandAVX512(&res, &ptrs, len(eqLo))
+		return res[0], res[1], res[2]
+	}
+	return sumcheckDeg3RerandGeneric(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi)
+}
+
 //go:noescape
 func mulB128Asm(a, b B128) B128
 
@@ -207,3 +222,6 @@ func sumcheckDeg2InterleavedAVX512(res *[3]B128, g, t []B128)
 
 //go:noescape
 func foldInterleavedAVX512(dst, src []B128, r B128)
+
+//go:noescape
+func sumcheckDeg3RerandAVX512(res *[3]B128, ptrs *[8]*B128, n int)
