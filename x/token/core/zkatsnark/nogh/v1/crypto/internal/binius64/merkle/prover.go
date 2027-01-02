@@ -16,11 +16,32 @@ import (
 )
 
 const (
-	minMerklePoolLog2 = 10 // 1024 digests = 32 KiB
-	maxMerklePoolLog2 = 22 // 4M digests = 128 MiB
+	minMerklePoolLog2     = 10 // 1024 digests = 32 KiB
+	maxMerklePoolLog2     = 22 // 4M digests = 128 MiB
+	maxMerkleFreelistLog2 = 17 // 131,072 digests = 4 MiB
 )
 
-var merkleNodePools [maxMerklePoolLog2 - minMerklePoolLog2 + 1]sync.Pool
+type merkleNodeFreelist struct {
+	mu    sync.Mutex
+	items [][][32]byte
+	_     [32]byte // pad to 64-byte cache line to avoid cross-bucket mutex false sharing
+}
+
+var (
+	merkleNodeFreelists [maxMerkleFreelistLog2 - minMerklePoolLog2 + 1]merkleNodeFreelist
+	merkleNodeLargePool [maxMerklePoolLog2 - maxMerkleFreelistLog2]sync.Pool
+)
+
+func merkleFreelistCap(bucket int) int {
+	switch {
+	case bucket <= 14: // 32 KiB .. 512 KiB
+		return 64
+	case bucket <= 16: // 1 MiB .. 2 MiB
+		return 36
+	default: // 4 MiB
+		return 16
+	}
+}
 
 func getMerkleNodes(n int) [][32]byte {
 	if n <= 0 {
@@ -30,7 +51,20 @@ func getMerkleNodes(n int) [][32]byte {
 	if bucket < minMerklePoolLog2 || bucket > maxMerklePoolLog2 {
 		return make([][32]byte, n)
 	}
-	if ptr, ok := merkleNodePools[bucket-minMerklePoolLog2].Get().(*[][32]byte); ok && cap(*ptr) >= n {
+	if bucket <= maxMerkleFreelistLog2 {
+		fl := &merkleNodeFreelists[bucket-minMerklePoolLog2]
+		fl.mu.Lock()
+		if k := len(fl.items); k > 0 {
+			nodes := fl.items[k-1]
+			fl.items[k-1] = nil
+			fl.items = fl.items[:k-1]
+			fl.mu.Unlock()
+			return nodes[:n]
+		}
+		fl.mu.Unlock()
+		return make([][32]byte, n, 1<<uint(bucket))
+	}
+	if ptr, ok := merkleNodeLargePool[bucket-maxMerkleFreelistLog2-1].Get().(*[][32]byte); ok && cap(*ptr) >= n {
 		return (*ptr)[:n]
 	}
 	return make([][32]byte, n, 1<<uint(bucket))
@@ -50,7 +84,17 @@ func putMerkleNodes(nodes [][32]byte) {
 	if bucket < minMerklePoolLog2 || bucket > maxMerklePoolLog2 {
 		return
 	}
-	merkleNodePools[bucket-minMerklePoolLog2].Put(&full)
+	if bucket <= maxMerkleFreelistLog2 {
+		fl := &merkleNodeFreelists[bucket-minMerklePoolLog2]
+		limit := merkleFreelistCap(bucket)
+		fl.mu.Lock()
+		if len(fl.items) < limit {
+			fl.items = append(fl.items, full)
+		}
+		fl.mu.Unlock()
+		return
+	}
+	merkleNodeLargePool[bucket-maxMerkleFreelistLog2-1].Put(&full)
 }
 
 // SaltedTree holds a committed 256-bit salted binary Merkle tree and its per-tree CSPRNG salt seed.

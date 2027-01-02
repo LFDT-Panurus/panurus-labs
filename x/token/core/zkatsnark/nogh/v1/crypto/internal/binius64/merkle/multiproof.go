@@ -43,8 +43,15 @@ func VerifyCanonicalMultiproof(
 		}
 	}
 
-	// Deduplicate and sort ascending.
-	uniqueIndices := append([]uint64(nil), rawIndices...)
+	// Deduplicate and sort ascending (stack-backed for typical <=256 query counts).
+	var stackIdx [256]uint64
+	var uniqueIndices []uint64
+	if len(rawIndices) <= len(stackIdx) {
+		uniqueIndices = stackIdx[:len(rawIndices)]
+		copy(uniqueIndices, rawIndices)
+	} else {
+		uniqueIndices = append([]uint64(nil), rawIndices...)
+	}
 	slices.Sort(uniqueIndices)
 	uniqueIndices = slices.Compact(uniqueIndices)
 
@@ -53,32 +60,67 @@ func VerifyCanonicalMultiproof(
 	if need := len(uniqueIndices) * saltedLeafSize * 16; need > vt.Remaining() {
 		return nil, errors.Errorf("binius64/merkle: canonical multiproof truncated: need %d leaf bytes, have %d", need, vt.Remaining())
 	}
-	uniqueElems := make([]field.B128, len(uniqueIndices)*saltedLeafSize)
+	uniqueElems := field.GetB128Buf(len(uniqueIndices) * saltedLeafSize)
+	defer field.PutB128Buf(uniqueElems)
 	if err := vt.ReadDecommitmentB128Slice(uniqueElems); err != nil {
 		return nil, err
 	}
 
-	cur := make([]levelNode, len(uniqueIndices))
-	for i, idx := range uniqueIndices {
-		base := i * saltedLeafSize
+	var stackCur [256]levelNode
+	var stackNext [256]levelNode
+	var cur, next []levelNode
+	if len(uniqueIndices) <= len(stackCur) {
+		cur = stackCur[:len(uniqueIndices)]
+		next = stackNext[:0]
+	} else {
+		cur = make([]levelNode, len(uniqueIndices))
+		next = make([]levelNode, 0, len(uniqueIndices))
+	}
+
+	use16 := hash.HasAVX512SHA256()
+	iLeaf := 0
+	if use16 && len(uniqueIndices) >= 16 {
+		var states [8][16]uint32
+		var blk [16][16]uint32
+		var digests [16][32]byte
+		for ; iLeaf+16 <= len(uniqueIndices); iLeaf += 16 {
+			hashSaltedLeavesKnownSalt16(&digests, &states, &blk, uniqueElems[iLeaf*saltedLeafSize:(iLeaf+16)*saltedLeafSize], saltedLeafSize)
+			for lane := range 16 {
+				cur[iLeaf+lane] = levelNode{
+					idx:    uniqueIndices[iLeaf+lane],
+					digest: digests[lane],
+				}
+			}
+		}
+	}
+	for ; iLeaf < len(uniqueIndices); iLeaf++ {
+		base := iLeaf * saltedLeafSize
 		salt := [LeafSaltElems]field.B128{uniqueElems[base], uniqueElems[base+1]}
 		payload := uniqueElems[base+LeafSaltElems : base+saltedLeafSize]
-		cur[i] = levelNode{
-			idx:    idx,
+		cur[iLeaf] = levelNode{
+			idx:    uniqueIndices[iLeaf],
 			digest: HashSaltedLeaf(salt, payload),
 		}
 	}
 
-	// Canonical bottom-up deduplicated sibling traversal.
-	next := make([]levelNode, 0, len(cur))
+	// Canonical bottom-up deduplicated sibling traversal with batched 16-way/4-way compression.
+	// Reading missing siblings from vt depends only on cur[i].idx, so collecting all pairs for a
+	// level in exact left-to-right order before hashing preserves canonical transcript order.
+	var stackPairs [512][32]byte
+	var pairs [][32]byte
+	if len(uniqueIndices)*2 <= len(stackPairs) {
+		pairs = stackPairs[:0]
+	} else {
+		pairs = make([][32]byte, 0, len(uniqueIndices)*2)
+	}
 	for range treeDepth {
 		next = next[:0]
+		pairs = pairs[:0]
 		i := 0
 		for i < len(cur) {
 			idx := cur[i].idx
-			var parent [32]byte
 			if idx&1 == 0 && i+1 < len(cur) && cur[i+1].idx == idx+1 {
-				parent = hash.Compress2To1(cur[i].digest, cur[i+1].digest)
+				pairs = append(pairs, cur[i].digest, cur[i+1].digest)
 				i += 2
 			} else {
 				var sib [32]byte
@@ -86,13 +128,38 @@ func VerifyCanonicalMultiproof(
 					return nil, err
 				}
 				if idx&1 == 0 {
-					parent = hash.Compress2To1(cur[i].digest, sib)
+					pairs = append(pairs, cur[i].digest, sib)
 				} else {
-					parent = hash.Compress2To1(sib, cur[i].digest)
+					pairs = append(pairs, sib, cur[i].digest)
 				}
 				i++
 			}
-			next = append(next, levelNode{idx: idx >> 1, digest: parent})
+			next = append(next, levelNode{idx: idx >> 1})
+		}
+		nParents := len(next)
+		p := 0
+		if use16 {
+			var dst16 [16][32]byte
+			for ; p+16 <= nParents; p += 16 {
+				hash.Compress2To1Slice16(&dst16, (*[32][32]byte)(pairs[2*p:2*p+32]))
+				for lane := range 16 {
+					next[p+lane].digest = dst16[lane]
+				}
+			}
+		}
+		for ; p+4 <= nParents; p += 4 {
+			var l4, r4, d4 [4][32]byte
+			for lane := range 4 {
+				l4[lane] = pairs[2*(p+lane)]
+				r4[lane] = pairs[2*(p+lane)+1]
+			}
+			hash.Compress2To1Batch4(&d4, &l4, &r4)
+			for lane := range 4 {
+				next[p+lane].digest = d4[lane]
+			}
+		}
+		for ; p < nParents; p++ {
+			next[p].digest = hash.Compress2To1(pairs[2*p], pairs[2*p+1])
 		}
 		cur, next = next, cur
 	}

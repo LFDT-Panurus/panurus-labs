@@ -114,3 +114,57 @@ func TestHashSaltedLeaves16Parity(t *testing.T) {
 		}
 	}
 }
+
+func TestHashSaltedLeavesKnownSalt16Parity(t *testing.T) {
+	rng := rand.New(rand.NewPCG(101, 202))
+	for _, leafSize := range []int{1, 2, 3, 4, 8, 16, 32} {
+		saltedLeafSize := LeafSaltElems + leafSize
+		leaves := make([]field.B128, 16*saltedLeafSize)
+		for i := range leaves {
+			leaves[i] = field.B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+		}
+		var states [8][16]uint32
+		var blk [16][16]uint32
+		var got [16][32]byte
+		hashSaltedLeavesKnownSalt16(&got, &states, &blk, leaves, saltedLeafSize)
+		for lane := range 16 {
+			base := lane * saltedLeafSize
+			salt := [LeafSaltElems]field.B128{leaves[base], leaves[base+1]}
+			payload := leaves[base+LeafSaltElems : base+saltedLeafSize]
+			want := HashSaltedLeaf(salt, payload)
+			assert.Equal(t, want, got[lane], "leafSize=%d lane=%d", leafSize, lane)
+		}
+	}
+}
+
+func TestCanonicalMultiproofBatchedRoundTrip(t *testing.T) {
+	rng := rand.New(rand.NewPCG(77, 88))
+	const (
+		nLeaves  = 256
+		leafSize = 4
+	)
+	data := make([]field.B128, nLeaves*leafSize)
+	for i := range data {
+		data[i] = field.B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
+	}
+	tree, root, err := CommitSalted(data, leafSize, nil)
+	require.NoError(t, err)
+	defer tree.Wipe()
+
+	// 43 queries (matching rate=1/8) with duplicates to exercise 16-way leaf & level batching.
+	indices := make([]uint64, 43)
+	for i := range indices {
+		indices[i] = uint64((i*7 + 3) % nLeaves)
+	}
+	indices[5] = indices[0] // duplicate query
+	pt := hash.NewProverTranscript()
+	require.NoError(t, tree.OpenCanonicalMultiproof(pt, data, indices))
+
+	vt := hash.NewVerifierTranscript(pt.Finalize())
+	opened, err := VerifyCanonicalMultiproof(vt, root, tree.Depth, leafSize, indices)
+	require.NoError(t, err)
+	require.Equal(t, 0, vt.Remaining())
+	for q, idx := range indices {
+		assert.Equal(t, data[int(idx)*leafSize:(int(idx)+1)*leafSize], opened[q*leafSize:(q+1)*leafSize])
+	}
+}

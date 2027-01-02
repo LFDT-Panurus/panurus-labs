@@ -237,11 +237,98 @@ func (x u128) xor(y u128) u128 {
 	return u128{lo: x.lo ^ y.lo, hi: x.hi ^ y.hi}
 }
 
-type normalBasisTables struct {
-	cRows      [128]u128
-	dualBasis  [128]field.B128
-	convKernel [128]field.B128
+// RingSwitchStep3DerivedCount is the exact number of derived wires allocated in
+// ContractRingSwitch Step 3: 128 rounds * (128 Mul + 128 Add) + 127 rounds * 128 Square.
+const RingSwitchStep3DerivedCount = 128*256 + 127*128 // 49,024
+
+// FastRingSwitchStep3Channel is an optional interface implemented by channels that can
+// accelerate ContractRingSwitch Step 3 natively when all w[j] are public wires and only
+// the 128 final aVec[k] derived wires (at offsets m*384+255) may be live in DerivedToPub.
+type FastRingSwitchStep3Channel interface {
+	AllPublicWireValues(elems []SymElem, dst []field.B128) bool
+	CanFastRingSwitchStep3() bool
+	CommitFastRingSwitchStep3(aVals *[128]field.B128, aVec *[128]SymElem)
 }
+
+// FastRingSwitchPrivateSkipChannel is an optional interface implemented by verifier channels
+// that perform no arithmetic on private wires and only advance privateAlloc.
+type FastRingSwitchPrivateSkipChannel interface {
+	AllPrivateWires(elems []SymElem) bool
+	AdvancePrivate(delta uint32) SymElem
+}
+
+type ringSwitchStep3Recorder interface {
+	NoteRingSwitchStep3Start()
+}
+
+type normalBasisTables struct {
+	cRows               [128]u128
+	dualBasis           [128]field.B128
+	convKernel          [128]field.B128
+	dualBasisAllNonZero bool
+	privateSkipDelta    uint32
+}
+
+// ringSwitchCountChannel mirrors wrappedChannel's exact wire-allocation rules for
+// WirePrivate + ConstElem inputs to compute privateSkipDelta without manual counting.
+type ringSwitchCountChannel struct {
+	derivedAlloc uint32
+	privateAlloc uint32
+}
+
+func (c *ringSwitchCountChannel) isPublic(e SymElem) bool {
+	return !e.IsWire || e.Wire.Kind.IsPublic()
+}
+
+func (c *ringSwitchCountChannel) Add(a, b SymElem) SymElem {
+	if !a.IsWire && !b.IsWire {
+		return ConstElem(a.Val.Add(b.Val))
+	}
+	if c.isPublic(a) && c.isPublic(b) {
+		id := c.derivedAlloc
+		c.derivedAlloc++
+		return WireElem(Wire{Kind: WireDerived, ID: id})
+	}
+	id := c.privateAlloc
+	c.privateAlloc++
+	return WireElem(Wire{Kind: WirePrivate, ID: id})
+}
+
+func (c *ringSwitchCountChannel) Mul(a, b SymElem) SymElem {
+	if !a.IsWire && !b.IsWire {
+		return ConstElem(a.Val.Mul(b.Val))
+	}
+	if (!a.IsWire && a.Val.IsZero()) || (!b.IsWire && b.Val.IsZero()) {
+		return ConstElem(field.Zero)
+	}
+	if c.isPublic(a) && c.isPublic(b) {
+		id := c.derivedAlloc
+		c.derivedAlloc++
+		return WireElem(Wire{Kind: WireDerived, ID: id})
+	}
+	id := c.privateAlloc
+	c.privateAlloc++
+	return WireElem(Wire{Kind: WirePrivate, ID: id})
+}
+
+func (c *ringSwitchCountChannel) Square(a SymElem) SymElem {
+	if !a.IsWire {
+		return ConstElem(a.Val.Square())
+	}
+	return c.Mul(a, a)
+}
+
+func (c *ringSwitchCountChannel) RecvOracle(int, bool) (int, error) { return 0, nil }
+func (c *ringSwitchCountChannel) RecvOne() (SymElem, error)         { return SymElem{}, nil }
+func (c *ringSwitchCountChannel) RecvMany(int) ([]SymElem, error)   { return nil, nil }
+func (c *ringSwitchCountChannel) RecvPublicClaim() (SymElem, error) { return SymElem{}, nil }
+func (c *ringSwitchCountChannel) Sample() SymElem                   { return SymElem{} }
+func (c *ringSwitchCountChannel) SampleMany(int) []SymElem          { return nil }
+func (c *ringSwitchCountChannel) AssertZero(SymElem) error          { return nil }
+func (c *ringSwitchCountChannel) VerifyOracleRelation(int, TransparentEval, SymElem) error {
+	return nil
+}
+func (c *ringSwitchCountChannel) PublicValue(SymElem) (field.B128, error) { return field.Zero, nil }
 
 var (
 	nbOnce   sync.Once
@@ -335,36 +422,87 @@ func getNormalBasisTables() *normalBasisTables {
 		for t := range 128 {
 			nbTables.convKernel[t] = betaPow[(128-t)%128]
 		}
+
+		// 5. Verify dualBasis has no zero elements (guarantees Step 3 allocates exactly
+		// RingSwitchStep3DerivedCount derived wires) and precompute privateSkipDelta for
+		// verifier channels whose private ops only increment privateAlloc.
+		allNZ := true
+		for j := range 128 {
+			if nbTables.dualBasis[j].IsZero() {
+				allNZ = false
+				break
+			}
+		}
+		nbTables.dualBasisAllNonZero = allNZ
+
+		var cntCh ringSwitchCountChannel
+		var dummySHat [128]SymElem
+		var dummyAVec [128]SymElem
+		for i := range 128 {
+			dummySHat[i] = WireElem(Wire{Kind: WirePrivate, ID: uint32(i)})
+			dummyAVec[i] = WireElem(Wire{Kind: WireDerived, ID: uint32(i)})
+		}
+		alpha := contractRingSwitchPrivateSteps(&cntCh, &nbTables, dummySHat[:], &dummyAVec)
+		if cntCh.derivedAlloc == 0 && alpha.IsWire && alpha.Wire.Kind == WirePrivate && alpha.Wire.ID == cntCh.privateAlloc-1 {
+			nbTables.privateSkipDelta = cntCh.privateAlloc
+		}
 	})
 	return &nbTables
 }
 
-func karatsubaConst(ch Channel, a []SymElem, b []field.B128) []SymElem {
+type karatsubaArena struct {
+	syms [1280]SymElem
+	bBuf [128]field.B128
+	sPos int
+	bPos int
+}
+
+func (ka *karatsubaArena) allocSyms(n int) []SymElem {
+	s := ka.syms[ka.sPos : ka.sPos+n]
+	ka.sPos += n
+	return s
+}
+
+func (ka *karatsubaArena) allocB(n int) []field.B128 {
+	s := ka.bBuf[ka.bPos : ka.bPos+n]
+	ka.bPos += n
+	return s
+}
+
+func karatsubaConstInto(ch Channel, a []SymElem, b []field.B128, out []SymElem, ka *karatsubaArena) {
 	n := len(a)
 	if n == 1 {
 		c := b[0]
 		if c.IsZero() {
-			return []SymElem{ConstElem(field.Zero)}
+			out[0] = ConstElem(field.Zero)
+			return
 		}
 		if c == field.One {
-			return []SymElem{a[0]}
+			out[0] = a[0]
+			return
 		}
-		return []SymElem{ch.Mul(a[0], ConstElem(c))}
+		out[0] = ch.Mul(a[0], ConstElem(c))
+		return
 	}
 	half := n / 2
-	p0 := karatsubaConst(ch, a[:half], b[:half])
-	p1 := karatsubaConst(ch, a[half:], b[half:])
+	savedS, savedB := ka.sPos, ka.bPos
 
-	aSum := make([]SymElem, half)
-	bSum := make([]field.B128, half)
+	p0 := ka.allocSyms(n - 1)
+	karatsubaConstInto(ch, a[:half], b[:half], p0, ka)
+
+	p1 := ka.allocSyms(n - 1)
+	karatsubaConstInto(ch, a[half:], b[half:], p1, ka)
+
+	aSum := ka.allocSyms(half)
+	bSum := ka.allocB(half)
 	for i := range half {
 		aSum[i] = ch.Add(a[i], a[half+i])
 		bSum[i] = b[i].Add(b[half+i])
 	}
-	pm := karatsubaConst(ch, aSum, bSum)
+	pm := ka.allocSyms(n - 1)
+	karatsubaConstInto(ch, aSum, bSum, pm, ka)
 
-	out := make([]SymElem, 2*n-1)
-	for i := range out {
+	for i := range 2*n - 1 {
 		out[i] = ConstElem(field.Zero)
 	}
 	for i := range p0 {
@@ -378,16 +516,13 @@ func karatsubaConst(ch Channel, a []SymElem, b []field.B128) []SymElem {
 	for i := range pm {
 		out[i+half] = ch.Add(out[i+half], pm[i])
 	}
-	return out
+
+	ka.sPos, ka.bPos = savedS, savedB
 }
 
-// ContractRingSwitch computes the field-only Frobenius/Karatsuba ring-switching contraction
-// (ePrint 2026/3591 Prop. 8-10), matching crates/verifier/src/ring_switch.rs::contract_ring_switch_b128.
-func ContractRingSwitch(ch Channel, sHatV, w []SymElem) SymElem {
-	tbl := getNormalBasisTables()
-
+func contractRingSwitchPrivateSteps(ch Channel, tbl *normalBasisTables, sHatV []SymElem, aVec *[128]SymElem) SymElem {
 	// 1. u[j] = sum_{i : C[j,i] == 1} sHatV[i] in ascending i order.
-	u := make([]SymElem, 128)
+	var u [128]SymElem
 	for j := range 128 {
 		acc := ConstElem(field.Zero)
 		lo := tbl.cRows[j].lo
@@ -406,8 +541,81 @@ func ContractRingSwitch(ch Channel, sHatV, w []SymElem) SymElem {
 	}
 
 	// 2. B_k = (u * conv_kernel) mod (X^128 - 1).
-	prod := karatsubaConst(ch, u, tbl.convKernel[:])
-	bVec := make([]SymElem, 128)
+	var ka karatsubaArena
+	var prod [255]SymElem
+	karatsubaConstInto(ch, u[:], tbl.convKernel[:], prod[:], &ka)
+	var bVec [128]SymElem
+	for k := range 128 {
+		val := prod[k]
+		if k+128 < len(prod) {
+			val = ch.Add(val, prod[k+128])
+		}
+		bVec[k] = val
+	}
+
+	// 4. Horner Frobenius squaring: alpha = a[127]*b[127]; for k=126..0: alpha = alpha^2 + a[k]*b[k].
+	alpha := ch.Mul(aVec[127], bVec[127])
+	for k := 126; k >= 0; k-- {
+		alpha = ch.Add(ch.Square(alpha), ch.Mul(aVec[k], bVec[k]))
+	}
+	return alpha
+}
+
+// ContractRingSwitch computes the field-only Frobenius/Karatsuba ring-switching contraction
+// (ePrint 2026/3591 Prop. 8-10), matching crates/verifier/src/ring_switch.rs::contract_ring_switch_b128.
+func ContractRingSwitch(ch Channel, sHatV, w []SymElem) SymElem {
+	tbl := getNormalBasisTables()
+
+	// Fast path for verifier channels that only advance privateAlloc on private wires:
+	// run Step 3 (which computes the 128 public aVec[k] derived wires) and advance privateAlloc
+	// by the precomputed exact delta for Steps 1, 2, and 4.
+	if skipCh, ok := ch.(FastRingSwitchPrivateSkipChannel); ok && tbl.privateSkipDelta > 0 && len(sHatV) == 128 && skipCh.AllPrivateWires(sHatV) {
+		var aVec [128]SymElem
+		var wVals [128]field.B128
+		if fast3, ok3 := ch.(FastRingSwitchStep3Channel); ok3 && tbl.dualBasisAllNonZero &&
+			fast3.AllPublicWireValues(w, wVals[:]) && fast3.CanFastRingSwitchStep3() {
+			var aVals [128]field.B128
+			for m := range 128 {
+				k := 0
+				if m != 0 {
+					k = 128 - m
+				}
+				aVals[k] = field.InnerProd(wVals[:], tbl.dualBasis[:])
+				if m+1 < 128 {
+					for j := range 128 {
+						wVals[j] = wVals[j].Square()
+					}
+				}
+			}
+			fast3.CommitFastRingSwitchStep3(&aVals, &aVec)
+			return skipCh.AdvancePrivate(tbl.privateSkipDelta)
+		}
+	}
+
+	// 1. u[j] = sum_{i : C[j,i] == 1} sHatV[i] in ascending i order.
+	var u [128]SymElem
+	for j := range 128 {
+		acc := ConstElem(field.Zero)
+		lo := tbl.cRows[j].lo
+		for lo != 0 {
+			i := bits.TrailingZeros64(lo)
+			acc = ch.Add(acc, sHatV[i])
+			lo &= lo - 1
+		}
+		hi := tbl.cRows[j].hi
+		for hi != 0 {
+			i := 64 + bits.TrailingZeros64(hi)
+			acc = ch.Add(acc, sHatV[i])
+			hi &= hi - 1
+		}
+		u[j] = acc
+	}
+
+	// 2. B_k = (u * conv_kernel) mod (X^128 - 1).
+	var ka karatsubaArena
+	var prod [255]SymElem
+	karatsubaConstInto(ch, u[:], tbl.convKernel[:], prod[:], &ka)
+	var bVec [128]SymElem
 	for k := range 128 {
 		val := prod[k]
 		if k+128 < len(prod) {
@@ -417,21 +625,44 @@ func ContractRingSwitch(ch Channel, sHatV, w []SymElem) SymElem {
 	}
 
 	// 3. A_k = sum_j d_j * w_j^(2^(128 - k)) (all public -> 0 mul constraints).
-	aVec := make([]SymElem, 128)
-	wPow := append([]SymElem(nil), w...)
-	for m := range 128 {
-		k := 0
-		if m != 0 {
-			k = 128 - m
+	if rec, ok := ch.(ringSwitchStep3Recorder); ok {
+		rec.NoteRingSwitchStep3Start()
+	}
+	var aVec [128]SymElem
+	var wVals [128]field.B128
+	if fast3, ok := ch.(FastRingSwitchStep3Channel); ok && tbl.dualBasisAllNonZero &&
+		fast3.AllPublicWireValues(w, wVals[:]) && fast3.CanFastRingSwitchStep3() {
+		var aVals [128]field.B128
+		for m := range 128 {
+			k := 0
+			if m != 0 {
+				k = 128 - m
+			}
+			aVals[k] = field.InnerProd(wVals[:], tbl.dualBasis[:])
+			if m+1 < 128 {
+				for j := range 128 {
+					wVals[j] = wVals[j].Square()
+				}
+			}
 		}
-		acc := ConstElem(field.Zero)
-		for j := range 128 {
-			acc = ch.Add(acc, ch.Mul(wPow[j], ConstElem(tbl.dualBasis[j])))
-		}
-		aVec[k] = acc
-		if m+1 < 128 {
+		fast3.CommitFastRingSwitchStep3(&aVals, &aVec)
+	} else {
+		var wPow [128]SymElem
+		copy(wPow[:], w)
+		for m := range 128 {
+			k := 0
+			if m != 0 {
+				k = 128 - m
+			}
+			acc := ConstElem(field.Zero)
 			for j := range 128 {
-				wPow[j] = ch.Square(wPow[j])
+				acc = ch.Add(acc, ch.Mul(wPow[j], ConstElem(tbl.dualBasis[j])))
+			}
+			aVec[k] = acc
+			if m+1 < 128 {
+				for j := range 128 {
+					wPow[j] = ch.Square(wPow[j])
+				}
 			}
 		}
 	}

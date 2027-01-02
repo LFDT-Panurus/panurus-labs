@@ -191,6 +191,15 @@ type BuilderChannel struct {
 
 	zeroConstraints []symOperand
 	mulConstraints  []symMulConstraint
+
+	ringSwitchStep3Base  uint32
+	ringSwitchStep3Count int
+}
+
+// NoteRingSwitchStep3Start records the derived wire base index at entry to ContractRingSwitch Step 3.
+func (b *BuilderChannel) NoteRingSwitchStep3Start() {
+	b.ringSwitchStep3Base = b.nDerived
+	b.ringSwitchStep3Count++
 }
 
 // NewBuilderChannel creates an empty symbolic C_0^out builder.

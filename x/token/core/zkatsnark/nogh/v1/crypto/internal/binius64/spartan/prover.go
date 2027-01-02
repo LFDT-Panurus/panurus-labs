@@ -60,9 +60,9 @@ func buildWiringTranspose(seg WitnessSegment, paddedSize int, muls []MulConstrai
 	}
 }
 
-func (wt *wiringTranspose) fold(lambda field.B128, rXTensor []field.B128) []field.B128 {
+func (wt *wiringTranspose) foldPooled(lambda field.B128, rXTensor []field.B128) []field.B128 {
 	pows := [3]field.B128{field.One, lambda, lambda.Square()}
-	out := make([]field.B128, wt.size)
+	out := field.GetB128Buf(wt.size)
 	for i := range wt.size {
 		start := wt.keysStart[i]
 		var end uint32
@@ -86,32 +86,55 @@ type ZKProver struct {
 	Verifier           *ZKVerifier
 	precommitTranspose wiringTranspose
 	privateTranspose   wiringTranspose
+	constMap           map[field.B128]uint32
+	transcriptCap      int
 }
 
 // NewProver creates a ZKProver from an initialized ZKVerifier.
 func NewProver(v *ZKVerifier) *ZKProver {
 	preSize := 1 << uint(v.OracleSpecs[0].LogMsgLen())
 	privSize := 1 << uint(v.OracleSpecs[2].LogMsgLen())
+	constMap := make(map[field.B128]uint32, len(v.Outer.Constants))
+	for i, c := range v.Outer.Constants {
+		constMap[c] = uint32(i)
+	}
+	// Estimate proof tape capacity: ~256 KiB covers rate=1/8 and rate=1/4 without doubling,
+	// scaling slightly with query count for rate=1/2.
+	estCap := max(256<<10, v.FRIParams.NTestQueries*6144)
 	return &ZKProver{
 		Verifier:           v,
 		precommitTranspose: buildWiringTranspose(SegPrecommit, preSize, v.Outer.MulConstraints),
 		privateTranspose:   buildWiringTranspose(SegPrivate, privSize, v.Outer.MulConstraints),
+		constMap:           constMap,
+		transcriptCap:      estCap,
 	}
 }
 
-func sampleRandomB128(n int, rng io.Reader) ([]field.B128, error) {
-	raw := make([]byte, n*16)
-	if _, err := io.ReadFull(rng, raw); err != nil {
-		return nil, errors.Wrap(err, "binius64/spartan: CSPRNG read failed")
-	}
-	out := make([]field.B128, n)
-	for i := range n {
-		out[i] = field.B128{
-			Lo: binary.LittleEndian.Uint64(raw[16*i : 16*i+8]),
-			Hi: binary.LittleEndian.Uint64(raw[16*i+8 : 16*i+16]),
+func sampleRandomB128Into(dst []field.B128, rng io.Reader) error {
+	var raw [1024]byte // 64 B128s per chunk on stack
+	defer clear(raw[:])
+	for off := 0; off < len(dst); {
+		chunk := min(len(dst)-off, len(raw)/16)
+		if _, err := io.ReadFull(rng, raw[:chunk*16]); err != nil {
+			return errors.Wrap(err, "binius64/spartan: CSPRNG read failed")
 		}
+		for i := range chunk {
+			dst[off+i] = field.B128{
+				Lo: binary.LittleEndian.Uint64(raw[16*i : 16*i+8]),
+				Hi: binary.LittleEndian.Uint64(raw[16*i+8 : 16*i+16]),
+			}
+		}
+		off += chunk
 	}
-	clear(raw)
+	return nil
+}
+
+func sampleRandomB128(n int, rng io.Reader) ([]field.B128, error) {
+	out := make([]field.B128, n)
+	if err := sampleRandomB128Into(out, rng); err != nil {
+		clear(out)
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -355,6 +378,47 @@ func (rc *replayChannel) allocPrivate(val field.B128) inner.SymElem {
 	return inner.WireElem(inner.Wire{Kind: inner.WirePrivate, ID: id})
 }
 
+func (rc *replayChannel) AllPublicWireValues(elems []inner.SymElem, dst []field.B128) bool {
+	if len(elems) != len(dst) {
+		return false
+	}
+	for i, e := range elems {
+		if !e.IsWire || !e.Wire.Kind.IsPublic() {
+			return false
+		}
+		dst[i] = rc.wireVal(e.Wire)
+	}
+	return true
+}
+
+func (rc *replayChannel) CanFastRingSwitchStep3() bool {
+	return rc.v.fastRingSwitchStep3 && rc.derivedAlloc == rc.v.ringSwitchStep3Base
+}
+
+func (rc *replayChannel) CommitFastRingSwitchStep3(aVals *[128]field.B128, aVec *[128]inner.SymElem) {
+	base := rc.derivedAlloc
+	newLen := int(base) + inner.RingSwitchStep3DerivedCount
+	if cap(rc.derivedVals) >= newLen {
+		rc.derivedVals = rc.derivedVals[:newLen]
+	} else {
+		rc.derivedVals = append(rc.derivedVals, make([]field.B128, inner.RingSwitchStep3DerivedCount)...)
+	}
+	rc.derivedAlloc = uint32(newLen)
+	for m := range 128 {
+		k := 0
+		if m != 0 {
+			k = 128 - m
+		}
+		id := base + uint32(m*384+255)
+		val := aVals[k]
+		rc.derivedVals[id] = val
+		if pubIdx := rc.v.Outer.DerivedToPub[id]; pubIdx >= 0 {
+			rc.public[pubIdx] = val
+		}
+		aVec[k] = inner.WireElem(inner.Wire{Kind: inner.WireDerived, ID: id})
+	}
+}
+
 func (rc *replayChannel) Add(a, b inner.SymElem) inner.SymElem {
 	if !a.IsWire && !b.IsWire {
 		return inner.ConstElem(a.Val.Add(b.Val))
@@ -509,12 +573,12 @@ func proveOuterMulcheck(
 	nMul := len(outer.MulConstraints)
 	rowStride := 1 << uint(outer.MaskMD)
 
-	mulA := make([]field.B128, nMul)
-	mulB := make([]field.B128, nMul)
-	mulC := make([]field.B128, nMul)
-	defer clear(mulA)
-	defer clear(mulB)
-	defer clear(mulC)
+	mulA := field.GetB128Buf(nMul)
+	mulB := field.GetB128Buf(nMul)
+	mulC := field.GetB128Buf(nMul)
+	defer field.PutB128Buf(mulA)
+	defer field.PutB128Buf(mulB)
+	defer field.PutB128Buf(mulC)
 	for i, mc := range outer.MulConstraints {
 		mulA[i] = evalOuterOperand(mc.A, public, precommit, private)
 		mulB[i] = evalOuterOperand(mc.B, public, precommit, private)
@@ -639,7 +703,7 @@ func (p *ZKProver) Prove(inout, private []uint64, rng io.Reader) ([]byte, error)
 		return nil, err
 	}
 
-	pt := hash.NewProverTranscript()
+	pt := hash.NewProverTranscriptWithCap(p.transcriptCap)
 
 	// 1. Absorb 32-byte relation tag τ.
 	pt.Observe(v.RelationTag[:])
@@ -659,14 +723,15 @@ func (p *ZKProver) Prove(inout, private []uint64, rng io.Reader) ([]byte, error)
 	defer clear(keys)
 
 	precommitSize := 1 << uint(v.OracleSpecs[0].LogMsgLen())
-	precommitVec := make([]field.B128, precommitSize)
-	defer clear(precommitVec)
+	precommitVec := field.GetB128Buf(precommitSize)
+	defer field.PutB128Buf(precommitVec)
 	copy(precommitVec, keys)
-	preDummy, err := sampleRandomB128(4, rng)
-	if err != nil {
+	var preDummy [4]field.B128
+	if err := sampleRandomB128Into(preDummy[:], rng); err != nil {
+		clear(preDummy[:])
 		return nil, err
 	}
-	defer clear(preDummy)
+	defer clear(preDummy[:])
 	for i := range 2 {
 		a, b := preDummy[2*i], preDummy[2*i+1]
 		base := v.Outer.NPrecommit + 3*i
@@ -692,31 +757,33 @@ func (p *ZKProver) Prove(inout, private []uint64, rng io.Reader) ([]byte, error)
 	}
 
 	// 5. Replay recorded interaction to construct outer witness (public, private).
-	constMap := make(map[field.B128]uint32, len(v.Outer.Constants))
-	public := make([]field.B128, v.Outer.NPublic)
-	for i, c := range v.Outer.Constants {
-		constMap[c] = uint32(i)
-		public[i] = c
-	}
+	public := field.GetB128Buf(v.Outer.NPublic)
+	defer field.PutB128Buf(public)
+	copy(public, v.Outer.Constants)
 
 	nPrivAlive := v.Outer.PrivateLen - 6
 	privateSize := 1 << uint(v.OracleSpecs[2].LogMsgLen())
-	privateVec := make([]field.B128, privateSize)
-	defer clear(privateVec)
+	privateVec := field.GetB128Buf(privateSize)
+	defer field.PutB128Buf(privateVec)
+
+	derivedBuf := field.GetB128Buf(len(v.Outer.DerivedToPub))
+	defer field.PutB128Buf(derivedBuf)
+	precommitValsBuf := field.GetB128Buf(v.Outer.NPrecommit)
+	defer field.PutB128Buf(precommitValsBuf)
+	privateAllBuf := field.GetB128Buf(len(v.Outer.PrivToIdx))
+	defer field.PutB128Buf(privateAllBuf)
 
 	rc := &replayChannel{
 		v:             v,
-		constMap:      constMap,
+		constMap:      p.constMap,
 		public:        public,
-		derivedVals:   make([]field.B128, 0, len(v.Outer.DerivedToPub)),
-		precommitVals: make([]field.B128, 0, v.Outer.NPrecommit),
-		privateAll:    make([]field.B128, 0, len(v.Outer.PrivToIdx)),
+		derivedVals:   derivedBuf[:0],
+		precommitVals: precommitValsBuf[:0],
+		privateAll:    privateAllBuf[:0],
 		privateAlive:  privateVec,
 		events:        wpc.interaction,
 		keys:          keys,
 	}
-	defer clear(rc.precommitVals)
-	defer clear(rc.privateAll)
 
 	if _, err := v.Inner.Verify(len(inout), rc); err != nil {
 		return nil, errors.Wrap(err, "binius64/spartan: outer witness replay failed")
@@ -727,11 +794,12 @@ func (p *ZKProver) Prove(inout, private []uint64, rng io.Reader) ([]byte, error)
 	}
 
 	// Add 2 dummy blinding constraints to private segment.
-	privDummy, err := sampleRandomB128(4, rng)
-	if err != nil {
+	var privDummy [4]field.B128
+	if err := sampleRandomB128Into(privDummy[:], rng); err != nil {
+		clear(privDummy[:])
 		return nil, err
 	}
-	defer clear(privDummy)
+	defer clear(privDummy[:])
 	for i := range 2 {
 		a, b := privDummy[2*i], privDummy[2*i+1]
 		base := nPrivAlive + 3*i
@@ -742,11 +810,11 @@ func (p *ZKProver) Prove(inout, private []uint64, rng io.Reader) ([]byte, error)
 
 	// 6. Outer IronSpartan prover: sample Libra mask, commit Round 1 [private, mask].
 	maskSize := 1 << uint(v.Outer.MaskMN+v.Outer.MaskMD)
-	maskBuf, err := sampleRandomB128(maskSize, rng)
-	if err != nil {
+	maskBuf := field.GetB128Buf(maskSize)
+	defer field.PutB128Buf(maskBuf)
+	if err := sampleRandomB128Into(maskBuf, rng); err != nil {
 		return nil, err
 	}
-	defer clear(maskBuf)
 
 	if err := wpc.commitRound(1, [][]field.B128{privateVec, maskBuf}); err != nil {
 		return nil, err
@@ -759,38 +827,23 @@ func (p *ZKProver) Prove(inout, private []uint64, rng io.Reader) ([]byte, error)
 	lambda := pt.SampleB128()
 	lambdaSq := lambda.Square()
 	batchedSum := abc[0].Add(lambda.Mul(abc[1])).Add(lambdaSq.Mul(abc[2]))
-	rXTensor := fri.EqIndPartialEval(rX)
+	rXTensor := fri.EqIndPartialEvalPooled(rX)
+	defer field.PutB128Buf(rXTensor)
 
-	var pubA, pubB, pubC field.B128
-	for i, mc := range v.Outer.MulConstraints {
-		w := rXTensor[i]
-		for _, idx := range mc.A {
-			if idx.Seg == SegPublic {
-				pubA = pubA.Add(w.Mul(public[idx.Index]))
-			}
-		}
-		for _, idx := range mc.B {
-			if idx.Seg == SegPublic {
-				pubB = pubB.Add(w.Mul(public[idx.Index]))
-			}
-		}
-		for _, idx := range mc.C {
-			if idx.Seg == SegPublic {
-				pubC = pubC.Add(w.Mul(public[idx.Index]))
-			}
-		}
-	}
-	publicEval := pubA.Add(lambda.Mul(pubB)).Add(lambdaSq.Mul(pubC))
+	publicEval := v.segPublic.eval(rXTensor, public, lambda, lambdaSq)
 
-	precommitPoly := p.precommitTranspose.fold(lambda, rXTensor)
+	precommitPoly := p.precommitTranspose.foldPooled(lambda, rXTensor)
+	defer field.PutB128Buf(precommitPoly)
 	precommitClaim := field.InnerProd(precommitVec, precommitPoly)
 	pt.WriteMessageB128(precommitClaim)
 
 	privateClaim := batchedSum.Add(publicEval).Add(precommitClaim)
-	privatePoly := p.privateTranspose.fold(lambda, rXTensor)
+	privatePoly := p.privateTranspose.foldPooled(lambda, rXTensor)
+	defer field.PutB128Buf(privatePoly)
 
 	// Expand libra_eval transparent table.
-	libraPoly := make([]field.B128, maskSize)
+	libraPoly := field.GetB128Buf(maskSize)
+	defer field.PutB128Buf(libraPoly)
 	rowStride := 1 << uint(v.Outer.MaskMD)
 	for j, rj := range rX {
 		base := j * rowStride
@@ -831,7 +884,8 @@ func (p *ZKProver) Prove(inout, private []uint64, rng io.Reader) ([]byte, error)
 
 	var rawTrans [2][]field.B128
 	for r := range 2 {
-		rawTrans[r] = make([]field.B128, 1<<uint(v.Layouts[r].LogLen))
+		rawTrans[r] = field.GetB128Buf(1 << uint(v.Layouts[r].LogLen))
+		defer field.PutB128Buf(rawTrans[r])
 	}
 	muPow := field.One
 	for _, rel := range wpc.relations {
@@ -843,20 +897,18 @@ func (p *ZKProver) Prove(inout, private []uint64, rng io.Reader) ([]byte, error)
 		muPow = muPow.Mul(mu)
 	}
 
-	// Bit-complement transparent tables for ZK rounds (matching BuildZKRoundTables).
+	// Bit-complement transparent tables in-place for ZK rounds (matching BuildZKRoundTables).
 	roundTrans := make([][]field.B128, 2)
 	for r := range 2 {
 		rLen := len(rawTrans[r])
 		if v.Layouts[r].IsZK {
-			rev := make([]field.B128, rLen)
 			revMask := rLen - 1
-			for i := range rLen {
-				rev[i] = rawTrans[r][i^revMask]
+			for i := range rLen / 2 {
+				j := i ^ revMask
+				rawTrans[r][i], rawTrans[r][j] = rawTrans[r][j], rawTrans[r][i]
 			}
-			roundTrans[r] = rev
-		} else {
-			roundTrans[r] = rawTrans[r]
 		}
+		roundTrans[r] = rawTrans[r]
 	}
 
 	sPrime := field.InnerProd(wpc.roundMasks[0], roundTrans[0]).

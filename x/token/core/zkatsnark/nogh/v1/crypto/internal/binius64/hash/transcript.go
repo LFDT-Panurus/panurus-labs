@@ -21,6 +21,19 @@ func NewProverTranscript() *ProverTranscript {
 	}
 }
 
+// NewProverTranscriptWithCap creates a ProverTranscript with its proof tape pre-sized to
+// capBytes to avoid repeated slice doubling during proving.
+func NewProverTranscriptWithCap(capBytes int) *ProverTranscript {
+	var buf []byte
+	if capBytes > 0 {
+		buf = make([]byte, 0, capBytes)
+	}
+	return &ProverTranscript{
+		buf:        buf,
+		challenger: NewStreamHasherChallenger(),
+	}
+}
+
 // Observe absorbs bytes into the challenger without writing them to the proof tape.
 func (t *ProverTranscript) Observe(p []byte) {
 	t.challenger.Observe(p)

@@ -206,3 +206,46 @@ func hashSaltedLeaves16WithScratch(dst *[16][32]byte, base *saltedLeafBaseWords,
 	hash.CompressBlocks16SoA(leafStates, blk)
 	hash.StoreDigest16BE(dst, leafStates)
 }
+
+// hashSaltedLeavesKnownSalt16 hashes 16 salted leaves whose salts are already prepended in
+// leaves (each leaf has length saltedLeafSize = LeafSaltElems + leafSize) using 16-way SoA SHA-256.
+func hashSaltedLeavesKnownSalt16(dst *[16][32]byte, states *[8][16]uint32, blk *[16][16]uint32, leaves []field.B128, saltedLeafSize int) {
+	for w := range 8 {
+		iv := hash.SHA256StdIV[w]
+		for lane := range 16 {
+			states[w][lane] = iv
+		}
+	}
+	pos := 0
+	for e := range saltedLeafSize {
+		for lane := range 16 {
+			elem := leaves[lane*saltedLeafSize+e]
+			blk[pos][lane] = bits.ReverseBytes32(uint32(elem.Lo))
+			blk[pos+1][lane] = bits.ReverseBytes32(uint32(elem.Lo >> 32))
+			blk[pos+2][lane] = bits.ReverseBytes32(uint32(elem.Hi))
+			blk[pos+3][lane] = bits.ReverseBytes32(uint32(elem.Hi >> 32))
+		}
+		pos += 4
+		if pos == 16 {
+			hash.CompressBlocks16SoA(states, blk)
+			pos = 0
+		}
+	}
+
+	// FIPS 180-4 padding: pos is always in {0, 4, 8, 12} (< 14), so padding always fits in one block.
+	totalBits := uint64(saltedLeafSize) * 128
+	hiBits := uint32(totalBits >> 32)
+	loBits := uint32(totalBits)
+	for lane := range 16 {
+		blk[pos][lane] = 0x80000000
+	}
+	if pos+1 < 14 {
+		clear(blk[pos+1 : 14])
+	}
+	for lane := range 16 {
+		blk[14][lane] = hiBits
+		blk[15][lane] = loBits
+	}
+	hash.CompressBlocks16SoA(states, blk)
+	hash.StoreDigest16BE(dst, states)
+}

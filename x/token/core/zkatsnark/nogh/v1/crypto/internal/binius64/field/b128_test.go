@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"math/rand/v2"
 	"os"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -248,5 +249,23 @@ func TestSumcheckDeg3RerandParity(t *testing.T) {
 		assert.Equal(t, c0Ref, c0, "c0 n=%d", n)
 		assert.Equal(t, c1Ref, c1, "c1 n=%d", n)
 		assert.Equal(t, c2Ref, c2, "c2 n=%d", n)
+	}
+}
+
+func TestB128FreelistZeroingAndGCResilience(t *testing.T) {
+	const n = 2048
+	buf := GetB128Buf(n)
+	require.Len(t, buf, n)
+	for i := range buf {
+		buf[i] = B128{Lo: uint64(i + 1), Hi: uint64(i + 0xBEEF)}
+	}
+	PutB128Buf(buf)
+	// Trigger GC twice: sync.Pool would evict; bounded freelist must retain and stay zeroed.
+	runtime.GC()
+	runtime.GC()
+	buf2 := GetB128Buf(n)
+	defer PutB128Buf(buf2)
+	for i, v := range buf2 {
+		require.True(t, v.IsZero(), "non-zero leaked at index %d", i)
 	}
 }

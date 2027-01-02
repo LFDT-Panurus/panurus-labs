@@ -21,6 +21,148 @@ import (
 // MaxProofBytes caps untrusted proof payloads before verification.
 const MaxProofBytes = 2 << 20 // 2 MiB
 
+type segRow struct {
+	cIdx uint32
+	aEnd uint32
+	bEnd uint32
+	cEnd uint32
+}
+
+// segCSR stores the active outer MulConstraints for a single WitnessSegment in compact CSR form.
+type segCSR struct {
+	rows []segRow
+	idxs []uint32
+}
+
+func buildSegCSR(seg WitnessSegment, muls []MulConstraint) segCSR {
+	var rows []segRow
+	var idxs []uint32
+	for i, mc := range muls {
+		start := uint32(len(idxs))
+		for _, wi := range mc.A {
+			if wi.Seg == seg {
+				idxs = append(idxs, wi.Index)
+			}
+		}
+		aEnd := uint32(len(idxs))
+		for _, wi := range mc.B {
+			if wi.Seg == seg {
+				idxs = append(idxs, wi.Index)
+			}
+		}
+		bEnd := uint32(len(idxs))
+		for _, wi := range mc.C {
+			if wi.Seg == seg {
+				idxs = append(idxs, wi.Index)
+			}
+		}
+		cEnd := uint32(len(idxs))
+		if cEnd > start {
+			rows = append(rows, segRow{
+				cIdx: uint32(i),
+				aEnd: aEnd,
+				bEnd: bEnd,
+				cEnd: cEnd,
+			})
+		}
+	}
+	return segCSR{rows: rows, idxs: idxs}
+}
+
+func (s *segCSR) eval(rXTensor, vals []field.B128, lambda, lambdaSq field.B128) field.B128 {
+	n := len(s.rows)
+	if n == 0 {
+		return field.Zero
+	}
+	// Stack-batch active (w, sub) pairs in chunks of 64 for 4-wide AVX-512 InnerProd.
+	var wA, vA [64]field.B128
+	var wB, vB [64]field.B128
+	var wC, vC [64]field.B128
+	var nA, nB, nC int
+	var sA, sB, sC field.B128
+
+	idxs := s.idxs
+	prev := uint32(0)
+	for _, row := range s.rows {
+		w := rXTensor[row.cIdx]
+		if row.aEnd > prev {
+			var sub field.B128
+			for k := prev; k < row.aEnd; k++ {
+				sub = sub.Add(vals[idxs[k]])
+			}
+			if !sub.IsZero() {
+				wA[nA] = w
+				vA[nA] = sub
+				nA++
+				if nA == 64 {
+					sA = sA.Add(field.InnerProd(wA[:], vA[:]))
+					nA = 0
+				}
+			}
+		}
+		if row.bEnd > row.aEnd {
+			var sub field.B128
+			for k := row.aEnd; k < row.bEnd; k++ {
+				sub = sub.Add(vals[idxs[k]])
+			}
+			if !sub.IsZero() {
+				wB[nB] = w
+				vB[nB] = sub
+				nB++
+				if nB == 64 {
+					sB = sB.Add(field.InnerProd(wB[:], vB[:]))
+					nB = 0
+				}
+			}
+		}
+		if row.cEnd > row.bEnd {
+			var sub field.B128
+			for k := row.bEnd; k < row.cEnd; k++ {
+				sub = sub.Add(vals[idxs[k]])
+			}
+			if !sub.IsZero() {
+				wC[nC] = w
+				vC[nC] = sub
+				nC++
+				if nC == 64 {
+					sC = sC.Add(field.InnerProd(wC[:], vC[:]))
+					nC = 0
+				}
+			}
+		}
+		prev = row.cEnd
+	}
+	if nA > 0 {
+		sA = sA.Add(field.InnerProd(wA[:nA], vA[:nA]))
+	}
+	if nB > 0 {
+		sB = sB.Add(field.InnerProd(wB[:nB], vB[:nB]))
+	}
+	if nC > 0 {
+		sC = sC.Add(field.InnerProd(wC[:nC], vC[:nC]))
+	}
+	return sA.Add(lambda.Mul(sB)).Add(lambdaSq.Mul(sC))
+}
+
+func checkFastRingSwitchStep3(outerCS *CompiledCS, base uint32, count int) bool {
+	if count != 1 {
+		return false
+	}
+	end := int(base) + inner.RingSwitchStep3DerivedCount
+	if end > len(outerCS.DerivedToPub) {
+		return false
+	}
+	for off := range inner.RingSwitchStep3DerivedCount {
+		if off%384 == 255 {
+			continue
+		}
+		if outerCS.DerivedToPub[int(base)+off] >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // ZKVerifier holds the precomputed inner & outer constraint systems, BaseFold layouts, FRI params,
 // and 32-byte relation tag τ for Binius64+1 verification.
 type ZKVerifier struct {
@@ -33,6 +175,12 @@ type ZKVerifier struct {
 	LogInvRate   int
 	SecurityBits int
 	RelationTag  [32]byte
+
+	fastRingSwitchStep3 bool
+	ringSwitchStep3Base uint32
+	segPublic           segCSR
+	segPrecommit        segCSR
+	segPrivate          segCSR
 }
 
 // Setup constructs a ZKVerifier from a parsed ConstraintSystem and parameters.
@@ -112,15 +260,20 @@ func Setup(sys *cs.ConstraintSystem, csBytes []byte, logInvRate, securityBits in
 	h.Sum(tag[:0])
 
 	return &ZKVerifier{
-		Inner:        innerV,
-		Outer:        outerCS,
-		Layouts:      [2]basefold.RoundLayout{layout0, layout1},
-		OracleSpecs:  specs,
-		FRIParams:    friParams,
-		NTTDomain:    nttDomain,
-		LogInvRate:   logInvRate,
-		SecurityBits: securityBits,
-		RelationTag:  tag,
+		Inner:               innerV,
+		Outer:               outerCS,
+		Layouts:             [2]basefold.RoundLayout{layout0, layout1},
+		OracleSpecs:         specs,
+		FRIParams:           friParams,
+		NTTDomain:           nttDomain,
+		LogInvRate:          logInvRate,
+		SecurityBits:        securityBits,
+		RelationTag:         tag,
+		fastRingSwitchStep3: checkFastRingSwitchStep3(outerCS, bc.ringSwitchStep3Base, bc.ringSwitchStep3Count),
+		ringSwitchStep3Base: bc.ringSwitchStep3Base,
+		segPublic:           buildSegCSR(SegPublic, outerCS.MulConstraints),
+		segPrecommit:        buildSegCSR(SegPrecommit, outerCS.MulConstraints),
+		segPrivate:          buildSegCSR(SegPrivate, outerCS.MulConstraints),
 	}, nil
 }
 
@@ -236,6 +389,65 @@ func (w *wrappedChannel) allocPrivate() inner.SymElem {
 	id := w.privateAlloc
 	w.privateAlloc++
 	return inner.WireElem(inner.Wire{Kind: inner.WirePrivate, ID: id})
+}
+
+func (w *wrappedChannel) AllPublicWireValues(elems []inner.SymElem, dst []field.B128) bool {
+	if len(elems) != len(dst) {
+		return false
+	}
+	for i, e := range elems {
+		if !e.IsWire {
+			return false
+		}
+		val, ok := w.wireVal(e.Wire)
+		if !ok {
+			return false
+		}
+		dst[i] = val
+	}
+	return true
+}
+
+func (w *wrappedChannel) CanFastRingSwitchStep3() bool {
+	return w.v.fastRingSwitchStep3 && w.derivedAlloc == w.v.ringSwitchStep3Base
+}
+
+func (w *wrappedChannel) CommitFastRingSwitchStep3(aVals *[128]field.B128, aVec *[128]inner.SymElem) {
+	base := w.derivedAlloc
+	newLen := int(base) + inner.RingSwitchStep3DerivedCount
+	if cap(w.derivedVals) >= newLen {
+		w.derivedVals = w.derivedVals[:newLen]
+	} else {
+		w.derivedVals = append(w.derivedVals, make([]field.B128, inner.RingSwitchStep3DerivedCount)...)
+	}
+	w.derivedAlloc = uint32(newLen)
+	for m := range 128 {
+		k := 0
+		if m != 0 {
+			k = 128 - m
+		}
+		id := base + uint32(m*384+255)
+		val := aVals[k]
+		w.derivedVals[id] = val
+		if pubIdx := w.v.Outer.DerivedToPub[id]; pubIdx >= 0 {
+			w.public[pubIdx] = val
+		}
+		aVec[k] = inner.WireElem(inner.Wire{Kind: inner.WireDerived, ID: id})
+	}
+}
+
+func (w *wrappedChannel) AllPrivateWires(elems []inner.SymElem) bool {
+	for _, e := range elems {
+		if !e.IsWire || e.Wire.Kind.IsPublic() {
+			return false
+		}
+	}
+	return true
+}
+
+func (w *wrappedChannel) AdvancePrivate(delta uint32) inner.SymElem {
+	w.privateAlloc += delta
+	return inner.WireElem(inner.Wire{Kind: inner.WirePrivate, ID: w.privateAlloc - 1})
 }
 
 func (w *wrappedChannel) Add(a, b inner.SymElem) inner.SymElem {
@@ -471,37 +683,8 @@ func (v *ZKVerifier) Verify(inout []uint64, proofBytes []byte) error {
 	rXTensor := fri.EqIndPartialEvalPooled(rX)
 	defer field.PutB128Buf(rXTensor)
 
-	// Public segment wiring MLE evaluation (factor w = rXTensor[i] outside inner sums).
-	var pubA, pubB, pubC field.B128
-	for i, mc := range v.Outer.MulConstraints {
-		w := rXTensor[i]
-		var subA, subB, subC field.B128
-		for _, idx := range mc.A {
-			if idx.Seg == SegPublic {
-				subA = subA.Add(public[idx.Index])
-			}
-		}
-		for _, idx := range mc.B {
-			if idx.Seg == SegPublic {
-				subB = subB.Add(public[idx.Index])
-			}
-		}
-		for _, idx := range mc.C {
-			if idx.Seg == SegPublic {
-				subC = subC.Add(public[idx.Index])
-			}
-		}
-		if !subA.IsZero() {
-			pubA = pubA.Add(w.Mul(subA))
-		}
-		if !subB.IsZero() {
-			pubB = pubB.Add(w.Mul(subB))
-		}
-		if !subC.IsZero() {
-			pubC = pubC.Add(w.Mul(subC))
-		}
-	}
-	publicEval := pubA.Add(lambda.Mul(pubB)).Add(lambdaSq.Mul(pubC))
+	// Public segment wiring MLE evaluation via precomputed CSR + 4-wide InnerProd.
+	publicEval := v.segPublic.eval(rXTensor, public, lambda, lambdaSq)
 
 	precommitClaim, err := vt.ReadMessageB128()
 	if err != nil {
@@ -509,40 +692,11 @@ func (v *ZKVerifier) Verify(inout []uint64, proofBytes []byte) error {
 	}
 	privateClaim := batchedSum.Add(publicEval).Add(precommitClaim)
 
-	makeSegmentTransparent := func(seg WitnessSegment) inner.TransparentEval {
+	makeSegmentTransparent := func(csr *segCSR) inner.TransparentEval {
 		return func(rY []field.B128) (field.B128, error) {
 			rYTensor := fri.EqIndPartialEvalPooled(rY)
 			defer field.PutB128Buf(rYTensor)
-			var sA, sB, sC field.B128
-			for i, mc := range v.Outer.MulConstraints {
-				w := rXTensor[i]
-				var subA, subB, subC field.B128
-				for _, idx := range mc.A {
-					if idx.Seg == seg {
-						subA = subA.Add(rYTensor[idx.Index])
-					}
-				}
-				for _, idx := range mc.B {
-					if idx.Seg == seg {
-						subB = subB.Add(rYTensor[idx.Index])
-					}
-				}
-				for _, idx := range mc.C {
-					if idx.Seg == seg {
-						subC = subC.Add(rYTensor[idx.Index])
-					}
-				}
-				if !subA.IsZero() {
-					sA = sA.Add(w.Mul(subA))
-				}
-				if !subB.IsZero() {
-					sB = sB.Add(w.Mul(subB))
-				}
-				if !subC.IsZero() {
-					sC = sC.Add(w.Mul(subC))
-				}
-			}
-			return sA.Add(lambda.Mul(sB)).Add(lambdaSq.Mul(sC)), nil
+			return csr.eval(rXTensor, rYTensor, lambda, lambdaSq), nil
 		}
 	}
 
@@ -562,11 +716,11 @@ func (v *ZKVerifier) Verify(inout []uint64, proofBytes []byte) error {
 	// Queue the 3 outer oracle relations (precommit=0, private=2, mask=3).
 	wc.relations = append(wc.relations,
 		queuedRelation{
-			operands: []oracleOperand{{oracleIdx: 0, transparent: makeSegmentTransparent(SegPrecommit)}},
+			operands: []oracleOperand{{oracleIdx: 0, transparent: makeSegmentTransparent(&v.segPrecommit)}},
 			claim:    precommitClaim,
 		},
 		queuedRelation{
-			operands: []oracleOperand{{oracleIdx: 2, transparent: makeSegmentTransparent(SegPrivate)}},
+			operands: []oracleOperand{{oracleIdx: 2, transparent: makeSegmentTransparent(&v.segPrivate)}},
 			claim:    privateClaim,
 		},
 		queuedRelation{
