@@ -38,6 +38,7 @@ func transposeHalfBlock16BE(dst *[8][16]uint32, base *byte, strideBytes uintptr)
 func compressBlocks16SoA(states *[8][16]uint32, blocks *[16][16]uint32) {
 	if useAVX512SHA256 {
 		sha256Blocks16AVX512(states, blocks, &sha256K[0])
+
 		return
 	}
 	compressBlocks16SoAGeneric(states, blocks)
@@ -46,6 +47,7 @@ func compressBlocks16SoA(states *[8][16]uint32, blocks *[16][16]uint32) {
 func compress2To1Slice16(dst *[16][32]byte, pairs *[32][32]byte) {
 	if useAVX512SHA256BW {
 		compress2To1Slice16AVX512(dst, pairs, &BiniusCompressIV, &sha256K[0])
+
 		return
 	}
 	compress2To1Slice16Generic(dst, pairs)
@@ -54,6 +56,7 @@ func compress2To1Slice16(dst *[16][32]byte, pairs *[32][32]byte) {
 func storeDigest16BE(dst *[16][32]byte, states *[8][16]uint32) {
 	if useAVX512SHA256BW {
 		storeDigest16BEAVX512(dst, states)
+
 		return
 	}
 	storeDigest16BEGeneric(dst, states)
@@ -62,6 +65,7 @@ func storeDigest16BE(dst *[16][32]byte, states *[8][16]uint32) {
 func compressPad504Block16SoA(states *[8][16]uint32) {
 	if useAVX512SHA256 {
 		sha256ConstBlock16AVX512(states, &sha256Pad504KW[0])
+
 		return
 	}
 	compressPad504Block16SoAGeneric(states)
@@ -91,6 +95,7 @@ func sha256ConstBlock16AVX512(states *[8][16]uint32, kw *uint32)
 func compressBlock(state *[8]uint32, block *[64]byte) {
 	if useSHANI {
 		sha256BlockAMD64(state, block, &sha256K[0])
+
 		return
 	}
 	compressBlockGeneric(state, block)
@@ -102,6 +107,7 @@ func compressBlocks4(states *[4][8]uint32, blocks *[4][64]byte) {
 		sha256BlockAMD64(&states[1], &blocks[1], &sha256K[0])
 		sha256BlockAMD64(&states[2], &blocks[2], &sha256K[0])
 		sha256BlockAMD64(&states[3], &blocks[3], &sha256K[0])
+
 		return
 	}
 	compressBlocks4Generic(states, blocks)

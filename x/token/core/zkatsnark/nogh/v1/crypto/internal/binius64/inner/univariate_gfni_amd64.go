@@ -48,6 +48,7 @@ func univariateSkipGFNI(
 		res = res.Add(acc[b].Mul(field.FromB8(1 << uint(b))))
 	}
 	clear(acc[:])
+
 	return res
 }
 

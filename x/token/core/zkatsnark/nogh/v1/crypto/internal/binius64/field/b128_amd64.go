@@ -19,6 +19,7 @@ func mulB128(a, b B128) B128 {
 	if usePCLMUL {
 		return mulB128Asm(a, b)
 	}
+
 	return mulB128Generic(a, b)
 }
 
@@ -26,16 +27,19 @@ func squareB128(a B128) B128 {
 	if usePCLMUL {
 		return squareB128Asm(a)
 	}
+
 	return squareB128Generic(a)
 }
 
 func nttButterflySlice(u, v []B128, twiddle B128) {
 	if useVPCLMULQDQ && len(u) >= 4 {
 		nttButterflySliceAVX512(u, v, twiddle)
+
 		return
 	}
 	if usePCLMUL {
 		nttButterflySliceAsm(u, v, twiddle)
+
 		return
 	}
 	nttButterflySliceGeneric(u, v, twiddle)
@@ -44,10 +48,12 @@ func nttButterflySlice(u, v []B128, twiddle B128) {
 func nttInvButterflySlice(u, v []B128, twiddle B128) {
 	if useVPCLMULQDQ && len(u) >= 4 {
 		nttInvButterflySliceAVX512(u, v, twiddle)
+
 		return
 	}
 	if usePCLMUL {
 		nttInvButterflySliceAsm(u, v, twiddle)
+
 		return
 	}
 	nttInvButterflySliceGeneric(u, v, twiddle)
@@ -56,10 +62,12 @@ func nttInvButterflySlice(u, v []B128, twiddle B128) {
 func nttXorSlice(u, v []B128) {
 	if useVPCLMULQDQ && len(u) >= 4 {
 		nttXorSliceAVX512(u, v)
+
 		return
 	}
 	if usePCLMUL {
 		nttXorSliceAsm(u, v)
+
 		return
 	}
 	nttXorSliceGeneric(u, v)
@@ -68,10 +76,12 @@ func nttXorSlice(u, v []B128) {
 func foldSlice(dst, lo, hi []B128, r B128) {
 	if useVPCLMULQDQ && len(dst) >= 4 {
 		foldSliceAVX512(dst, lo, hi, r)
+
 		return
 	}
 	if usePCLMUL {
 		foldSliceAsm(dst, lo, hi, r)
+
 		return
 	}
 	foldSliceGeneric(dst, lo, hi, r)
@@ -84,16 +94,19 @@ func innerProd(a, b []B128) B128 {
 	if usePCLMUL {
 		return innerProdAsm(a, b)
 	}
+
 	return innerProdGeneric(a, b)
 }
 
 func mulAddSliceScalar(dst, src []B128, c B128) {
 	if useVPCLMULQDQ && len(dst) >= 4 {
 		mulAddSliceScalarAVX512(dst, src, c)
+
 		return
 	}
 	if usePCLMUL {
 		mulAddSliceScalarAsm(dst, src, c)
+
 		return
 	}
 	mulAddSliceScalarGeneric(dst, src, c)
@@ -103,8 +116,10 @@ func sumcheckDeg2(fLo, fHi, gLo, gHi []B128) (B128, B128, B128) {
 	if useVPCLMULQDQ && len(fLo) >= 4 {
 		var res [3]B128
 		sumcheckDeg2AVX512(&res, fLo, fHi, gLo, gHi)
+
 		return res[0], res[1], res[2]
 	}
+
 	return sumcheckDeg2Generic(fLo, fHi, gLo, gHi)
 }
 
@@ -112,12 +127,14 @@ func mulAddTriple(eq, a, b, c []B128) B128 {
 	if useVPCLMULQDQ && len(eq) >= 4 {
 		return mulAddTripleAVX512(eq, a, b, c)
 	}
+
 	return mulAddTripleGeneric(eq, a, b, c)
 }
 
 func eqIndStep(dst, src []B128, r B128) {
 	if useVPCLMULQDQ && len(src) >= 4 {
 		eqIndStepAVX512(dst, src, r)
+
 		return
 	}
 	eqIndStepGeneric(dst, src, r)
@@ -126,6 +143,7 @@ func eqIndStep(dst, src []B128, r B128) {
 func friFoldLayer(dst, src, tw []B128, r B128) {
 	if useVPCLMULQDQ && len(dst) >= 4 {
 		friFoldLayerAVX512(dst, src, tw, r)
+
 		return
 	}
 	friFoldLayerGeneric(dst, src, tw, r)
@@ -135,14 +153,17 @@ func sumcheckDeg2Interleaved(g, t []B128) (B128, B128, B128) {
 	if useVPCLMULQDQ && len(g) >= 8 {
 		var res [3]B128
 		sumcheckDeg2InterleavedAVX512(&res, g, t)
+
 		return res[0], res[1], res[2]
 	}
+
 	return sumcheckDeg2InterleavedGeneric(g, t)
 }
 
 func foldInterleaved(dst, src []B128, r B128) {
 	if useVPCLMULQDQ && len(dst) >= 4 {
 		foldInterleavedAVX512(dst, src, r)
+
 		return
 	}
 	foldInterleavedGeneric(dst, src, r)
@@ -158,8 +179,10 @@ func sumcheckDeg3Rerand(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi []B128) (B128, 
 			&cLo[0], &cHi[0],
 		}
 		sumcheckDeg3RerandAVX512(&res, &ptrs, len(eqLo))
+
 		return res[0], res[1], res[2]
 	}
+
 	return sumcheckDeg3RerandGeneric(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi)
 }
 
@@ -172,6 +195,7 @@ func nttForwardLast2(data, tw2, tw1 []B128) bool {
 		return false
 	}
 	nttForwardLast2AVX512(&data[0], &tw2[0], &tw1[0], nGroups)
+
 	return true
 }
 
