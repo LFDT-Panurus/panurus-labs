@@ -26,11 +26,10 @@ func TestDriverIdentifier(t *testing.T) {
 
 // TestCmd tests the Cmd function.
 func TestCmd(t *testing.T) {
-	cmd := Cmd()
-	require.NotNil(t, cmd)
-	assert.Equal(t, DriverIdentifier, cmd.Use)
-
 	t.Run("trailing_args", func(t *testing.T) {
+		cmd := Cmd()
+		require.NotNil(t, cmd)
+		assert.Equal(t, DriverIdentifier, cmd.Use)
 		cmd.SetArgs([]string{"extra"})
 		err := cmd.Execute()
 		require.Error(t, err)
@@ -38,6 +37,7 @@ func TestCmd(t *testing.T) {
 	})
 
 	t.Run("invalid_proof_system", func(t *testing.T) {
+		cmd := Cmd()
 		cmd.SetArgs([]string{"--pqidemix", pqidemixDir, "--proof-system", "foo", "--output", t.TempDir()})
 		err := cmd.Execute()
 		require.Error(t, err)
@@ -45,6 +45,7 @@ func TestCmd(t *testing.T) {
 	})
 
 	t.Run("success", func(t *testing.T) {
+		cmd := Cmd()
 		out := t.TempDir()
 		cmd.SetArgs([]string{
 			"--pqidemix", pqidemixDir, "--issuers", issuerDir, "--auditors", auditorDir,
@@ -57,6 +58,28 @@ func TestCmd(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "plonk", p.ProofSystem)
 		assert.Equal(t, uint64(8), p.PrecisionValue)
+	})
+
+	t.Run("success_binius64", func(t *testing.T) {
+		cmd := Cmd()
+		out := t.TempDir()
+		cmd.SetArgs([]string{
+			"--pqidemix", pqidemixDir, "--issuers", issuerDir, "--auditors", auditorDir,
+			"--proof-system", "binius64", "--commitment-scheme", "sha256-binius",
+			"--whir-log-inv-rate", "2", "--bits", "64", "--output", out,
+		})
+		require.NoError(t, cmd.Execute())
+		raw, err := os.ReadFile(filepath.Join(out, "zkatsnarkv1_pp.json"))
+		require.NoError(t, err)
+		p, err := pp.DeserializePublicParams(raw)
+		require.NoError(t, err)
+		assert.Equal(t, "binius64", p.ProofSystem)
+		assert.Equal(t, "sha256-binius", p.CommitmentScheme)
+		assert.Equal(t, ecc.BLS12_381, p.Curve)
+		assert.Equal(t, 2, p.WHIRLogInvRate)
+		assert.Equal(t, 64, p.MaxBits)
+		assert.Empty(t, p.PlonkSRS)
+		assert.Len(t, p.PQIdemixIssuerPublicKeys, 1)
 	})
 }
 
@@ -139,6 +162,33 @@ func TestGen(t *testing.T) {
 		assert.Equal(t, "pedersen", p.CommitmentScheme)
 	})
 
+	t.Run("success_binius64", func(t *testing.T) {
+		out := t.TempDir()
+		args := fastArgs(out)
+		args.ProofSystem = "binius64"
+		args.CommitmentScheme = "sha256-binius"
+		args.Curve = "bls12_381"
+		args.MaxBits = 64
+		args.WHIRLogInvRate = 2
+		args.Issuers = []string{issuerDir}
+		args.Auditors = []string{auditorDir}
+		var raw []byte
+		stdout := captureStdout(t, func() {
+			raw, err = Gen(args)
+		})
+		require.NoError(t, err)
+		assert.Contains(t, stdout, "binius64")
+		assert.Contains(t, stdout, "transparent setup")
+		p, err := pp.DeserializePublicParams(raw)
+		require.NoError(t, err)
+		assert.Equal(t, "binius64", p.ProofSystem)
+		assert.Equal(t, "sha256-binius", p.CommitmentScheme)
+		assert.Equal(t, ecc.BLS12_381, p.Curve)
+		assert.Equal(t, 64, p.MaxBits)
+		assert.Equal(t, 2, p.WHIRLogInvRate)
+		assert.Empty(t, p.PlonkSRS)
+	})
+
 	t.Run("open_policy_warning", func(t *testing.T) {
 		var err error
 		stdout := captureStdout(t, func() {
@@ -164,6 +214,15 @@ func TestGen(t *testing.T) {
 		{"invalid_commitment_scheme", func(a *GeneratorArgs) { a.CommitmentScheme = "md5" }, "unsupported commitment scheme"},
 		{"plonkfri_bls12_381", func(a *GeneratorArgs) { a.ProofSystem = "plonkfri"; a.Curve = "bls12_381" }, "supports only Curve"},
 		{"hyperplonk_bls12_381", func(a *GeneratorArgs) { a.ProofSystem = "hyperplonk"; a.Curve = "bls12_381" }, "supports only Curve"},
+		{"binius64_wrong_commitment", func(a *GeneratorArgs) {
+			a.ProofSystem = "binius64"
+			a.CommitmentScheme = "poseidon2"
+		}, "sha256-binius"},
+		{"binius64_invalid_rate", func(a *GeneratorArgs) {
+			a.ProofSystem = "binius64"
+			a.CommitmentScheme = "sha256-binius"
+			a.WHIRLogInvRate = 4
+		}, "WHIRLogInvRate"},
 		{"zero_bits", func(a *GeneratorArgs) { a.MaxBits = 0 }, "invalid bits"},
 		{"too_many_bits", func(a *GeneratorArgs) { a.MaxBits = 65 }, "invalid bits"},
 		{"precision_exceeds_bits", func(a *GeneratorArgs) { a.Precision = 9 }, "must not exceed MaxBits"},

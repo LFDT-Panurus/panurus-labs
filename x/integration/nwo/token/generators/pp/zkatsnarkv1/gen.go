@@ -145,6 +145,9 @@ func (d *ZkatsnarkPublicParamsGenerator) Generate(tms *topology.TMS, wallets *to
 	// Build, validate and set up the public parameters (circuit keys included).
 	params, err := setup.GeneratePublicParams(setup.GenerateOptions{
 		Version:                  d.DriverVersion,
+		ProofSystem:              zkatsnarkcrypto.ProofSystem(tms),
+		CommitmentScheme:         zkatsnarkcrypto.CommitmentScheme(tms),
+		WHIRLogInvRate:           zkatsnarkcrypto.WHIRLogInvRate(tms),
 		MaxBits:                  int(bits),
 		PQIdemixIssuerPublicKeys: pqidemixKeys,
 		Issuers:                  issuers,

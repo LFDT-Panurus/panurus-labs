@@ -244,11 +244,10 @@ The following items remain before considering `binius64` production-ready:
      $14 \to 12$, and Round-0 `Layouts[0].LogLen` $14 \to 13$).
    - `pqidemix/lnp` verifier optimization and zero-copy driver framing to push `W=32` end-to-end validator throughput
      further beyond `5,054 ops/s` (where `pqidemix` currently accounts for `~48%` of validator CPU).
-2. **CLI Help Strings, Golden Regression Vectors & Integration Suite:**
-   - Update `tokengen` flag help text (`x/integration/cmd/tokengen/cobra/pp/zkatsnarkv1/gen.go`) to list `binius64` and
-     `sha256-binius` (already parsed at runtime via `setup.ParseProofSystem` / `setup.ParseCommitmentScheme`).
-   - Add a `binius64` frozen regression vector directory under `nogh/v1/regression/testdata/` and a `binius64` scenario
-     to the Fabric/Chaguar integration test suite (`integration-tests-chaguar-zkatsnark`).
+2. **Golden Regression Vectors:**
+   - Add a `binius64` frozen regression vector directory under `nogh/v1/regression/testdata/` (`tokengen` CLI flags
+     `--proof-system binius64`, `--commitment-scheme sha256-binius`, `--whir-log-inv-rate`, NWO PP/topology wiring,
+     and Chaguar integration specs `T20`/`T20.1` are implemented and wired into `.github/workflows/integration-tests.yml`).
 3. **Per-Rate Proof-Size Table & Updated `arm64` `r7` Measurements:**
    - Document measured proof-size distributions across `WHIRLogInvRate ∈ {1, 2, 3}` and re-measure Apple Silicon
      `arm64` post-`r7` latencies alongside the Sapphire Rapids `amd64` tables.

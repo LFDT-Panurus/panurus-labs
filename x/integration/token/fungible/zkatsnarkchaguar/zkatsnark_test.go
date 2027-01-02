@@ -188,6 +188,29 @@ var _ = Describe("EndToEnd", func() {
 				fungible.TestLocalTokensUpgradeWithAlias(ts.II, "auditor", nil, selector, upgradeTMSAlias)
 			})
 		})
+
+		// Transparent pure-Go Binius64+1 proof system with sha256-binius commitments
+		// (default 16-bit precision matching TestAll overflow checks, default BaseFold rate rho=1/8).
+		Describe("Fungible with Binius64", t.Label, func() {
+			ts, selector := newBinius64TestSuite(t.CommType, Aries|WithEndorsers, t.ReplicationFactor, 0, "alice", "bob", "charlie")
+			BeforeEach(ts.Setup)
+			AfterEach(ts.TearDown)
+			It("succeeded", Label("T20"), func() {
+				fungible.TestAll(ts.II, "auditor", nil, true, selector)
+			})
+			It("Update public params (append new auditor and issuer)", Label("T20.1"), func() {
+				fungible.TestPublicParamsUpdate(
+					ts.II,
+					"newAuditor",
+					fungible.PrepareUpdatedPublicParams(ts.II, "newAuditor", "newIssuer", "default", true),
+					"default",
+					false,
+					selector,
+					true,
+					fungible.WithRestartAfterUpdate(endorserNode),
+				)
+			})
+		})
 	}
 
 	for _, tokenSelector := range integration2.TokenSelectors {
@@ -262,6 +285,32 @@ func newTestSuite(commType fsc.P2PCommunicationType, mask int, factor int, token
 	}
 
 	return newSuite(tmsOpts, topologyOpts...), selector
+}
+
+// newBinius64TestSuite returns a suite running a ZKAT-SNARK network on fabricx
+// backed by the transparent pure-Go binius64 proof system (sha256-binius commitments,
+// default 16-bit precision to match fungible.TestAll's 16-bit overflow assertions).
+func newBinius64TestSuite(commType fsc.P2PCommunicationType, mask int, factor int, whirLogInvRate int, names ...string) (*testSuite, *token2.ReplicaSelector) {
+	opts, selector := token2.NewReplicationOptions(factor, names...)
+	tmsOpts := common.Opts{
+		Backend:  chaguar.PlatformName,
+		CommType: commType,
+		DefaultTMSOpts: common.TMSOpts{
+			TokenSDKDriver: zkatsnarkv1.DriverIdentifier,
+			Aries:          mask&Aries > 0,
+		},
+		NoAuditor:           mask&NoAuditor > 0,
+		AuditorAsIssuer:     mask&AuditorAsIssuer > 0,
+		HSM:                 mask&HSM > 0,
+		WebEnabled:          mask&WebEnabled > 0,
+		SDKs:                []node.SDK{&chaguarzkatsnark.SDK{}},
+		Monitoring:          false,
+		ReplicationOpts:     opts,
+		FSCBasedEndorsement: mask&WithEndorsers > 0,
+		FSCLogSpec:          "info",
+	}
+
+	return newSuite(tmsOpts, topology.WithBinius64(whirLogInvRate)), selector
 }
 
 // newUpgradeTestSuite returns a suite running on fabricx a network that starts with fabtoken public

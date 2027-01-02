@@ -19,6 +19,7 @@ import (
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible/sdk/endorser"
 	issuer2 "github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible/sdk/issuer"
 	"github.com/LFDT-Panurus/panurus-labs/x/integration/token/fungible/sdk/party"
+	"github.com/LFDT-Panurus/panurus-labs/x/token/core/zkatsnark/nogh/v1/setup"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token"
 	fabric2 "github.com/LFDT-Panurus/panurus/integration/nwo/token/fabric"
 	"github.com/LFDT-Panurus/panurus/integration/nwo/token/generators/crypto/zkatdlognoghv1"
@@ -41,10 +42,35 @@ type Option func(tokenTopology *token.Topology, tms *ttopology.TMS)
 
 // PQIdemixMaxSignatureBytes and PQIdemixMaxRequestBytes are the validation limits of a topology with pqidemix
 // owners: a pqidemix signature is about 43 KiB, over the default 4 KiB, and a request carries one per input.
+// TransparentProofMaxProofBytes, TransparentProofMaxActionBytes, and TransparentProofMaxRequestBytes raise
+// proof/action/request caps for transparent backends such as binius64 (~200-206 KiB proofs, up to 2 MiB cap).
 const (
-	PQIdemixMaxSignatureBytes = 128 << 10
-	PQIdemixMaxRequestBytes   = 4 << 20
+	PQIdemixMaxSignatureBytes       = 128 << 10
+	PQIdemixMaxRequestBytes         = 4 << 20
+	TransparentProofMaxProofBytes   = 4 << 20
+	TransparentProofMaxActionBytes  = 16 << 20
+	TransparentProofMaxRequestBytes = 16 << 20
 )
+
+// WithBinius64 configures the default ZKAT-SNARK TMS to use the transparent pure-Go
+// binius64 proof system with sha256-binius commitments and raises validation limits
+// so Binius64+1 proofs and pqidemix signatures fit. A zero whirLogInvRate selects the
+// default BaseFold inverse rate (3, rho = 1/8).
+func WithBinius64(whirLogInvRate int) Option {
+	return func(tokenTopology *token.Topology, tms *ttopology.TMS) {
+		zkatsnarkv1.WithProofSystem(tms, setup.ProofSystemBinius64)
+		zkatsnarkv1.WithCommitmentScheme(tms, setup.CommitmentSHA256Binius)
+		if whirLogInvRate != 0 {
+			zkatsnarkv1.WithWHIRLogInvRate(tms, whirLogInvRate)
+		}
+		tokenTopology.SetValidationLimits(utils.ResourceLimits{
+			MaxSignatureBytes: PQIdemixMaxSignatureBytes,
+			MaxProofBytes:     TransparentProofMaxProofBytes,
+			MaxActionBytes:    TransparentProofMaxActionBytes,
+			MaxRequestBytes:   TransparentProofMaxRequestBytes,
+		})
+	}
+}
 
 // WithPQIdemixOwners makes the owner wallets of the default TMS pqidemix (post-quantum) wallets, and raises
 // the validation limits of every node so that their signatures fit. It only applies to the ZKAT-SNARK driver.

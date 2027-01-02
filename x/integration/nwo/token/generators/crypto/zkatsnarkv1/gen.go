@@ -106,6 +106,71 @@ func IsCSP(tms *topology.TMS) bool {
 	return false
 }
 
+// WithProofSystem configures the SNARK proof system backend for the TMS
+// (e.g. "plonk", "plonkfri", "hyperplonk", "binius64").
+func WithProofSystem(tms *topology.TMS, proofSystem string) {
+	if tms.BackendParams == nil {
+		tms.BackendParams = map[string]any{}
+	}
+	tms.BackendParams["zkatsnark.proof_system"] = proofSystem
+}
+
+// ProofSystem returns the configured SNARK proof system backend for the TMS,
+// or empty string when unset (which falls back to setup.GeneratePublicParams default).
+func ProofSystem(tms *topology.TMS) string {
+	if tms == nil || tms.BackendParams == nil {
+		return ""
+	}
+	if s, ok := tms.BackendParams["zkatsnark.proof_system"].(string); ok {
+		return s
+	}
+
+	return ""
+}
+
+// WithCommitmentScheme configures the value/type commitment scheme for the TMS
+// (e.g. "poseidon2", "sha256-binius").
+func WithCommitmentScheme(tms *topology.TMS, scheme string) {
+	if tms.BackendParams == nil {
+		tms.BackendParams = map[string]any{}
+	}
+	tms.BackendParams["zkatsnark.commitment_scheme"] = scheme
+}
+
+// CommitmentScheme returns the configured commitment scheme for the TMS,
+// or empty string when unset.
+func CommitmentScheme(tms *topology.TMS) string {
+	if tms == nil || tms.BackendParams == nil {
+		return ""
+	}
+	if s, ok := tms.BackendParams["zkatsnark.commitment_scheme"].(string); ok {
+		return s
+	}
+
+	return ""
+}
+
+// WithWHIRLogInvRate overrides the BaseFold/WHIR inverse rate log2(1/rho) for the TMS.
+func WithWHIRLogInvRate(tms *topology.TMS, logInvRate int) {
+	if tms.BackendParams == nil {
+		tms.BackendParams = map[string]any{}
+	}
+	tms.BackendParams["zkatsnark.whir_log_inv_rate"] = logInvRate
+}
+
+// WHIRLogInvRate returns the configured BaseFold/WHIR inverse rate log2(1/rho)
+// for the TMS, or 0 when unset.
+func WHIRLogInvRate(tms *topology.TMS) int {
+	if tms == nil || tms.BackendParams == nil {
+		return 0
+	}
+	if v, ok := tms.BackendParams["zkatsnark.whir_log_inv_rate"].(int); ok {
+		return v
+	}
+
+	return 0
+}
+
 var logger = logging.MustGetLogger()
 
 type CryptoMaterialGenerator struct {

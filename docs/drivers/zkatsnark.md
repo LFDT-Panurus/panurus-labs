@@ -1113,8 +1113,9 @@ tokengen gen zkatsnark.v1 \
 | `-s`, `--issuers` | none | Issuer MSP directories (X.509) |
 | `-a`, `--auditors` | none | Auditor MSP directories (X.509) |
 | `-p`, `--proof-system` | `plonk` | `plonk`, `plonkfri`, `hyperplonk`, `hyperplonk-johnson`, `hyperplonk-capacity`, or `binius64` |
-| `-c`, `--curve` | `bls12_381` | `bn254` or `bls12_381` (transparent backends require `bn254`) |
+| `-c`, `--curve` | `bls12_381` | `bn254` or `bls12_381` (`plonkfri` and `hyperplonk*` require `bn254`; `binius64` accepts either) |
 | `--commitment-scheme` | `poseidon2` | `poseidon2`, `mimc`, `pedersen`, `sha256`, `sha256-compact`, `sha256-binius`, `sha3`, or `keccak256` |
+| `--whir-log-inv-rate` | `0` (`= 3`) | Override BaseFold/WHIR inverse rate $\log_2(1/\rho)$ for `binius64` and `hyperplonk*` (`0` = default `3`, or `1`, `2`, `3`) |
 | `-b`, `--bits` | `64` | `MaxBits` (`1..64`), circuit value bit-width |
 | `--precision` | `0` (`= --bits`) | Token quantity precision, at most `--bits` |
 | `--legacy-dlog` | none | Path to serialized BLS12-381 ZKAT-DLOG public parameters (triggers `SetupMigration`) |

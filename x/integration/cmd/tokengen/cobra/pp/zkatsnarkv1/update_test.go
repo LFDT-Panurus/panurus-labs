@@ -53,6 +53,8 @@ func assertCircuitPreserved(t *testing.T, want, got *pp.PublicParams) {
 	assert.Equal(t, want.VKMigration, got.VKMigration)
 	assert.Equal(t, want.Curve, got.Curve)
 	assert.Equal(t, want.ProofSystem, got.ProofSystem)
+	assert.Equal(t, want.CommitmentScheme, got.CommitmentScheme)
+	assert.Equal(t, want.WHIRLogInvRate, got.WHIRLogInvRate)
 	assert.Equal(t, want.MaxBits, got.MaxBits)
 	assert.Equal(t, want.PrecisionValue, got.PrecisionValue)
 	assert.Equal(t, want.PQIdemixIssuerPublicKeys, got.PQIdemixIssuerPublicKeys)
@@ -166,6 +168,35 @@ func TestUpdate(t *testing.T) {
 		err := Update(&UpdateArgs{InputFile: input, OutputDir: t.TempDir(), Extras: []string{"bad"}})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed loading extras")
+	})
+
+	t.Run("binius64_roundtrip", func(t *testing.T) {
+		inDir := t.TempDir()
+		args := fastArgs(inDir)
+		args.ProofSystem = "binius64"
+		args.CommitmentScheme = "sha256-binius"
+		args.MaxBits = 64
+		args.WHIRLogInvRate = 2
+		args.Issuers = []string{issuerDir}
+		args.Auditors = []string{auditorDir}
+		var raw []byte
+		var err error
+		captureStdout(t, func() { raw, err = Gen(args) })
+		require.NoError(t, err)
+		biniusOrig, err := pp.DeserializePublicParams(raw)
+		require.NoError(t, err)
+
+		out := t.TempDir()
+		require.NoError(t, Update(&UpdateArgs{
+			InputFile: filepath.Join(inDir, "zkatsnarkv1_pp.json"),
+			OutputDir: out,
+			Append:    true,
+			Issuers:   []string{auditorDir},
+		}))
+		got := readPP(t, filepath.Join(out, "zkatsnarkv1_pp.json"))
+		assert.Equal(t, []driver.Identity{issuerID, auditorID}, got.Issuers())
+		assert.Equal(t, []driver.Identity{auditorID}, got.Auditors())
+		assertCircuitPreserved(t, biniusOrig, got)
 	})
 
 	t.Run("nil_args", func(t *testing.T) {
