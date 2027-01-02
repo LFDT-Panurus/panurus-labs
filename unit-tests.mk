@@ -18,7 +18,7 @@ unit-tests:
 	@fail=""; \
 	for m in $(UNIT_TEST_MODULES); do \
 		echo "Testing module $$m"; \
-		(cd $$m && go test $(RACE_FLAG) -p 2 -timeout 30m -cover ./...) || fail="$$fail $$m"; \
+		(cd $$m && go test $(RACE_FLAG) -p 1 -timeout 30m -cover ./...) || fail="$$fail $$m"; \
 	done; \
 	if [ -n "$$fail" ]; then echo "$@: failing modules:$$fail" >&2; exit 1; fi
 

@@ -12,7 +12,7 @@
 [2. 2× PQ AnonCred Analysis](#2-2-performance-low-latency--stability-post-quantum-anonymous-credential-analysis) ·
 [3. Hard Walls & Invariants](#3-hard-walls--soundness-invariants) ·
 [4. Scaling Plots](#4-sapphire-rapids-scaling-plots) ·
-[5. Implemented History](#5-implemented-history-0a1c9fa--r25) ·
+[5. Implemented History](#5-implemented-history-0a1c9fa--r26) ·
 [6. Bibliography](#6-bibliography)
 
 ---
@@ -78,7 +78,7 @@
 | **Full `sha256` Prover `rate=2`** (`r21` / `r22` opt-in `v12+Octopus`) | `16` / `true` / `13` / `15` | **68.19 ms** / **67.60 ms** | **79.03** / **79.29 ops/s** (12.65 / 12.61 ms/op) | 2.8–9.5% / **1.8–2.1%** *(2.22× / 2.23× vs. `f5fdbb9`)* | ~87–98 ops/s *(2× = 158 needs GPU/128C/`Binius64`)* |
 | **Full `sha256` Verifier `rate=2`** (`r21` / `r22` opt-in `v12+Octopus`)* | `16` / `true` / `13` / `15` | **7.60 ms** / **6.67 ms** | **4,054.2** / **4,565.3 ops/s** (`r22` 6.79 ms P50) | 2.8–7.0% / **12.1–16.8%** *(+22.4% vs. `f5fdbb9`)* | ~6.5–7.7k classical Idemix / **~3.3–4.5k PQ `pqidemix`** (CV<8%) |
 
-*\*Verifier rows show full `W=1..32` sweep numbers (`4,665.0 ops/s`, `+14.3%` vs. `r20`, CV `15.3%`). A separate isolated `r22` A/B run measured `base_v11 4,098.6` (`7.43 ms`, CV `15.2%`) → `+v12+Octopus 4,678.6 ops/s` (`6.56 ms` / `-11.7%`, `+14.2%` tput, CV `13.9%`); see [§5](#5-implemented-history-0a1c9fa--r25).*
+*\*Verifier rows show full `W=1..32` sweep numbers (`4,665.0 ops/s`, `+14.3%` vs. `r20`, CV `15.3%`). A separate isolated `r22` A/B run measured `base_v11 4,098.6` (`7.43 ms`, CV `15.2%`) → `+v12+Octopus 4,678.6 ops/s` (`6.56 ms` / `-11.7%`, `+14.2%` tput, CV `13.9%`); see [§5](#5-implemented-history-0a1c9fa--r26).*
 
 *Apple M1 Max (10 cores) reference:* `poseidon2` ($\mu=12$, CPU `UniqueDecoding` `rate=3`) **16.0 ms** P50 `W=1`, **130 ops/s** at `W=4`; `sha256-compact` ($\mu=16$, `-tags metal`, `Johnson` `rate=2`, `W=10`) **30.62 ops/s** (+11.3% with `-max_final_vars=6 -octopus`).
 
@@ -97,7 +97,7 @@
 
 ## 1. Pending Work & Priorities
 
-*(Completed waves `r21` — Full `sha256` $\mu=17\to 16$ `PairedGate`, 2.12×–2.22× — through `r25` are recorded in [§5 Implemented History](#5-implemented-history-0a1c9fa--r25).)*
+*(Completed waves `r21` — Full `sha256` $\mu=17\to 16$ `PairedGate`, 2.12×–2.22× — through `r26` are recorded in [§5 Implemented History](#5-implemented-history-0a1c9fa--r26).)*
 
 ### 1A. Verifier Stability, Wire Format & PQ Identity Path
 

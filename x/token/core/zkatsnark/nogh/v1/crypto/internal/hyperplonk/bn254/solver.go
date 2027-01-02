@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"math/big"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -345,8 +346,7 @@ func buildPrunedSolverLevels(spr *cs.SparseR1CS, idx *piop.Index) [][]uint32 {
 	for li := len(spr.Levels) - 1; li >= 0; li-- {
 		level := spr.Levels[li]
 		kept := make([]uint32, 0, len(level))
-		for k := len(level) - 1; k >= 0; k-- {
-			iID := level[k]
+		for _, iID := range slices.Backward(level) {
 			pi := instructions[iID]
 			if bpKinds[pi.BlueprintID] != bpKindAdd {
 				kept = append(kept, iID)
