@@ -132,6 +132,25 @@ cannot collide with 65 B or 97 B, though `AssertCorollary56Safe` does not check 
   `ActionHash` binding (any modified action produces a fresh statement), but does not formally prove proof-byte
   non-malleability for an identical statement $x$.
 
+### Practical Security Assessment in ZKAT-SNARK
+
+Whether `binius64` is "secure" as used in `zkatsnark` depends on the threat model and deployment stage:
+
+| Dimension | Verdict | Effective Level & Rationale |
+|---|---|---|
+| **Paper math (ePrint 2026/3591)** | **Sound** *(internal review of unreviewed preprint; minor negligible errata only)* | Core IOP soundness, HVZK, $q+1$ leaf entropy, QROM reprogramming, and QROM tSE proofs hold under stated model. |
+| **Classical security (ROM)** | **Strong** | **~110-bit provable** ROM extraction (folding-dominated $2^{17}/2^{128} = 2^{-111}$ for `2×2` at `rate=1/8`), **128-bit** FRI query phase, and 256-bit salted SHA-256 commitments/leaves. |
+| **Post-quantum soundness (QROM)** | **Moderate — NOT 128-bit PQ** | **~53.2-bit provable** for `ActionCircuit 2×2` at `rate=1/8` (Theorem 50, $12 t^2 \cdot 2^{-111} = 1/2$; `51.7–54.2` bits across Table 11). Even ignoring folding-bound looseness, **Grover's algorithm on the Fiat–Shamir FRI query round** ($\lambda = 128, g = 0$) gives a real $O(2^{64})$ quantum hash-evaluation attack (and $\sim 2^{55.5}$ if a prover can saturate $2^{-111}$ folding error). |
+| **Post-quantum ZK (with Panurus salts)** | **Strong heuristically, unproved formally** | Unsalted $\Pi^*$ has a weak provable QROM ZK bound ($2^{31.8}\text{–}2^{54.3}$); Panurus's 256-bit per-tree salted leaves plausibly lift leaf hiding to **~128-bit quantum** (matching `aesCTRRNG`), pending a formal KDF O2H proof (where Lemma 39 reprogramming becomes the new cap). |
+| **ZKAT-SNARK circuit & binding** | **Sound by inspection & negative tests (unaudited)** | Exact 128-bit adders, range/non-zero checks, and `ActionHash` absorbed into $z_0$ prevent inflation and output redirection under weak tSE. Upper ledger layers must not rely on raw `BalanceProof.Proof` byte hashes for uniqueness unless covered by owner signatures. |
+| **Production readiness today** | **Not ready (Unaudited)** | Implementation risk dominates: pure-Go engine + 43 custom Plan 9 `arm64`/`amd64` assembly kernels + salted-Merkle deviation have no independent external audit. |
+
+Achieving **$\ge 100$-bit post-quantum soundness** (beyond ~64-bit Grover resistance) would require a larger extension
+field (or repeated/batched $\mathrm{GF}(2^{128})$ challenges) and a higher classical FRI query target
+($\lambda \approx 200\text{–}256$). For a deep mathematical walkthrough of ePrint 2026/3591 and Panurus's variant
+(aimed at cryptography researchers and PhD students), see
+[Binius64+1 Cryptographic Primer](zkatsnark-binius64-crypto-primer.md).
+
 ### ActionCircuit Soundness & Parameter Coupling
 
 - **Exact 128-bit unsigned value conservation:** `sumIn = (∑ InValues) + PublicValueDelta` and `sumOut = ∑ OutValues`
@@ -277,7 +296,7 @@ The following items remain before considering `binius64` production-ready:
      (preserves the Binius64+1 protocol, 128-bit FRI query target, and verifier engine while dropping `LogAnd`
      $13 \to 12$, `LogZero` $14 \to 12$, and Round-0 `Layouts[0].LogLen` $14 \to 13$).
    - `pqidemix/lnp` verifier optimization and zero-copy driver framing to push `W=32` end-to-end validator throughput
-     further beyond `5,054 ops/s` (where `pqidemix` currently accounts for `~48%` of validator CPU).
+     further beyond `5,054 ops/s` (where cold 2-input `pqidemix` accounts for `~58%` of `W=1` sequential verify time).
 2. **Golden Regression Vectors:**
    - Add a `binius64` frozen regression vector directory under `nogh/v1/regression/testdata/` (`tokengen` CLI flags
      `--proof-system binius64`, `--commitment-scheme sha256-binius`, `--whir-log-inv-rate`, NWO PP/topology wiring,

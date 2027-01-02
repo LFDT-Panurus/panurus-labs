@@ -26,19 +26,19 @@
 |---|---|---|---|
 | **SHA-256 Prover (`W=32`)** | `213.0 ops/s` (`sha256-compact`, rate `1/2`); `98.3 ops/s` (`sha256` full, rate `1/2`) | **`1,529.8 ops/s`** (rate `1/2`), **`1,153.4 ops/s`** (rate `1/4`), **`759.7 ops/s`** (rate `1/8`) | **Binius64+1 wins decisively:** `15.56×` faster than full `sha256` at rate `1/2`, `7.18×` faster than truncated `sha256-compact`. |
 | **SHA-256 Prover (`W=1` P50)** | `47.5 ms` (`sha256-compact`, rate `1/2`); `67.2 ms` (`sha256` full, rate `1/2`) | **`17.8 ms`** (rate `1/2`), **`24.5 ms`** (rate `1/4`), **`37.2 ms`** (rate `1/8`) | **Binius64+1 wins:** `3.77×` lower latency than full `sha256`, `2.66×` lower than `sha256-compact`. |
-| **Validator (`W=1` / `W=8` / `W=32`)** | `v13` seq (`rate=1/4`): `7.1 ms` / `1,082.5` / `4,050.9 ops/s`; **`v13 + adaptive` (`rate=1/4`): `4.58 ms` (`217.2 ops/s`) / `1,665.0` / `4,119.3 ops/s`**; `v12` no Local VK: `11.3 ms` / `680.2` / `2,644.5 ops/s` | **`r7` seq (`rate=1/8`): `5.81 ms` (`171.7 ops/s`) / `1,305.4` / `5,054.5 ops/s`** *(no Local VK RAM; `adaptive` **Not measured**)* | **Split verdict:** HyperPlonk `v13 + adaptive` wins `W=1..8` latency (`-21%` P50); **Binius64+1 wins `W=32` throughput** (`+22.7%` vs `v13+adaptive`, `+24.8%` vs `v13` seq, `+91.1%` vs `v12`, `-46%` alloc rate). *(Rate mismatch: `1/8` vs `1/4`; HyperPlonk `1/8` validator **Not measured**.)* |
+| **Validator (`W=1` / `W=8` / `W=32`)** | `v13` seq (`rate=1/4`): `7.1 ms` / `1,082.5` / `4,050.9 ops/s`; **`v13 + adaptive` (`rate=1/4`): `4.58 ms` (`217.2 ops/s`) / `1,665.0` / `4,119.3 ops/s`**; `v12` no Local VK: `11.3 ms` / `680.2` / `2,644.5 ops/s` | **`r7` seq (`rate=1/8`): `5.81 ms` (`171.7 ops/s`) / `1,305.4` / `5,054.4 ops/s`** *(no Local VK RAM; `adaptive` **Not measured**)* | **Split verdict:** HyperPlonk `v13 + adaptive` wins `W=1..8` latency (`-21%` P50); **Binius64+1 wins `W=32` throughput** (`+22.7%` vs `v13+adaptive`, `+24.8%` vs `v13` seq, `+91.1%` vs `v12`, `-46%` alloc rate). *(Rate mismatch: `1/8` vs `1/4`; HyperPlonk `1/8` validator **Not measured**.)* |
 | **Proof Size (`2×2`)** | `rate=1/4`: `~610 KiB` (`v12`) / `~300 KiB` (`v13` Local VK, `sha256-compact`); `rate=1/8`: `~1,001 KiB` (`UniqueDecoding`), `~407 KiB` (`poseidon2` `johnson`) | **`rate=1/8`: `~200–206 KiB`** *(self-contained; `rate=1/4` & `1/2` **Not measured**)* | **Binius64+1 wins at `rate=1/8`** without needing `128–256 MiB/arity` Local VK RAM at `rate=1/8` (`64–128 MiB/arity` at `rate=1/4`). |
 | **Algebraic Hash (`poseidon2`)** | Supported (`16.0 ms` M1 Max `W=1` CPU; Sapphire Rapids **`Not measured`**) | **Not supported** (coupled to `sha256-binius`) | **HyperPlonk only** if `poseidon2` / `mimc` / `pedersen` / `sha3` / `keccak256` is required. |
 | **SHA-256 Commitment Security** | `sha256`: ~126.8-bit (reduced mod $r$); `sha256-compact`: **104-bit** `TokenType` collision, ~80-bit Grover hiding | **`sha256-binius`: full 256-bit** raw SHA-256 (128-bit classical / ~85-bit BHT, Corollary-56 safe) | **Binius64+1 wins** on NIST SHA-256 security (no truncation, no mod-$r$ reduction). |
-| **Ecosystem & Maturity** | Frozen golden regression vectors, Chaguar integration suite, optional Metal GPU (`-tags metal`) | Bidirectional Rust↔Go wire parity; **no** frozen regression vectors or Chaguar suite yet; CPU-only | **HyperPlonk is further integrated** into repo regression/integration tooling. |
+| **Ecosystem & Maturity** | Frozen golden regression vectors, Chaguar integration suite, optional Metal GPU (`-tags metal`) | Bidirectional Rust↔Go wire parity (salted fork) & Chaguar specs `T20`/`T20.1`; **no** frozen regression vectors yet; CPU-only | **HyperPlonk is further integrated** into repo regression tooling. |
 
 ### When to Choose Which
 - **Choose `binius64` (`sha256-binius`)** when NIST SHA-256 commitments (without truncation), high server-side `amd64`
   proving/validation throughput, self-contained `~200–206 KiB` proofs (at `rate=1/8`), or Rust↔Go cross-language wire
-  compatibility are primary goals.
-- **Choose `hyperplonk` (`UniqueDecoding`)** when you need `poseidon2` or non-SHA-256 commitment schemes, a
-  paper-proved WHIR unique-decoding MCA bound (`ePrint 2024/1586`) rather than ePrint 2026/3591, optional Apple Silicon
-  Metal GPU offloading, or existing regression/Chaguar integration coverage.
+  compatibility (against the salted reference fork) are primary goals.
+- **Choose `hyperplonk` (`UniqueDecoding`)** when you need `poseidon2` or non-SHA-256 commitment schemes, a higher
+  provable algebraic-folding QROM margin (254-bit $\mathbb{F}_r$ avoids Binius64+1's $\sim 2^{52}\text{–}2^{54}$
+  $\mathrm{GF}(2^{128})$ folding cap), optional Apple Silicon Metal GPU offloading, or frozen golden regression coverage.
 - **Do not use `hyperplonk-capacity`** in production (general capacity conjecture refuted by `2025/2010`, `2025/2046`).
 
 ---
@@ -52,7 +52,7 @@
 | **Base Field** | BN254 prime scalar field $\mathbb{F}_r$ ($\approx 253.60$ bits) | Binary extension field $\mathrm{GF}(2^{128})$ ($x^{128} + x^7 + x^2 + x + 1$) |
 | **Arithmetization** | `gnark` `SparseR1CS` on $\{0,1\}^\mu$ + `PairedGate` + native LogUp-GKR lookups (`NativeLookups`) | Native 64-bit binary-word `AND` + `ZERO` constraints (`IMUL=0, BMUL=0`) |
 | **PCS & IOP** | HyperPlonk PIOP + `piop/packer.go` + WHIR PCS (256-bit SHA-256 Merkle trees, 32 B salts) | 2-round ZK BaseFold (`q+1` ZK pad, Lemma 30) + Gao–Mateer additive-NTT FRI + IronSpartan outer ZK wrapper |
-| **Soundness Regime** | `hyperplonk`: paper-proved `UniqueDecoding` (`2024/1586`); `hyperplonk-johnson`: unreviewed `2025/2051`, `2025/2110`; `hyperplonk-capacity`: **refuted in general** | ePrint 2026/3591 ($\Pi^*$), 128-bit FRI query security (`q=155` at `rate=1/8`), Corollary-56 SHA-256 domain separation |
+| **Soundness Regime** | `hyperplonk`: paper-proved `UniqueDecoding` (`2024/1586`); `hyperplonk-johnson`: unreviewed `2025/2051`, `2025/2110`; `hyperplonk-capacity`: **refuted in general** | ePrint 2026/3591 ($\Pi^*$, `UniqueDecoding` $\delta=(1-2^{-\ell_\rho})/2$), 128-bit FRI query target (`g=0`, `q=155` at `rate=1/8`), Panurus salted-Merkle extension + Corollary-56 $L_\Pi^{\text{Panurus}}$ guard |
 | **Fiat-Shamir / Merkle Separation** | Standard SHA-256 transcript & Merkle trees (no Merkle position binding) | QROM-hardened `StreamHasherChallenger`, `BiniusCompressIV`, 63-byte `DeriveLeafSalt`, Corollary-56 $L_\Pi$ guard (`AssertCorollary56Safe`) |
 | **Commitment Schemes** | 7 schemes: `poseidon2`, `mimc`, `pedersen`, `sha256`, `sha256-compact`, `sha3`, `keccak256` | 1 scheme: `sha256-binius` (97 B note `0x11`, 65 B type `0x12`, raw 256-bit digests) |
 | **External Audit** | None (custom PIOP, WHIR, `piop/packer.go`, HVZK are unreviewed research code) | None (pure-Go engine & 43 assembly kernels are unreviewed research code) |
@@ -61,9 +61,9 @@
 
 | Tuple | Classical Soundness / Binding | Unbounded QROM Bound | Key Caveats |
 |---|---|---|---|
-| **`binius64` + `sha256-binius`** | ~128-bit FRI query + 128-bit SHA-256 collision / 256-bit hiding | ~62.7-bit query ($T^2\varepsilon$), ~85-bit BHT on 256-bit SHA-256 | Unaudited implementation of ePrint 2026/3591. |
-| **`hyperplonk` (`UniqueDecoding`) + `sha256`/`poseidon2`** | ~128-bit RBR (`227.69`-bit margin on BN254) + ~126.8-bit commitment | ~62.7-bit query ($T^2\varepsilon$), ~84.5-bit BHT on 254-bit commitments | `poseidon2` is non-NIST algebraic; `sha256` has `~15.6×` slower `W=32` prover (`2.8×–3.8×` slower `W=1` P50) than `binius64`. |
-| **`hyperplonk-johnson` + `sha256-compact`** | ~128-bit RBR (`177.44`-bit margin); **104-bit** `TokenType` collision | ~62.7-bit query; **~69.3-bit BHT** (`TokenType`), **~80-bit** single-target Grover hiding | Unreviewed Johnson preprints (`2025/2051`, `2025/2110`) + truncated `TokenType` (208 b) & randomness (160 b). |
+| **`binius64` + `sha256-binius`** | **~110-bit provable** ROM extraction ($2^{17}/2^{128}$ folding term) + 128-bit FRI query target + 128-bit SHA-256 collision / 256-bit hiding | **~53.2-bit provable** QROM tSE (`ActionCircuit 2×2`, Thm. 50, $\mathrm{GF}(2^{128})$ folding-limited; `51.7–54.2` bits in Table 11); $\le 64$-bit Grover on FRI queries; ~85-bit BHT on 256-bit SHA-256 | Unaudited implementation; Panurus 256-bit salted leaves & `aesCTRRNG` not formally proved in ePrint 2026/3591 Thm. 50; weak statement-level tSE ($x^* \notin Q_S$). |
+| **`hyperplonk` (`UniqueDecoding`) + `sha256`/`poseidon2`** | ~128-bit RBR (`227.69`-bit margin on BN254) + ~126.8-bit commitment | ~62.7-bit query ($T^2\varepsilon$, generic RBR estimate—not a proved QROM tSE theorem), ~84.5-bit BHT on 254-bit commitments | `poseidon2` is non-NIST algebraic; `sha256` has `~15.6×` slower `W=32` prover (`2.8×–3.8×` slower `W=1` P50) than `binius64`; custom PIOP+WHIR+`packer.go`+HVZK has no end-to-end QROM tSE proof. |
+| **`hyperplonk-johnson` + `sha256-compact`** | ~128-bit RBR (`177.44`-bit margin); **104-bit** `TokenType` collision | ~62.7-bit query (generic RBR estimate); **~69.3-bit BHT** (`TokenType`), **~80-bit** single-target Grover hiding | Unreviewed Johnson preprints (`2025/2051`, `2025/2110`) + truncated `TokenType` (208 b) & randomness (160 b). |
 | **Shared bottleneck: `pqidemix` owner identity** | **~96-bit** ($2\beta$ diff) / **~120-bit** ($\text{NTRU-ISIS}^{\mathcal{O}}$) | **~87-bit** ($2\beta$ diff) / **~109-bit** ($\text{NTRU-ISIS}^{\mathcal{O}}$), Falcon-512 Level 1 | Identical across both backends; unproven weak SSE / open QROM SSE for `P2`; `nymRH` revocation unchecked. |
 | **Shared gap: X.509 ECDSA Issuer/Auditor** | ~128-bit classical | **Shor-broken** | Identical across both backends until migrated to NIST `ML-DSA-44`. |
 
@@ -82,7 +82,7 @@
 | **Pure-Go Fallback** | `-tags purego` | `-tags purego` (bit-exact) |
 | **Secret Zeroization** | `whir/pool.go` zeros secret `fr.Element` slabs & salts on release | Zero-on-`Put` bounded GC-resilient freelists (`field/pool.go`, `merkle/prover.go`) + `defer clear(...)` across prover/action/salt buffers |
 | **Nightly Fuzz Targets** | 22 targets (shared with `plonkfri`/driver) | 4 dedicated targets (`hash`, `merkle`, `cs`, `spartan`) |
-| **Cross-Language Parity** | Go-only | Bidirectional **Rust ↔ Go** wire parity verified against reference Gate-2B Rust |
+| **Cross-Language Parity** | Go-only | Bidirectional **Rust ↔ Go** wire parity verified against the salted Gate-2B Rust reference fork |
 
 ---
 
@@ -108,8 +108,9 @@ unprofiled, `0.0000%` error rate.*
 ![Binius64+1 vs HyperPlonk+WHIR Prover Scaling on Sapphire Rapids](images/zkatsnark-amd64-binius64-prover-w-scaling.png)
 
 **Why Binius64+1 scales far better with `W` on SHA-256:**
-1. **Smaller per-proof working set:** Binius64+1's Round-0 codeword at `rate=1/8` is `2.0 MiB` (fitting inside a single
-   Sapphire Rapids core's 2 MiB L2 cache), so `W=1 → W=32` scales **`28.5×`** (`26.7 → 759.7 ops/s` at `rate=1/8`,
+1. **Smaller per-proof working set:** Binius64+1's interleaved `(msg, mask)` Round-0 codeword is `4.0 MiB` at
+   `rate=1/8` (`2.0 MiB` at `rate=1/4`, `1.0 MiB` at `rate=1/2`, and `2.0 MiB` for the batched FRI codeword at
+   `rate=1/8`—largely L2/L3-resident), so `W=1 → W=32` scales **`28.5×`** (`26.7 → 759.7 ops/s` at `rate=1/8`,
    `27.5×` at `rate=1/2`). HyperPlonk's $\mu=15/16$ BN254 WHIR codewords are tens of MiB and saturate DRAM bandwidth
    above `W=8`, scaling only **`5.2×–10.2×`** from `W=1` to `W=32`.
 2. **CV trade-off:** HyperPlonk's `W=32` prover CV (`2.2%–3.7%`) is lower than Binius64+1's (`9.4%–15.3%`) because
@@ -125,7 +126,7 @@ and `rate=1/8` `4,681.2 ops/s`).*
 
 | Configuration | `W=1` ops/s (P50, CV) | `W=8` ops/s (P50, CV) | `W=16` ops/s (P50, CV) | `W=24` ops/s (P50, CV) | `W=32` ops/s (P50, CV) | `W=32` Alloc Rate |
 |---|---:|---:|---:|---:|---:|---:|
-| **Binius64+1 `r7` (`sha256-binius`, rate `1/8`, seq)** | 171.7 (5.81 ms, 3.2%) | 1,305.4 (6.06 ms, 7.3%) | **2,606.0** (6.06 ms, 7.4%) | **3,878.7** (6.10 ms, 8.2%) | **5,054.5** (6.16 ms, 15.0%) | **2.98 GB/s** |
+| **Binius64+1 `r7` (`sha256-binius`, rate `1/8`, seq)** | 171.7 (5.81 ms, 3.2%) | 1,305.4 (6.06 ms, 7.3%) | **2,606.0** (6.06 ms, 7.4%) | **3,878.7** (6.10 ms, 8.2%) | **5,054.4** (6.16 ms, 15.0%) | **2.98 GB/s** |
 | **HyperPlonk `r25 PQ` (`sha256-compact`, rate `1/4`, `v13` + `adaptive`)** | **217.2 (4.58 ms, 5.3%)** | **1,665.0 (4.72 ms, 9.6%)** | *Not measured* | *Not measured* | 4,119.3 (7.52 ms, 16.8%) | 5.54 GB/s |
 | HyperPlonk `r25 PQ` (`sha256` full, rate `1/4`, `v13` + `adaptive`) | 215.2 (4.62 ms, 6.1%) | 1,636.6 (4.75 ms, 10.1%) | *Not measured* | *Not measured* | 3,907.7 (7.82 ms, 20.2%) | 5.50 GB/s |
 | HyperPlonk `r25 PQ` (`sha256-compact`, rate `1/4`, `v13` seq) | 140.2 (7.06 ms, 5.0%) | 1,082.5 (7.33 ms, 5.7%) | 2,115.2 (7.42 ms, 9.4%) | 3,142.5 (7.49 ms, 10.3%) | 4,050.9 (7.68 ms, 15.1%) | 5.46 GB/s |
@@ -184,5 +185,6 @@ To avoid cherry-picking or over-generalizing from Sapphire Rapids SHA-256 benchm
 
 - [ZKAT-SNARK Driver Overview](zkatsnark.md)
 - [ZKAT-SNARK Binius64+1 Proof System](zkatsnark-binius64.md)
+- [ZKAT-SNARK Binius64+1 Cryptographic Primer (ePrint 2026/3591)](zkatsnark-binius64-crypto-primer.md)
 - [ZKAT-SNARK HyperPlonk Optimizations](zkatsnark-hyperplonk-optimizations.md)
 - [ZKAT-SNARK Performance Evaluation](zkatsnark-performance-evaluation.md)
