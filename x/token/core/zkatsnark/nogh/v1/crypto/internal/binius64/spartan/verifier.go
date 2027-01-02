@@ -38,25 +38,25 @@ func buildSegCSR(seg WitnessSegment, muls []MulConstraint) segCSR {
 	var rows []segRow
 	var idxs []uint32
 	for i, mc := range muls {
-		start := uint32(len(idxs))
+		start := uint32(len(idxs)) //nolint:gosec // bounded by circuit wiring entries
 		for _, wi := range mc.A {
 			if wi.Seg == seg {
 				idxs = append(idxs, wi.Index)
 			}
 		}
-		aEnd := uint32(len(idxs))
+		aEnd := uint32(len(idxs)) //nolint:gosec // bounded by circuit wiring entries
 		for _, wi := range mc.B {
 			if wi.Seg == seg {
 				idxs = append(idxs, wi.Index)
 			}
 		}
-		bEnd := uint32(len(idxs))
+		bEnd := uint32(len(idxs)) //nolint:gosec // bounded by circuit wiring entries
 		for _, wi := range mc.C {
 			if wi.Seg == seg {
 				idxs = append(idxs, wi.Index)
 			}
 		}
-		cEnd := uint32(len(idxs))
+		cEnd := uint32(len(idxs)) //nolint:gosec // bounded by circuit wiring entries
 		if cEnd > start {
 			rows = append(rows, segRow{
 				cIdx: uint32(i),
@@ -66,6 +66,7 @@ func buildSegCSR(seg WitnessSegment, muls []MulConstraint) segCSR {
 			})
 		}
 	}
+
 	return segCSR{rows: rows, idxs: idxs}
 }
 
@@ -141,6 +142,7 @@ func (s *segCSR) eval(rXTensor, vals []field.B128, lambda, lambdaSq field.B128) 
 	if nC > 0 {
 		sC = sC.Add(field.InnerProd(wC[:nC], vC[:nC]))
 	}
+
 	return sA.Add(lambda.Mul(sB)).Add(lambdaSq.Mul(sC))
 }
 
@@ -160,6 +162,7 @@ func checkFastRingSwitchStep3(outerCS *CompiledCS, base uint32, count int) bool 
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -250,10 +253,10 @@ func Setup(sys *cs.ConstraintSystem, csBytes []byte, logInvRate, securityBits in
 	_, _ = h.Write(u64[:])
 	binary.LittleEndian.PutUint64(u64[:], uint64(securityBits))
 	_, _ = h.Write(u64[:])
-	binary.LittleEndian.PutUint64(u64[:], uint64(nQueries))
+	binary.LittleEndian.PutUint64(u64[:], uint64(nQueries)) //nolint:gosec // non-negative query count
 	_, _ = h.Write(u64[:])
 	for _, a := range friParams.FoldArities {
-		binary.LittleEndian.PutUint64(u64[:], uint64(a))
+		binary.LittleEndian.PutUint64(u64[:], uint64(a)) //nolint:gosec // non-negative fold arity
 		_, _ = h.Write(u64[:])
 	}
 	var tag [32]byte
@@ -283,6 +286,7 @@ func UnmarshalV2(data []byte) (*ZKVerifier, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	return Setup(hdr.CS, hdr.CSBytes, hdr.LogInvRate, hdr.SecurityBits)
 }
 
@@ -327,6 +331,7 @@ func (w *wrappedChannel) recvRoundRoot(round int) error {
 		Depth:    depth,
 		LeafSize: leafSize,
 	}
+
 	return nil
 }
 
@@ -335,7 +340,7 @@ func (w *wrappedChannel) wireVal(wire inner.Wire) (field.B128, bool) {
 	case inner.WireConstant:
 		return w.public[wire.ID], true
 	case inner.WireInOut:
-		return w.public[uint32(w.v.Outer.NConst)+wire.ID], true
+		return w.public[uint32(w.v.Outer.NConst)+wire.ID], true //nolint:gosec // bounded by circuit size
 	case inner.WireDerived:
 		return w.derivedVals[wire.ID], true
 	default:
@@ -350,6 +355,7 @@ func (w *wrappedChannel) PublicValue(e inner.SymElem) (field.B128, error) {
 	if v, ok := w.wireVal(e.Wire); ok {
 		return v, nil
 	}
+
 	return field.Zero, errors.New("binius64/spartan: PublicValue called on private/precommit wire")
 }
 
@@ -357,13 +363,15 @@ func (w *wrappedChannel) elemPublicVal(e inner.SymElem) (field.B128, bool) {
 	if !e.IsWire {
 		return e.Val, true
 	}
+
 	return w.wireVal(e.Wire)
 }
 
 func (w *wrappedChannel) allocInOut(val field.B128) inner.SymElem {
 	id := w.inoutAlloc
 	w.inoutAlloc++
-	w.public[uint32(w.v.Outer.NConst)+id] = val
+	w.public[uint32(w.v.Outer.NConst)+id] = val //nolint:gosec // bounded by circuit size
+
 	return inner.WireElem(inner.Wire{Kind: inner.WireInOut, ID: id})
 }
 
@@ -376,18 +384,21 @@ func (w *wrappedChannel) allocDerived(val field.B128) inner.SymElem {
 			w.public[pubIdx] = val
 		}
 	}
+
 	return inner.WireElem(inner.Wire{Kind: inner.WireDerived, ID: id})
 }
 
 func (w *wrappedChannel) allocPrecommit() (inner.SymElem, uint32) {
 	id := w.precommitAlloc
 	w.precommitAlloc++
+
 	return inner.WireElem(inner.Wire{Kind: inner.WirePrecommit, ID: id}), id
 }
 
 func (w *wrappedChannel) allocPrivate() inner.SymElem {
 	id := w.privateAlloc
 	w.privateAlloc++
+
 	return inner.WireElem(inner.Wire{Kind: inner.WirePrivate, ID: id})
 }
 
@@ -405,6 +416,7 @@ func (w *wrappedChannel) AllPublicWireValues(elems []inner.SymElem, dst []field.
 		}
 		dst[i] = val
 	}
+
 	return true
 }
 
@@ -420,7 +432,7 @@ func (w *wrappedChannel) CommitFastRingSwitchStep3(aVals *[128]field.B128, aVec 
 	} else {
 		w.derivedVals = append(w.derivedVals, make([]field.B128, inner.RingSwitchStep3DerivedCount)...)
 	}
-	w.derivedAlloc = uint32(newLen)
+	w.derivedAlloc = uint32(newLen) //nolint:gosec // bounded by circuit size
 	for m := range 128 {
 		k := 0
 		if m != 0 {
@@ -442,11 +454,13 @@ func (w *wrappedChannel) AllPrivateWires(elems []inner.SymElem) bool {
 			return false
 		}
 	}
+
 	return true
 }
 
 func (w *wrappedChannel) AdvancePrivate(delta uint32) inner.SymElem {
 	w.privateAlloc += delta
+
 	return inner.WireElem(inner.Wire{Kind: inner.WirePrivate, ID: w.privateAlloc - 1})
 }
 
@@ -459,6 +473,7 @@ func (w *wrappedChannel) Add(a, b inner.SymElem) inner.SymElem {
 	if aPub && bPub {
 		return w.allocDerived(va.Add(vb))
 	}
+
 	return w.allocPrivate()
 }
 
@@ -474,6 +489,7 @@ func (w *wrappedChannel) Mul(a, b inner.SymElem) inner.SymElem {
 	if aPub && bPub {
 		return w.allocDerived(va.Mul(vb))
 	}
+
 	return w.allocPrivate()
 }
 
@@ -481,6 +497,7 @@ func (w *wrappedChannel) Square(a inner.SymElem) inner.SymElem {
 	if !a.IsWire {
 		return inner.ConstElem(a.Val.Square())
 	}
+
 	return w.Mul(a, a)
 }
 
@@ -489,6 +506,7 @@ func (w *wrappedChannel) RecvOracle(_ int, _ bool) (int, error) {
 	if err := w.recvRoundRoot(0); err != nil {
 		return 0, err
 	}
+
 	return 1, nil
 }
 
@@ -499,6 +517,7 @@ func (w *wrappedChannel) RecvOne() (inner.SymElem, error) {
 	}
 	inout := w.allocInOut(val)
 	key, _ := w.allocPrecommit()
+
 	return w.Add(inout, key), nil
 }
 
@@ -511,6 +530,7 @@ func (w *wrappedChannel) RecvMany(n int) ([]inner.SymElem, error) {
 		}
 		out[i] = v
 	}
+
 	return out, nil
 }
 
@@ -519,6 +539,7 @@ func (w *wrappedChannel) RecvPublicClaim() (inner.SymElem, error) {
 	if err != nil {
 		return inner.SymElem{}, err
 	}
+
 	return w.allocInOut(val), nil
 }
 
@@ -531,6 +552,7 @@ func (w *wrappedChannel) SampleMany(n int) []inner.SymElem {
 	for i := range n {
 		out[i] = w.Sample()
 	}
+
 	return out
 }
 
@@ -538,6 +560,7 @@ func (w *wrappedChannel) AssertZero(v inner.SymElem) error {
 	if !v.IsWire && !v.Val.IsZero() {
 		return errors.New("binius64/spartan: assert_zero failed on non-zero constant")
 	}
+
 	return nil
 }
 
@@ -561,6 +584,7 @@ func (w *wrappedChannel) VerifyOracleRelation(oracleID int, transparent inner.Tr
 				acc = acc.Mul(field.One.Add(p))
 			}
 		}
+
 		return acc, nil
 	}
 	w.relations = append(w.relations, queuedRelation{
@@ -570,6 +594,7 @@ func (w *wrappedChannel) VerifyOracleRelation(oracleID int, transparent inner.Tr
 		},
 		claim: ciphertext,
 	})
+
 	return nil
 }
 
@@ -696,6 +721,7 @@ func (v *ZKVerifier) Verify(inout []uint64, proofBytes []byte) error {
 		return func(rY []field.B128) (field.B128, error) {
 			rYTensor := fri.EqIndPartialEvalPooled(rY)
 			defer field.PutB128Buf(rYTensor)
+
 			return csr.eval(rXTensor, rYTensor, lambda, lambdaSq), nil
 		}
 	}
@@ -710,6 +736,7 @@ func (v *ZKVerifier) Verify(inout []uint64, proofBytes []byte) error {
 			poly := qK[0].Add(qK[1].Mul(rj)).Add(qK[2].Mul(rj.Square()))
 			acc = acc.Add(qJ[j].Mul(poly))
 		}
+
 		return acc, nil
 	}
 
@@ -804,6 +831,7 @@ func (v *ZKVerifier) Verify(inout []uint64, proofBytes []byte) error {
 			}
 			total = total.Add(zetaTensor[r].Mul(roundEvals[r]).Mul(eqPrefix))
 		}
+
 		return total, nil
 	}
 

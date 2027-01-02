@@ -35,6 +35,7 @@ func bmul64(x, y uint64) (lo, hi uint64) {
 		lo |= loAcc[k] & masks[k]
 		hi |= hiAcc[k] & masks[(k+1)%5]
 	}
+
 	return lo, hi
 }
 
@@ -44,6 +45,7 @@ func reduce64(v0, v1, v2, v3 uint64) B128 {
 	v2 ^= (v3 >> 63) ^ (v3 >> 62) ^ (v3 >> 57)
 	v0 ^= v2 ^ (v2 << 1) ^ (v2 << 2) ^ (v2 << 7)
 	v1 ^= (v2 >> 63) ^ (v2 >> 62) ^ (v2 >> 57)
+
 	return B128{Lo: v0, Hi: v1}
 }
 
@@ -57,6 +59,7 @@ func mulB128Generic(a, b B128) B128 {
 	v1 := p0H ^ midL
 	v2 := p2L ^ midH
 	v3 := p2H
+
 	return reduce64(v0, v1, v2, v3)
 }
 
@@ -66,6 +69,7 @@ func spreadBits32(x uint64) uint64 {
 	x = (x | (x << 4)) & 0x0f0f0f0f0f0f0f0f
 	x = (x | (x << 2)) & 0x3333333333333333
 	x = (x | (x << 1)) & 0x5555555555555555
+
 	return x
 }
 
@@ -74,6 +78,7 @@ func squareB128Generic(a B128) B128 {
 	v1 := spreadBits32(a.Lo >> 32)
 	v2 := spreadBits32(a.Hi & 0xffffffff)
 	v3 := spreadBits32(a.Hi >> 32)
+
 	return reduce64(v0, v1, v2, v3)
 }
 
@@ -113,6 +118,7 @@ func innerProdGeneric(a, b []B128) B128 {
 	for i := range a {
 		acc = acc.Add(mulB128Generic(a[i], b[i]))
 	}
+
 	return acc
 }
 
@@ -130,6 +136,7 @@ func sumcheckDeg2Generic(fLo, fHi, gLo, gHi []B128) (c0, p1, c2 B128) {
 		p1 = p1.Add(f1.Mul(g1))
 		c2 = c2.Add(f1.Add(f0).Mul(g1.Add(g0)))
 	}
+
 	return c0, p1, c2
 }
 
@@ -138,6 +145,7 @@ func mulAddTripleGeneric(eq, a, b, c []B128) B128 {
 	for i := range eq {
 		acc = acc.Add(eq[i].Mul(a[i].Mul(b[i]).Add(c[i])))
 	}
+
 	return acc
 }
 
@@ -167,6 +175,7 @@ func sumcheckDeg2InterleavedGeneric(g, t []B128) (c0, p1, c2 B128) {
 		p1 = p1.Add(g1.Mul(t1))
 		c2 = c2.Add(g1.Add(g0).Mul(t1.Add(t0)))
 	}
+
 	return c0, p1, c2
 }
 
@@ -196,5 +205,6 @@ func sumcheckDeg3RerandGeneric(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi []B128) 
 		c1 = c1.Add(e0.Mul(q1).Add(de.Mul(q0)))
 		c2 = c2.Add(e0.Mul(q2).Add(de.Mul(q1)))
 	}
+
 	return c0, c1, c2
 }

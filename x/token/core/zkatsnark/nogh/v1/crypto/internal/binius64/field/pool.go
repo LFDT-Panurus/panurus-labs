@@ -64,11 +64,13 @@ func GetB128Buf(n int) []B128 {
 			return buf[:n]
 		}
 		fl.mu.Unlock()
+
 		return make([]B128, n, 1<<uint(bucket))
 	}
 	if ptr, ok := b128LargePool[bucket-maxFreelistLog2-1].Get().(*[]B128); ok && cap(*ptr) >= n {
 		return (*ptr)[:n]
 	}
+
 	return make([]B128, n, 1<<uint(bucket))
 }
 
@@ -96,6 +98,7 @@ func PutB128Buf(buf []B128) {
 			fl.items = append(fl.items, full)
 		}
 		fl.mu.Unlock()
+
 		return
 	}
 	b128LargePool[bucket-maxFreelistLog2-1].Put(&full)

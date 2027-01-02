@@ -70,6 +70,7 @@ func (v ShiftVariant) MaxAmount() uint8 {
 	if v >= ShiftSll32 {
 		return 32
 	}
+
 	return 64
 }
 
@@ -135,6 +136,7 @@ func (cs *ConstraintSystem) LogSegmentWords() int {
 	if p > w {
 		return p
 	}
+
 	return w
 }
 
@@ -152,6 +154,7 @@ func log2Ceil(n int) int {
 	if n <= 1 {
 		return 0
 	}
+
 	return bits.Len(uint(n - 1))
 }
 
@@ -168,6 +171,7 @@ func (r *byteReader) readU8() (uint8, error) {
 	}
 	v := r.buf[r.pos]
 	r.pos++
+
 	return v, nil
 }
 
@@ -177,6 +181,7 @@ func (r *byteReader) readU32() (uint32, error) {
 	}
 	v := binary.LittleEndian.Uint32(r.buf[r.pos : r.pos+4])
 	r.pos += 4
+
 	return v, nil
 }
 
@@ -186,6 +191,7 @@ func (r *byteReader) readU64() (uint64, error) {
 	}
 	v := binary.LittleEndian.Uint64(r.buf[r.pos : r.pos+8])
 	r.pos += 8
+
 	return v, nil
 }
 
@@ -205,7 +211,8 @@ func (r *byteReader) readShift() (Shift, error) {
 	if amtU32 >= uint32(variant.MaxAmount()) {
 		return Shift{}, errors.Errorf("binius64/cs: shift amount %d out of range for variant %d", amtU32, vByte)
 	}
-	return Shift{Variant: variant, Amount: uint8(amtU32)}, nil
+
+	return Shift{Variant: variant, Amount: uint8(amtU32)}, nil //nolint:gosec // validated < variant.MaxAmount() <= 64
 }
 
 func (r *byteReader) readOperand(nConst, nInOut, nPrivate uint32) (Operand, error) {
@@ -254,6 +261,7 @@ func (r *byteReader) readOperand(nConst, nInOut, nPrivate uint32) (Operand, erro
 			Outer:      outer,
 		}
 	}
+
 	return op, nil
 }
 
@@ -371,6 +379,7 @@ func UnmarshalConstraintSystem(data []byte) (*ConstraintSystem, int, error) {
 	if 22+out.LogSegmentWords()+logC > 64 {
 		return nil, 0, errors.Errorf("binius64/cs: wiring address width %d exceeds 64 bits", 22+out.LogSegmentWords()+logC)
 	}
+
 	return out, r.pos, nil
 }
 
@@ -378,15 +387,15 @@ func UnmarshalConstraintSystem(data []byte) (*ConstraintSystem, int, error) {
 func (cs *ConstraintSystem) MarshalBytes() []byte {
 	var out []byte
 	out = binary.LittleEndian.AppendUint32(out, SerializationVersion)
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(cs.Constants)))
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(cs.Constants))) //nolint:gosec // bounded by circuit size
 	for _, w := range cs.Constants {
 		out = binary.LittleEndian.AppendUint64(out, w)
 	}
-	out = binary.LittleEndian.AppendUint32(out, uint32(cs.NInOut))
-	out = binary.LittleEndian.AppendUint32(out, uint32(cs.NPrivate))
+	out = binary.LittleEndian.AppendUint32(out, uint32(cs.NInOut))   //nolint:gosec // bounded by circuit size
+	out = binary.LittleEndian.AppendUint32(out, uint32(cs.NPrivate)) //nolint:gosec // bounded by circuit size
 
 	appendOp := func(op Operand) {
-		out = binary.LittleEndian.AppendUint32(out, uint32(len(op)))
+		out = binary.LittleEndian.AppendUint32(out, uint32(len(op))) //nolint:gosec // bounded by circuit size
 		for _, term := range op {
 			out = binary.LittleEndian.AppendUint32(out, uint32(term.ValueIndex))
 			out = append(out, uint8(term.Inner.Variant))
@@ -396,11 +405,11 @@ func (cs *ConstraintSystem) MarshalBytes() []byte {
 		}
 	}
 
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(cs.ZeroConstraints)))
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(cs.ZeroConstraints))) //nolint:gosec // bounded by circuit size
 	for _, z := range cs.ZeroConstraints {
 		appendOp(z.Val)
 	}
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(cs.AndConstraints)))
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(cs.AndConstraints))) //nolint:gosec // bounded by circuit size
 	for _, a := range cs.AndConstraints {
 		appendOp(a.A)
 		appendOp(a.B)
@@ -409,6 +418,7 @@ func (cs *ConstraintSystem) MarshalBytes() []byte {
 	// Empty IMUL and BMUL constraint vectors.
 	out = binary.LittleEndian.AppendUint32(out, 0)
 	out = binary.LittleEndian.AppendUint32(out, 0)
+
 	return out
 }
 
@@ -445,6 +455,7 @@ func UnmarshalZKVerifierV2(data []byte) (*ZKVerifierHeader, error) {
 	if secBits < 80 || secBits > 256 {
 		return nil, errors.Errorf("binius64/cs: security_bits %d out of range [80, 256]", secBits)
 	}
+
 	return &ZKVerifierHeader{
 		CS:           sys,
 		CSBytes:      data[4:off],
@@ -459,7 +470,8 @@ func MarshalZKVerifierV2(sys *ConstraintSystem, logInvRate, securityBits int) []
 	out := make([]byte, 0, 12+len(csBytes))
 	out = binary.LittleEndian.AppendUint32(out, ZKVerifierVersion)
 	out = append(out, csBytes...)
-	out = binary.LittleEndian.AppendUint32(out, uint32(logInvRate))
-	out = binary.LittleEndian.AppendUint32(out, uint32(securityBits))
+	out = binary.LittleEndian.AppendUint32(out, uint32(logInvRate))   //nolint:gosec // logInvRate in [1, 3]
+	out = binary.LittleEndian.AppendUint32(out, uint32(securityBits)) //nolint:gosec // securityBits >= 0
+
 	return out
 }

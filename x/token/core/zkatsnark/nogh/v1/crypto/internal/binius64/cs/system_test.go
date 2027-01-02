@@ -53,14 +53,14 @@ func TestUnmarshalRustZKVerifierV2Artifacts(t *testing.T) {
 			binary.LittleEndian.PutUint64(u64[:], uint64(len(reEncoded)))
 			_, _ = h.Write(u64[:])
 			_, _ = h.Write(reEncoded)
-			binary.LittleEndian.PutUint64(u64[:], uint64(hdr.LogInvRate))
+			binary.LittleEndian.PutUint64(u64[:], uint64(hdr.LogInvRate)) //nolint:gosec // non-negative test header value
 			_, _ = h.Write(u64[:])
-			binary.LittleEndian.PutUint64(u64[:], uint64(hdr.SecurityBits))
+			binary.LittleEndian.PutUint64(u64[:], uint64(hdr.SecurityBits)) //nolint:gosec // non-negative test header value
 			_, _ = h.Write(u64[:])
-			binary.LittleEndian.PutUint64(u64[:], uint64(meta.NTestQueries))
+			binary.LittleEndian.PutUint64(u64[:], uint64(meta.NTestQueries)) //nolint:gosec // non-negative test header value
 			_, _ = h.Write(u64[:])
 			for _, a := range meta.FoldArities {
-				binary.LittleEndian.PutUint64(u64[:], uint64(a))
+				binary.LittleEndian.PutUint64(u64[:], uint64(a)) //nolint:gosec // non-negative test header value
 				_, _ = h.Write(u64[:])
 			}
 			assert.Equal(t, meta.RelationTag, hex.EncodeToString(h.Sum(nil)))

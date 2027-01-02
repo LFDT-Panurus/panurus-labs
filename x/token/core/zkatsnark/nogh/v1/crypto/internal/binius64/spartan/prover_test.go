@@ -76,6 +76,7 @@ func buildTinyTestCS() (*cs.ConstraintSystem, []uint64, []uint64) {
 			},
 		},
 	}
+
 	return sys, []uint64{a, b}, []uint64{c, d, e, 0}
 }
 
@@ -122,15 +123,15 @@ func TestExportGoProofForRust(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, v.Verify(inout, proof))
 
-	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.MkdirAll(dir, 0o750)) //nolint:gosec // test-only export dir from env
 	vkBytes := cs.MarshalZKVerifierV2(sys, 3, 128)
 	pubBytes := make([]byte, 8*len(inout))
 	for i, w := range inout {
 		binary.LittleEndian.PutUint64(pubBytes[8*i:8*i+8], w)
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "vk.bin"), vkBytes, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "pub.bin"), pubBytes, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "proof.bin"), proof, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "vk.bin"), vkBytes, 0o600))   //nolint:gosec // test-only export dir from env
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pub.bin"), pubBytes, 0o600)) //nolint:gosec // test-only export dir from env
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "proof.bin"), proof, 0o600))  //nolint:gosec // test-only export dir from env
 }
 
 type detReader struct {

@@ -21,24 +21,28 @@ func (s Shift) Apply(w uint64) uint64 {
 	case ShiftSlr:
 		return w >> amt
 	case ShiftSar:
-		return uint64(int64(w) >> amt)
+		return uint64(int64(w) >> amt) //nolint:gosec // intentional arithmetic right shift
 	case ShiftRotr:
 		return bits.RotateLeft64(w, -int(amt))
 	case ShiftSll32:
-		lo := uint32(w) << (amt & 31)
+		lo := uint32(w) << (amt & 31) //nolint:gosec // intentional low-32-bit lane shift
 		hi := uint32(w>>32) << (amt & 31)
+
 		return uint64(lo) | (uint64(hi) << 32)
 	case ShiftSrl32:
-		lo := uint32(w) >> (amt & 31)
+		lo := uint32(w) >> (amt & 31) //nolint:gosec // intentional low-32-bit lane shift
 		hi := uint32(w>>32) >> (amt & 31)
+
 		return uint64(lo) | (uint64(hi) << 32)
 	case ShiftSra32:
-		lo := uint32(int32(w) >> (amt & 31))
-		hi := uint32(int32(w>>32) >> (amt & 31))
+		lo := uint32(int32(w) >> (amt & 31))     //nolint:gosec // intentional 32-bit arithmetic right shift
+		hi := uint32(int32(w>>32) >> (amt & 31)) //nolint:gosec // intentional 32-bit arithmetic right shift
+
 		return uint64(lo) | (uint64(hi) << 32)
 	case ShiftRotr32:
-		lo := bits.RotateLeft32(uint32(w), -int(amt&31))
+		lo := bits.RotateLeft32(uint32(w), -int(amt&31)) //nolint:gosec // intentional low-32-bit lane rotate
 		hi := bits.RotateLeft32(uint32(w>>32), -int(amt&31))
+
 		return uint64(lo) | (uint64(hi) << 32)
 	default:
 		return w
@@ -62,6 +66,7 @@ func EvalOperand(op Operand, constants, inout, private []uint64) uint64 {
 		w = term.Outer.Apply(w)
 		acc ^= w
 	}
+
 	return acc
 }
 
@@ -86,5 +91,6 @@ func (cs *ConstraintSystem) CheckWitness(inout, private []uint64) error {
 			return errors.Errorf("binius64/cs: and constraint %d unsatisfied (0x%x & 0x%x != 0x%x)", i, va, vb, vc)
 		}
 	}
+
 	return nil
 }

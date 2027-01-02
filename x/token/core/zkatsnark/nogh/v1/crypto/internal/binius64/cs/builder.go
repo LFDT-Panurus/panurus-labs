@@ -89,6 +89,7 @@ func NewBuilder() *Builder {
 	b.Zero = b.AddConstant(0)
 	b.AllOnes = b.AddConstant(^uint64(0))
 	b.Mask32 = b.AddConstant(0xffffffff)
+
 	return b
 }
 
@@ -97,9 +98,10 @@ func (b *Builder) AddConstant(v uint64) Wire {
 	if id, ok := b.constMap[v]; ok {
 		return Wire(MakeValueIndex(SegmentConstant, id))
 	}
-	id := uint32(len(b.consts))
+	id := uint32(len(b.consts)) //nolint:gosec // bounded by circuit constant count
 	b.consts = append(b.consts, v)
 	b.constMap[v] = id
+
 	return Wire(MakeValueIndex(SegmentConstant, id))
 }
 
@@ -107,6 +109,7 @@ func (b *Builder) AddConstant(v uint64) Wire {
 func (b *Builder) AddInOut() Wire {
 	id := b.nInOut
 	b.nInOut++
+
 	return Wire(MakeValueIndex(SegmentInOut, id))
 }
 
@@ -114,12 +117,14 @@ func (b *Builder) AddInOut() Wire {
 func (b *Builder) AddWitness() Wire {
 	id := b.nPrivate
 	b.nPrivate++
+
 	return Wire(MakeValueIndex(SegmentPrivate, id))
 }
 
 func (b *Builder) allocDerived() (Wire, uint32) {
 	id := b.nPrivate
 	b.nPrivate++
+
 	return Wire(MakeValueIndex(SegmentPrivate, id)), id
 }
 
@@ -151,6 +156,7 @@ func (b *Builder) BXor(x, y Wire) Wire {
 		a:    ValueIndex(x),
 		b:    ValueIndex(y),
 	})
+
 	return w
 }
 
@@ -166,6 +172,7 @@ func (b *Builder) BXorTerms(terms ...ShiftedValueIndex) Wire {
 		dst:   id,
 		terms: append([]ShiftedValueIndex(nil), terms...),
 	})
+
 	return w
 }
 
@@ -179,6 +186,7 @@ func (b *Builder) BAnd(x, y Wire) Wire {
 		a:    ValueIndex(x),
 		b:    ValueIndex(y),
 	})
+
 	return w
 }
 
@@ -195,6 +203,7 @@ func (b *Builder) ShiftWire(x Wire, v ShiftVariant, amt uint8) Wire {
 		dst:   id,
 		terms: []ShiftedValueIndex{st},
 	})
+
 	return w
 }
 
@@ -217,6 +226,7 @@ func (b *Builder) AssertRangeBits(x Wire, maxBits int) {
 	}
 	if maxBits <= 0 {
 		b.AssertEq(x, b.Zero)
+
 		return
 	}
 	b.AssertZero(Operand{ShiftedTerm(x, ShiftSlr, uint8(maxBits))})
@@ -240,6 +250,7 @@ func (b *Builder) IAdd64(x, y Wire) (sum, carryOut Wire) {
 	})
 	sum = b.BXorTerms(Term(x), Term(y), ShiftedTerm(cout, ShiftSll, 1))
 	carryOut = b.Shr(cout, 63)
+
 	return sum, carryOut
 }
 
@@ -248,6 +259,7 @@ func (b *Builder) AddU64ToU128(lo, hi, v Wire) (newLo, newHi Wire) {
 	var carry Wire
 	newLo, carry = b.IAdd64(lo, v)
 	newHi, _ = b.IAdd64(hi, carry)
+
 	return newLo, newHi
 }
 
@@ -285,6 +297,7 @@ func (b *Builder) IAdd32(x, y Wire) Wire {
 		a:    ValueIndex(x),
 		b:    ValueIndex(y),
 	})
+
 	return b.BXorTerms(Term(x), Term(y), ShiftedTerm(cout, ShiftSll32, 1))
 }
 
@@ -304,6 +317,7 @@ func (b *Builder) ch32(e, f, g Wire) Wire {
 		b:    ValueIndex(f),
 		c:    ValueIndex(g),
 	})
+
 	return w
 }
 
@@ -322,6 +336,7 @@ func (b *Builder) maj32(a, bWire, c Wire) Wire {
 		b:    ValueIndex(bWire),
 		c:    ValueIndex(c),
 	})
+
 	return w
 }
 
@@ -369,7 +384,7 @@ func (b *Builder) SHA256Fixed(msgWords []Wire, lenBytes int) [8]Wire {
 			padded[i] = b.Zero
 		}
 	}
-	bitLen := uint64(lenBytes) * 8
+	bitLen := uint64(lenBytes) * 8 //nolint:gosec // lenBytes >= 0
 	padded[totalWords-2] = b.AddConstant(bitLen >> 32)
 	padded[totalWords-1] = b.AddConstant(bitLen & 0xffffffff)
 
@@ -438,6 +453,7 @@ func (b *Builder) SHA256Fixed(msgWords []Wire, lenBytes int) [8]Wire {
 			state[i] = b.IAdd32(state[i], next[i])
 		}
 	}
+
 	return state
 }
 
@@ -454,6 +470,7 @@ func (b *Builder) Build() *Circuit {
 		ZeroConstraints: append([]ZeroConstraint(nil), b.zeroConstraints...),
 		AndConstraints:  append([]AndConstraint(nil), b.andConstraints...),
 	}
+
 	return &Circuit{
 		CS:      sys,
 		evalOps: append([]evalOp(nil), b.evalOps...),
@@ -527,8 +544,8 @@ func (wf *WitnessFiller) Populate() error {
 			a, b, c := wf.get(op.a), wf.get(op.b), wf.get(op.c)
 			wf.Private[op.dst] = c ^ ((a ^ c) & (b ^ c))
 		case opAdd32Carry:
-			a := uint32(wf.get(op.a))
-			b := uint32(wf.get(op.b))
+			a := uint32(wf.get(op.a)) //nolint:gosec // intentional low-32-bit truncation
+			b := uint32(wf.get(op.b)) //nolint:gosec // intentional low-32-bit truncation
 			sum32 := a + b
 			// cout[i] = maj(a[i], b[i], cin[i]); cin = a ^ b ^ sum32 (shifted right by 1? No: cin[i] = a[i]^b[i]^sum[i], so cout[i] = maj(a[i],b[i],cin[i])).
 			cin := a ^ b ^ sum32
@@ -545,6 +562,7 @@ func (wf *WitnessFiller) Populate() error {
 			return errors.Errorf("binius64/cs: unknown evalOp kind %d", op.kind)
 		}
 	}
+
 	return nil
 }
 

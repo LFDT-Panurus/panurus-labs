@@ -44,6 +44,7 @@ func transposeHalfBlock16BE(_ *[8][16]uint32, _ *byte, _ uintptr) {
 func compressBlock(state *[8]uint32, block *[64]byte) {
 	if useARM64SHA2 {
 		sha256BlockARM64(state, block, &sha256K[0])
+
 		return
 	}
 	compressBlockGeneric(state, block)
@@ -53,6 +54,7 @@ func compressBlocks4(states *[4][8]uint32, blocks *[4][64]byte) {
 	if useARM64SHA2 {
 		sha256Block2xARM64(&states[0], &states[1], &blocks[0], &blocks[1], &sha256K[0])
 		sha256Block2xARM64(&states[2], &states[3], &blocks[2], &blocks[3], &sha256K[0])
+
 		return
 	}
 	compressBlocks4Generic(states, blocks)

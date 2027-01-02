@@ -84,6 +84,7 @@ func Sub(ch Channel, a, b SymElem) SymElem {
 // ExtrapolateLine computes x0 + (x1 - x0) * z, matching binius_math::line::extrapolate_line.
 func ExtrapolateLine(ch Channel, x0, x1, z SymElem) SymElem {
 	diff := ch.Add(x1, x0)
+
 	return ch.Add(x0, ch.Mul(diff, z))
 }
 

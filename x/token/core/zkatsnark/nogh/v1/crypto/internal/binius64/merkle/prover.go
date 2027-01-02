@@ -59,14 +59,17 @@ func getMerkleNodes(n int) [][32]byte {
 			fl.items[k-1] = nil
 			fl.items = fl.items[:k-1]
 			fl.mu.Unlock()
+
 			return nodes[:n]
 		}
 		fl.mu.Unlock()
+
 		return make([][32]byte, n, 1<<uint(bucket))
 	}
 	if ptr, ok := merkleNodeLargePool[bucket-maxMerkleFreelistLog2-1].Get().(*[][32]byte); ok && cap(*ptr) >= n {
 		return (*ptr)[:n]
 	}
+
 	return make([][32]byte, n, 1<<uint(bucket))
 }
 
@@ -92,6 +95,7 @@ func putMerkleNodes(nodes [][32]byte) {
 			fl.items = append(fl.items, full)
 		}
 		fl.mu.Unlock()
+
 		return
 	}
 	merkleNodeLargePool[bucket-maxMerkleFreelistLog2-1].Put(&full)
@@ -187,6 +191,7 @@ func CommitSalted(data []field.B128, leafSize int, rng io.Reader) (*SaltedTree, 
 		Layers:   layers,
 		nodes:    nodes,
 	}
+
 	return tree, layers[depth][0], nil
 }
 
@@ -202,7 +207,7 @@ func (t *SaltedTree) OpenCanonicalMultiproof(pt *hash.ProverTranscript, data []f
 		return nil
 	}
 	nLeaves := uint64(1) << uint(t.Depth)
-	if len(data) != int(nLeaves)*t.LeafSize {
+	if uint64(len(data)) != nLeaves*uint64(t.LeafSize) { //nolint:gosec // t.LeafSize >= 0
 		return errors.Errorf("binius64/merkle: data length %d != %d leaves * %d leafSize", len(data), nLeaves, t.LeafSize)
 	}
 	for _, idx := range rawIndices {
@@ -220,7 +225,7 @@ func (t *SaltedTree) OpenCanonicalMultiproof(pt *hash.ProverTranscript, data []f
 		salt := DeriveLeafSalt(t.SaltSeed, idx)
 		pt.WriteDecommitmentB128(salt[0])
 		pt.WriteDecommitmentB128(salt[1])
-		start := int(idx) * t.LeafSize
+		start := int(idx) * t.LeafSize //nolint:gosec // idx < nLeaves validated above
 		for j := range t.LeafSize {
 			pt.WriteDecommitmentB128(data[start+j])
 		}
@@ -246,6 +251,7 @@ func (t *SaltedTree) OpenCanonicalMultiproof(pt *hash.ProverTranscript, data []f
 		}
 		cur, next = next, cur
 	}
+
 	return nil
 }
 

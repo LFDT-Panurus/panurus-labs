@@ -52,6 +52,7 @@ func NewFoldVerifier(params *Params) *FoldVerifier {
 		leafSize: 1 << uint(params.LogTerminalDim),
 		depth:    params.LogInvRate,
 	})
+
 	return &FoldVerifier{
 		schedule:    sched,
 		commitments: make([]MerkleCommitment, 0, params.NOracles()),
@@ -80,6 +81,7 @@ func (f *FoldVerifier) ProcessRound(vt *hash.VerifierTranscript) error {
 		}
 	}
 	f.currRound++
+
 	return nil
 }
 
@@ -88,6 +90,7 @@ func (f *FoldVerifier) Finalize() ([]MerkleCommitment, error) {
 	if f.currRound != f.nRounds {
 		return nil, errors.Errorf("binius64/fri: incomplete fold phase: %d/%d rounds", f.currRound, f.nRounds)
 	}
+
 	return f.commitments, nil
 }
 
@@ -96,6 +99,7 @@ func (f *FoldVerifier) Finalize() ([]MerkleCommitment, error) {
 func EqIndPartialEval(r []field.B128) []field.B128 {
 	out := make([]field.B128, 1<<uint(len(r)))
 	eqIndPartialEvalInto(out, r)
+
 	return out
 }
 
@@ -104,6 +108,7 @@ func EqIndPartialEval(r []field.B128) []field.B128 {
 func EqIndPartialEvalPooled(r []field.B128) []field.B128 {
 	out := field.GetB128Buf(1 << uint(len(r)))
 	eqIndPartialEvalInto(out, r)
+
 	return out
 }
 
@@ -113,6 +118,7 @@ func eqIndPartialEvalInto(out, r []field.B128) {
 		stride := 1 << uint(k)
 		if stride >= 4 {
 			field.EqIndStep(out[stride:2*stride], out[:stride], rk)
+
 			continue
 		}
 		for i := range stride {
@@ -135,6 +141,7 @@ func EvalMultilinearInPlace(vals []field.B128, r []field.B128) field.B128 {
 		}
 		n = half
 	}
+
 	return vals[0]
 }
 
@@ -145,7 +152,7 @@ func FoldCoset(dom *ntt.Domain, logLen int, chunkIndex uint64, challenges []fiel
 	for _, r := range challenges {
 		shift := logSize - 1
 		for offset := range 1 << uint(shift) {
-			block := int((chunkIndex << uint(shift)) | uint64(offset))
+			block := int((chunkIndex << uint(shift)) | uint64(offset)) //nolint:gosec // bounded by NTT domain size
 			tw := dom.Expanded[block]
 			u := values[offset<<1]
 			v := values[(offset<<1)|1].Add(u)
@@ -156,6 +163,7 @@ func FoldCoset(dom *ntt.Domain, logLen int, chunkIndex uint64, challenges []fiel
 		logLen--
 		logSize--
 	}
+
 	return values[0]
 }
 
@@ -172,6 +180,7 @@ func VerifyQueries(
 	if err != nil {
 		return field.Zero, err
 	}
+
 	return VerifyQueriesWithDomain(params, dom, codewordCommitments, roundCommitments, challenges, vt)
 }
 
@@ -266,7 +275,7 @@ func VerifyQueriesWithDomain(
 		if cm.LeafSize != cosetSize {
 			return field.Zero, errors.Errorf("binius64/fri: round %d leafSize %d != cosetSize %d", rIdx, cm.LeafSize, cosetSize)
 		}
-		mask := uint64(cosetSize - 1)
+		mask := uint64(cosetSize - 1) //nolint:gosec // cosetSize = 1<<arity >= 1
 		roundChals := challenges[foldRound : foldRound+arity]
 		cosetBuf := make([]field.B128, cosetSize)
 		for q := range params.NTestQueries {
@@ -291,7 +300,7 @@ func VerifyQueriesWithDomain(
 	}
 
 	for q, idx := range indices {
-		if int(idx) >= len(termCodeword) || termCodeword[idx] != claims[q] {
+		if idx >= uint64(len(termCodeword)) || termCodeword[idx] != claims[q] {
 			return field.Zero, errors.Errorf("binius64/fri: terminal query %d mismatch", q)
 		}
 	}
@@ -311,5 +320,6 @@ func VerifyQueriesWithDomain(
 			return field.Zero, errors.Errorf("binius64/fri: terminal repetition codeword mismatch at coset %d", c)
 		}
 	}
+
 	return finalValue, nil
 }

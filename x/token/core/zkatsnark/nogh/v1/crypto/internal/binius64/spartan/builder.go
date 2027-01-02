@@ -66,16 +66,17 @@ type CompiledCS struct {
 func (c *CompiledCS) StructuralFingerprint() [32]byte {
 	h := sha256.New()
 	var buf [8]byte
-	binary.LittleEndian.PutUint64(buf[:], uint64(c.NPublic))
+	binary.LittleEndian.PutUint64(buf[:], uint64(c.NPublic)) //nolint:gosec // non-negative circuit dimension
 	_, _ = h.Write(buf[:])
-	binary.LittleEndian.PutUint64(buf[:], uint64(c.PrecommitLen))
+	binary.LittleEndian.PutUint64(buf[:], uint64(c.PrecommitLen)) //nolint:gosec // non-negative circuit dimension
 	_, _ = h.Write(buf[:])
-	binary.LittleEndian.PutUint64(buf[:], uint64(c.PrivateLen-6)) // n_private before blinding
+	binary.LittleEndian.PutUint64(buf[:], uint64(c.PrivateLen-6)) //nolint:gosec // PrivateLen >= 6 (includes 6 blinding slots)
 	_, _ = h.Write(buf[:])
 	binary.LittleEndian.PutUint64(buf[:], uint64(len(c.MulConstraints)))
 	_, _ = h.Write(buf[:])
 	var out [32]byte
 	h.Sum(out[:0])
+
 	return out
 }
 
@@ -87,11 +88,11 @@ func (c *CompiledCS) MulConstraintsSHA256() [32]byte {
 	var u32 [4]byte
 	binary.LittleEndian.PutUint64(u64[:], uint64(len(c.Constants)))
 	_, _ = h.Write(u64[:])
-	binary.LittleEndian.PutUint64(u64[:], uint64(c.NInOut))
+	binary.LittleEndian.PutUint64(u64[:], uint64(c.NInOut)) //nolint:gosec // non-negative circuit dimension
 	_, _ = h.Write(u64[:])
 	for _, mc := range c.MulConstraints {
 		for _, op := range [3][]WitnessIndex{mc.A, mc.B, mc.C} {
-			binary.LittleEndian.PutUint32(u32[:], uint32(len(op)))
+			binary.LittleEndian.PutUint32(u32[:], uint32(len(op))) //nolint:gosec // bounded by circuit operand size
 			_, _ = h.Write(u32[:])
 			for _, w := range op {
 				_, _ = h.Write([]byte{uint8(w.Seg)})
@@ -102,6 +103,7 @@ func (c *CompiledCS) MulConstraintsSHA256() [32]byte {
 	}
 	var out [32]byte
 	h.Sum(out[:0])
+
 	return out
 }
 
@@ -114,6 +116,7 @@ func cmpWire(a, b inner.Wire) int {
 		if a.Kind < b.Kind {
 			return -1
 		}
+
 		return 1
 	}
 	if a.ID < b.ID {
@@ -122,6 +125,7 @@ func cmpWire(a, b inner.Wire) int {
 	if a.ID > b.ID {
 		return 1
 	}
+
 	return 0
 }
 
@@ -143,6 +147,7 @@ func makeOperand(wires ...inner.Wire) symOperand {
 		}
 		i = j
 	}
+
 	return out
 }
 
@@ -172,6 +177,7 @@ func mergeOperands(a, b symOperand) (merged, added, removed []inner.Wire) {
 		merged = append(merged, b[j])
 		added = append(added, b[j])
 	}
+
 	return merged, added, removed
 }
 
@@ -213,33 +219,38 @@ func (b *BuilderChannel) internConst(v field.B128) inner.Wire {
 	if id, ok := b.constMap[v]; ok {
 		return inner.Wire{Kind: inner.WireConstant, ID: id}
 	}
-	id := uint32(len(b.constants))
+	id := uint32(len(b.constants)) //nolint:gosec // bounded by circuit constant count
 	b.constants = append(b.constants, v)
 	b.constMap[v] = id
+
 	return inner.Wire{Kind: inner.WireConstant, ID: id}
 }
 
 func (b *BuilderChannel) allocInOut() inner.SymElem {
 	id := b.nInOut
 	b.nInOut++
+
 	return inner.WireElem(inner.Wire{Kind: inner.WireInOut, ID: id})
 }
 
 func (b *BuilderChannel) allocDerived() inner.SymElem {
 	id := b.nDerived
 	b.nDerived++
+
 	return inner.WireElem(inner.Wire{Kind: inner.WireDerived, ID: id})
 }
 
 func (b *BuilderChannel) allocPrecommit() inner.SymElem {
 	id := b.nPrecommit
 	b.nPrecommit++
+
 	return inner.WireElem(inner.Wire{Kind: inner.WirePrecommit, ID: id})
 }
 
 func (b *BuilderChannel) allocPrivate() inner.Wire {
 	id := b.nPrivate
 	b.nPrivate++
+
 	return inner.Wire{Kind: inner.WirePrivate, ID: id}
 }
 
@@ -247,6 +258,7 @@ func (b *BuilderChannel) toWire(e inner.SymElem) inner.Wire {
 	if e.IsWire {
 		return e.Wire
 	}
+
 	return b.internConst(e.Val)
 }
 
@@ -262,6 +274,7 @@ func (b *BuilderChannel) Add(a, c inner.SymElem) inner.SymElem {
 	}
 	out := b.allocPrivate()
 	b.zeroConstraints = append(b.zeroConstraints, makeOperand(wa, wc, out))
+
 	return inner.WireElem(out)
 }
 
@@ -284,6 +297,7 @@ func (b *BuilderChannel) Mul(a, c inner.SymElem) inner.SymElem {
 		b: makeOperand(wc),
 		c: makeOperand(out),
 	})
+
 	return inner.WireElem(out)
 }
 
@@ -292,6 +306,7 @@ func (b *BuilderChannel) Square(a inner.SymElem) inner.SymElem {
 	if !a.IsWire {
 		return inner.ConstElem(a.Val.Square())
 	}
+
 	return b.Mul(a, a)
 }
 
@@ -302,6 +317,7 @@ func (b *BuilderChannel) RecvOracle(_ int, _ bool) (int, error) { return 0, nil 
 func (b *BuilderChannel) RecvOne() (inner.SymElem, error) {
 	inout := b.allocInOut()
 	key := b.allocPrecommit()
+
 	return b.Add(inout, key), nil
 }
 
@@ -315,6 +331,7 @@ func (b *BuilderChannel) RecvMany(n int) ([]inner.SymElem, error) {
 		}
 		out[i] = v
 	}
+
 	return out, nil
 }
 
@@ -334,6 +351,7 @@ func (b *BuilderChannel) SampleMany(n int) []inner.SymElem {
 	for i := range n {
 		out[i] = b.allocInOut()
 	}
+
 	return out
 }
 
@@ -343,9 +361,11 @@ func (b *BuilderChannel) AssertZero(v inner.SymElem) error {
 		if !v.Val.IsZero() {
 			return errors.New("binius64/spartan: builder assert_zero on non-zero constant")
 		}
+
 		return nil
 	}
 	b.zeroConstraints = append(b.zeroConstraints, makeOperand(v.Wire))
+
 	return nil
 }
 
@@ -355,6 +375,7 @@ func (b *BuilderChannel) VerifyOracleRelation(_ int, _ inner.TransparentEval, cl
 	if err != nil {
 		return err
 	}
+
 	return b.AssertZero(b.Add(claim, decrypted))
 }
 
@@ -385,6 +406,7 @@ func swapRemoveUse(uses *[]useSite, target useSite) {
 		if u == target {
 			s[i] = s[len(s)-1]
 			*uses = s[:len(s)-1]
+
 			return
 		}
 	}
@@ -552,15 +574,16 @@ func (b *BuilderChannel) Compile() *CompiledCS {
 			case inner.WireConstant:
 				out = append(out, WitnessIndex{Seg: SegPublic, Index: w.ID})
 			case inner.WireInOut:
-				out = append(out, WitnessIndex{Seg: SegPublic, Index: uint32(nConst) + w.ID})
+				out = append(out, WitnessIndex{Seg: SegPublic, Index: uint32(nConst) + w.ID}) //nolint:gosec // bounded by circuit size
 			case inner.WireDerived:
-				out = append(out, WitnessIndex{Seg: SegPublic, Index: uint32(derivedToPub[w.ID])})
+				out = append(out, WitnessIndex{Seg: SegPublic, Index: uint32(derivedToPub[w.ID])}) //nolint:gosec // bounded by circuit size
 			case inner.WirePrecommit:
 				out = append(out, WitnessIndex{Seg: SegPrecommit, Index: w.ID})
 			case inner.WirePrivate:
-				out = append(out, WitnessIndex{Seg: SegPrivate, Index: uint32(privToIdx[w.ID])})
+				out = append(out, WitnessIndex{Seg: SegPrivate, Index: uint32(privToIdx[w.ID])}) //nolint:gosec // bounded by circuit size
 			}
 		}
+
 		return out
 	}
 
@@ -576,7 +599,7 @@ func (b *BuilderChannel) Compile() *CompiledCS {
 	// BlindingInfo::default(): n_dummy_constraints = 2 for Precommit and 2 for Private.
 	nPrecommit := int(b.nPrecommit)
 	for i := range 2 {
-		base := uint32(nPrecommit + 3*i)
+		base := uint32(nPrecommit + 3*i) //nolint:gosec // bounded by circuit size
 		compiledMuls = append(compiledMuls, MulConstraint{
 			A: []WitnessIndex{{Seg: SegPrecommit, Index: base}},
 			B: []WitnessIndex{{Seg: SegPrecommit, Index: base + 1}},
@@ -633,5 +656,6 @@ func log2Ceil(n int) int {
 	if n <= 1 {
 		return 0
 	}
+
 	return bits.Len(uint(n - 1))
 }

@@ -16,7 +16,7 @@ func TestBuilderSHA256FixedMatchesStdlib(t *testing.T) {
 	for _, n := range lengths {
 		msg := make([]byte, n)
 		for i := range n {
-			msg[i] = byte(i*37 + 11)
+			msg[i] = byte(i*37 + 11) //nolint:gosec // deterministic test byte pattern
 		}
 		want := sha256.Sum256(msg)
 

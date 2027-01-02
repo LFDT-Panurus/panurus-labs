@@ -27,6 +27,7 @@ func sampleRandomB128Slice(n int, rng io.Reader) ([]field.B128, error) {
 		batch := min(n-off, len(chunk)/16)
 		if _, err := io.ReadFull(rng, chunk[:batch*16]); err != nil {
 			field.PutB128Buf(out)
+
 			return nil, errors.Wrap(err, "binius64/basefold: CSPRNG read failed")
 		}
 		for i := range batch {
@@ -37,6 +38,7 @@ func sampleRandomB128Slice(n int, rng io.Reader) ([]field.B128, error) {
 		}
 		off += batch
 	}
+
 	return out, nil
 }
 
@@ -85,11 +87,13 @@ func BuildZKRoundTables(
 		mask, err = sampleRandomB128Slice(roundLen, rng)
 		if err != nil {
 			field.PutB128Buf(committedMsg)
+
 			return nil, nil, err
 		}
 	} else {
 		copy(committedMsg, table)
 	}
+
 	return committedMsg, mask, nil
 }
 
@@ -148,7 +152,7 @@ func ProveSumcheckBaseFold(
 			xIdx := i << xShift
 			flatIdx := (xIdx << uint(logNOracles)) | r
 			gTbl[flatIdx] = gRound[i]
-			tTbl[flatIdx] = roundTransparents[r][i]
+			tTbl[flatIdx] = roundTransparents[r][i] //nolint:gosec // r < nRounds == len(roundTransparents)
 		}
 		field.PutB128Buf(gRound)
 	}
@@ -192,5 +196,6 @@ func ProveSumcheckBaseFold(
 	if err := foldProver.ProcessRound(pt, rng); err != nil {
 		return err
 	}
+
 	return foldProver.FinishQueries(pt)
 }

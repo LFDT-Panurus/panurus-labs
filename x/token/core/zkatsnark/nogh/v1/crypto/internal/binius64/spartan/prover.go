@@ -50,9 +50,10 @@ func buildWiringTranspose(seg WitnessSegment, paddedSize int, muls []MulConstrai
 	flat := make([]wiringKey, 0, total)
 	starts := make([]uint32, paddedSize)
 	for i, ks := range byIdx {
-		starts[i] = uint32(len(flat))
+		starts[i] = uint32(len(flat)) //nolint:gosec // bounded by circuit wiring entries
 		flat = append(flat, ks...)
 	}
+
 	return wiringTranspose{
 		flatKeys:  flat,
 		keysStart: starts,
@@ -69,7 +70,7 @@ func (wt *wiringTranspose) foldPooled(lambda field.B128, rXTensor []field.B128) 
 		if i+1 < wt.size {
 			end = wt.keysStart[i+1]
 		} else {
-			end = uint32(len(wt.flatKeys))
+			end = uint32(len(wt.flatKeys)) //nolint:gosec // bounded by circuit wiring entries
 		}
 		var acc field.B128
 		for k := start; k < end; k++ {
@@ -78,6 +79,7 @@ func (wt *wiringTranspose) foldPooled(lambda field.B128, rXTensor []field.B128) 
 		}
 		out[i] = acc
 	}
+
 	return out
 }
 
@@ -101,6 +103,7 @@ func NewProver(v *ZKVerifier) *ZKProver {
 	// Estimate proof tape capacity: ~256 KiB covers rate=1/8 and rate=1/4 without doubling,
 	// scaling slightly with query count for rate=1/2.
 	estCap := max(256<<10, v.FRIParams.NTestQueries*6144)
+
 	return &ZKProver{
 		Verifier:           v,
 		precommitTranspose: buildWiringTranspose(SegPrecommit, preSize, v.Outer.MulConstraints),
@@ -126,6 +129,7 @@ func sampleRandomB128Into(dst []field.B128, rng io.Reader) error {
 		}
 		off += chunk
 	}
+
 	return nil
 }
 
@@ -133,8 +137,10 @@ func sampleRandomB128(n int, rng io.Reader) ([]field.B128, error) {
 	out := make([]field.B128, n)
 	if err := sampleRandomB128Into(out, rng); err != nil {
 		clear(out)
+
 		return nil, err
 	}
+
 	return out, nil
 }
 
@@ -182,6 +188,7 @@ func (c *wrappedProverChannel) commitRound(round int, constituents [][]field.B12
 	if err != nil {
 		field.PutB128Buf(msg)
 		field.PutB128Buf(mask)
+
 		return err
 	}
 	leafSize := 1 << uint(c.v.FRIParams.InputOracles[round].LogBatchSize())
@@ -190,6 +197,7 @@ func (c *wrappedProverChannel) commitRound(round int, constituents [][]field.B12
 		field.PutB128Buf(msg)
 		field.PutB128Buf(mask)
 		field.PutB128Buf(cw)
+
 		return err
 	}
 	c.roundMsgs[round] = msg
@@ -197,6 +205,7 @@ func (c *wrappedProverChannel) commitRound(round int, constituents [][]field.B12
 	c.roundCodewords[round] = cw
 	c.roundTrees[round] = tree
 	c.pt.WriteMessage(root[:])
+
 	return nil
 }
 
@@ -225,6 +234,7 @@ func (c *wrappedProverChannel) SendOracle(elems []field.B128) (int, error) {
 	if err := c.commitRound(0, [][]field.B128{c.precommitVec, elems}); err != nil {
 		return 0, err
 	}
+
 	return 1, nil
 }
 
@@ -237,6 +247,7 @@ func (c *wrappedProverChannel) SendOne(v field.B128) error {
 	ct := v.Add(key)
 	c.pt.WriteMessageB128(ct)
 	c.interaction = append(c.interaction, ct)
+
 	return nil
 }
 
@@ -246,18 +257,21 @@ func (c *wrappedProverChannel) SendMany(vs []field.B128) error {
 			return err
 		}
 	}
+
 	return nil
 }
 
 func (c *wrappedProverChannel) SendPublicClaim(v field.B128) error {
 	c.pt.WriteMessageB128(v)
 	c.interaction = append(c.interaction, v)
+
 	return nil
 }
 
 func (c *wrappedProverChannel) Sample() field.B128 {
 	r := c.pt.SampleB128()
 	c.interaction = append(c.interaction, r)
+
 	return r
 }
 
@@ -266,6 +280,7 @@ func (c *wrappedProverChannel) SampleMany(n int) []field.B128 {
 	for i := range n {
 		out[i] = c.Sample()
 	}
+
 	return out
 }
 
@@ -287,6 +302,7 @@ func (c *wrappedProverChannel) ProveOracleRelation(oracleID int, transparentTabl
 		},
 		claim: ct,
 	})
+
 	return nil
 }
 
@@ -318,7 +334,7 @@ func (rc *replayChannel) wireVal(w inner.Wire) field.B128 {
 	case inner.WireConstant:
 		return rc.public[w.ID]
 	case inner.WireInOut:
-		return rc.public[uint32(rc.v.Outer.NConst)+w.ID]
+		return rc.public[uint32(rc.v.Outer.NConst)+w.ID] //nolint:gosec // bounded by circuit size
 	case inner.WireDerived:
 		return rc.derivedVals[w.ID]
 	case inner.WirePrecommit:
@@ -343,7 +359,8 @@ func (rc *replayChannel) toWire(e inner.SymElem) inner.Wire {
 func (rc *replayChannel) allocInOut(val field.B128) inner.SymElem {
 	id := rc.inoutAlloc
 	rc.inoutAlloc++
-	rc.public[uint32(rc.v.Outer.NConst)+id] = val
+	rc.public[uint32(rc.v.Outer.NConst)+id] = val //nolint:gosec // bounded by circuit size
+
 	return inner.WireElem(inner.Wire{Kind: inner.WireInOut, ID: id})
 }
 
@@ -356,6 +373,7 @@ func (rc *replayChannel) allocDerived(val field.B128) inner.SymElem {
 			rc.public[pubIdx] = val
 		}
 	}
+
 	return inner.WireElem(inner.Wire{Kind: inner.WireDerived, ID: id})
 }
 
@@ -363,6 +381,7 @@ func (rc *replayChannel) allocPrecommit(val field.B128) inner.SymElem {
 	id := rc.precommitAlloc
 	rc.precommitAlloc++
 	rc.precommitVals = append(rc.precommitVals, val)
+
 	return inner.WireElem(inner.Wire{Kind: inner.WirePrecommit, ID: id})
 }
 
@@ -375,6 +394,7 @@ func (rc *replayChannel) allocPrivate(val field.B128) inner.SymElem {
 			rc.privateAlive[aliveIdx] = val
 		}
 	}
+
 	return inner.WireElem(inner.Wire{Kind: inner.WirePrivate, ID: id})
 }
 
@@ -388,6 +408,7 @@ func (rc *replayChannel) AllPublicWireValues(elems []inner.SymElem, dst []field.
 		}
 		dst[i] = rc.wireVal(e.Wire)
 	}
+
 	return true
 }
 
@@ -403,7 +424,7 @@ func (rc *replayChannel) CommitFastRingSwitchStep3(aVals *[128]field.B128, aVec 
 	} else {
 		rc.derivedVals = append(rc.derivedVals, make([]field.B128, inner.RingSwitchStep3DerivedCount)...)
 	}
-	rc.derivedAlloc = uint32(newLen)
+	rc.derivedAlloc = uint32(newLen) //nolint:gosec // bounded by circuit size
 	for m := range 128 {
 		k := 0
 		if m != 0 {
@@ -429,6 +450,7 @@ func (rc *replayChannel) Add(a, b inner.SymElem) inner.SymElem {
 	if wa.Kind.IsPublic() && wb.Kind.IsPublic() {
 		return rc.allocDerived(sum)
 	}
+
 	return rc.allocPrivate(sum)
 }
 
@@ -445,6 +467,7 @@ func (rc *replayChannel) Mul(a, b inner.SymElem) inner.SymElem {
 	if wa.Kind.IsPublic() && wb.Kind.IsPublic() {
 		return rc.allocDerived(prod)
 	}
+
 	return rc.allocPrivate(prod)
 }
 
@@ -452,6 +475,7 @@ func (rc *replayChannel) Square(a inner.SymElem) inner.SymElem {
 	if !a.IsWire {
 		return inner.ConstElem(a.Val.Square())
 	}
+
 	return rc.Mul(a, a)
 }
 
@@ -463,6 +487,7 @@ func (rc *replayChannel) nextEvent() (field.B128, error) {
 	}
 	v := rc.events[rc.eventIdx]
 	rc.eventIdx++
+
 	return v, nil
 }
 
@@ -476,6 +501,7 @@ func (rc *replayChannel) RecvOne() (inner.SymElem, error) {
 	}
 	k := rc.keys[rc.keyIdx]
 	rc.keyIdx++
+
 	return rc.Add(rc.allocInOut(ct), rc.allocPrecommit(k)), nil
 }
 
@@ -488,6 +514,7 @@ func (rc *replayChannel) RecvMany(n int) ([]inner.SymElem, error) {
 		}
 		out[i] = v
 	}
+
 	return out, nil
 }
 
@@ -496,6 +523,7 @@ func (rc *replayChannel) RecvPublicClaim() (inner.SymElem, error) {
 	if err != nil {
 		return inner.SymElem{}, err
 	}
+
 	return rc.allocInOut(v), nil
 }
 
@@ -504,6 +532,7 @@ func (rc *replayChannel) Sample() inner.SymElem {
 	if err != nil {
 		panic(err.Error())
 	}
+
 	return rc.allocInOut(v)
 }
 
@@ -512,6 +541,7 @@ func (rc *replayChannel) SampleMany(n int) []inner.SymElem {
 	for i := range n {
 		out[i] = rc.Sample()
 	}
+
 	return out
 }
 
@@ -523,6 +553,7 @@ func (rc *replayChannel) AssertZero(v inner.SymElem) error {
 	if !val.IsZero() {
 		return errors.New("binius64/spartan: outer replay assert_zero failed")
 	}
+
 	return nil
 }
 
@@ -531,6 +562,7 @@ func (rc *replayChannel) VerifyOracleRelation(_ int, _ inner.TransparentEval, cl
 	if err != nil {
 		return err
 	}
+
 	return rc.AssertZero(rc.Add(claim, dec))
 }
 
@@ -538,6 +570,7 @@ func (rc *replayChannel) PublicValue(e inner.SymElem) (field.B128, error) {
 	if !e.IsWire {
 		return e.Val, nil
 	}
+
 	return rc.wireVal(e.Wire), nil
 }
 
@@ -546,6 +579,7 @@ func (rc *replayChannel) PublicValue(e inner.SymElem) (field.B128, error) {
 func evalLibraUni(maskBuf []field.B128, varIdx, rowStride int, x field.B128) field.B128 {
 	base := varIdx * rowStride
 	g0, g1, g2 := maskBuf[base], maskBuf[base+1], maskBuf[base+2]
+
 	return g0.Add(g1.Mul(x)).Add(g2.Mul(x.Square()))
 }
 
@@ -561,6 +595,7 @@ func evalOuterOperand(op []WitnessIndex, public, precommit, private []field.B128
 			acc = acc.Add(private[wi.Index])
 		}
 	}
+
 	return acc
 }
 
@@ -648,6 +683,7 @@ func proveOuterMulcheck(
 	pt.WriteMessageB128(abc[0])
 	pt.WriteMessageB128(abc[1])
 	pt.WriteMessageB128(abc[2])
+
 	return abc, maskEvalOut, rX
 }
 
@@ -664,15 +700,18 @@ func newAESCTRRNG() (*aesCTRRNG, func(), error) {
 	var seed [48]byte // 32-byte AES-256 key + 16-byte IV
 	if _, err := io.ReadFull(rand.Reader, seed[:]); err != nil {
 		clear(seed[:])
+
 		return nil, nil, errors.Wrap(err, "binius64/spartan: CSPRNG seed failed")
 	}
 	blk, err := aes.NewCipher(seed[:32])
 	if err != nil {
 		clear(seed[:])
+
 		return nil, nil, errors.Wrap(err, "binius64/spartan: aes.NewCipher failed")
 	}
 	r := &aesCTRRNG{stream: cipher.NewCTR(blk, seed[32:48])}
 	clear(seed[:])
+
 	return r, func() { r.stream = nil }, nil
 }
 
@@ -683,6 +722,7 @@ func (r *aesCTRRNG) Read(p []byte) (int, error) {
 		r.stream.XORKeyStream(p[off:off+n], aesZeroBuf[:n])
 		off += n
 	}
+
 	return len(p), nil
 }
 
@@ -729,6 +769,7 @@ func (p *ZKProver) Prove(inout, private []uint64, rng io.Reader) ([]byte, error)
 	var preDummy [4]field.B128
 	if err := sampleRandomB128Into(preDummy[:], rng); err != nil {
 		clear(preDummy[:])
+
 		return nil, err
 	}
 	defer clear(preDummy[:])
@@ -797,6 +838,7 @@ func (p *ZKProver) Prove(inout, private []uint64, rng io.Reader) ([]byte, error)
 	var privDummy [4]field.B128
 	if err := sampleRandomB128Into(privDummy[:], rng); err != nil {
 		clear(privDummy[:])
+
 		return nil, err
 	}
 	defer clear(privDummy[:])

@@ -36,6 +36,7 @@ func mustHexB128(t *testing.T, s string) B128 {
 	require.NoError(t, err)
 	v, err := UnmarshalBytes(b)
 	require.NoError(t, err)
+
 	return v
 }
 
@@ -238,6 +239,7 @@ func TestSumcheckDeg3RerandParity(t *testing.T) {
 			for i := range s {
 				s[i] = B128{Lo: rng.Uint64(), Hi: rng.Uint64()}
 			}
+
 			return s
 		}
 		eqLo, eqHi := mk(), mk()

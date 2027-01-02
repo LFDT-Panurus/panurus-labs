@@ -44,6 +44,7 @@ func NoteCommitmentBytes(value uint64, tokenType, randBytes [32]byte) [32]byte {
 	buf[96] = 0x11
 	sum := sha256.Sum256(buf[:])
 	clear(buf[:])
+
 	return sum
 }
 
@@ -57,6 +58,7 @@ func TypeCommitmentBytes(tokenType, typeRand [32]byte) [32]byte {
 	buf[64] = 0x12
 	sum := sha256.Sum256(buf[:])
 	clear(buf[:])
+
 	return sum
 }
 
@@ -71,6 +73,7 @@ func AssertCorollary56Safe(lenBytes int) error {
 	if lenBytes <= 0 || lenBytes == 33 || lenBytes == 63 || isPow2_16 || isSaltedLeaf || isTranscriptLen {
 		return errors.Errorf("binius64/action: Corollary 56 violation: preimage length %d lies in L_Π", lenBytes)
 	}
+
 	return nil
 }
 
@@ -211,6 +214,7 @@ func BuildCircuit(snarkIn, out, maxBits int) (*Circuit, error) {
 		words = append(words, ac.tokenType[:]...)
 		words = append(words, r[:]...)
 		words = append(words, tagNote)
+
 		return words
 	}
 
@@ -254,6 +258,7 @@ func BuildCircuit(snarkIn, out, maxBits int) (*Circuit, error) {
 	}
 
 	ac.Inner = b.Build()
+
 	return ac, nil
 }
 
@@ -288,6 +293,7 @@ func (c *Circuit) PackPublicInputs(pub *PublicInputs) ([]uint64, error) {
 	for k := range 4 {
 		words = append(words, binary.LittleEndian.Uint64(pub.ActionHash[8*k:8*k+8]))
 	}
+
 	return words, nil
 }
 
@@ -328,8 +334,10 @@ func (c *Circuit) FillWitness(pub *PublicInputs, wit *Witness) (*cs.WitnessFille
 
 	if err := wf.Populate(); err != nil {
 		wf.Wipe()
+
 		return nil, err
 	}
+
 	return wf, nil
 }
 
@@ -350,6 +358,7 @@ func NewBundle(snarkIn, out, maxBits, logInvRate, securityBits int) (*Bundle, er
 	if err != nil {
 		return nil, err
 	}
+
 	return &Bundle{
 		Circuit:  ac,
 		Verifier: v,
@@ -364,6 +373,7 @@ func (b *Bundle) Prove(pub *PublicInputs, wit *Witness, rng io.Reader) ([]byte, 
 		return nil, err
 	}
 	defer wf.Wipe()
+
 	return b.Prover.Prove(wf.InOut, wf.Private, rng)
 }
 
@@ -373,5 +383,6 @@ func (b *Bundle) Verify(pub *PublicInputs, proof []byte) error {
 	if err != nil {
 		return err
 	}
+
 	return b.Verifier.Verify(pubWords, proof)
 }

@@ -34,6 +34,7 @@ func NewIOPVerifier(sys *cs.ConstraintSystem) *IOPVerifier {
 	if nWitnessElems == 0 {
 		nWitnessElems = 1
 	}
+
 	return &IOPVerifier{
 		CS:            sys,
 		Wiring:        BuildWiringInfo(sys),
@@ -73,6 +74,7 @@ func sumcheckVerify(ch Channel, nVars, degree int, sum SymElem) (SymElem, []SymE
 		full[degree] = aD
 		sum = EvalUnivariate(ch, full, r)
 	}
+
 	return sum, chals, nil
 }
 
@@ -279,6 +281,7 @@ func (v *IOPVerifier) Verify(inoutLen int, ch Channel) (*VerifyOutput, error) {
 			rDPNative[i] = val
 		}
 		eqNative := fri.EqIndPartialEval(rDPNative)
+
 		return EvalRSEq(nWitnessElems, zNative, point, eqNative), nil
 	}
 	if err := ch.VerifyOracleRelation(traceOracle, transparent, sumcheckClaim); err != nil {

@@ -56,8 +56,8 @@ func TestHashAndChallengerRustKATs(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	for lane := 1; lane < 4; lane++ {
 		for i := range 32 {
-			l4[lane][i] = byte(rng.Uint32())
-			r4[lane][i] = byte(rng.Uint32())
+			l4[lane][i] = byte(rng.Uint32()) //nolint:gosec // random test byte
+			r4[lane][i] = byte(rng.Uint32()) //nolint:gosec // random test byte
 		}
 	}
 	Compress2To1Batch4(&dst4, &l4, &r4)
@@ -71,8 +71,8 @@ func TestHashAndChallengerRustKATs(t *testing.T) {
 	l16[0], r16[0] = left, right
 	for lane := 1; lane < 16; lane++ {
 		for i := range 32 {
-			l16[lane][i] = byte(rng.Uint32())
-			r16[lane][i] = byte(rng.Uint32())
+			l16[lane][i] = byte(rng.Uint32()) //nolint:gosec // random test byte
+			r16[lane][i] = byte(rng.Uint32()) //nolint:gosec // random test byte
 		}
 	}
 	Compress2To1Batch16(&dst16, &l16, &r16)
@@ -190,7 +190,7 @@ func TestCompressPad504AndTranspose16BEParity(t *testing.T) {
 	for _, stride := range []int{64, 96, 128} {
 		raw := make([]byte, 16*stride)
 		for i := range raw {
-			raw[i] = byte(rng.Uint32())
+			raw[i] = byte(rng.Uint32()) //nolint:gosec // random test byte
 		}
 		var gotFull, wantFull [16][16]uint32
 		TransposeBlock16BE(&gotFull, &raw[0], uintptr(stride))

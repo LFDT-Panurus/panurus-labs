@@ -48,6 +48,7 @@ func NewArityCache(maxEntries int) *ArityCache {
 	if maxEntries <= 0 {
 		maxEntries = defaultCacheCap
 	}
+
 	return &ArityCache{
 		maxEntries: maxEntries,
 		entries:    make(map[ArityKey]*cacheEntry, 16),
@@ -59,6 +60,7 @@ func isPinnedKey(k ArityKey) bool {
 	if k.LogInvRate != DefaultLogInvRate || k.SecurityBits != DefaultSecurityBits || k.MaxBits != 64 {
 		return false
 	}
+
 	return (k.SnarkIn == 1 && k.Out == 1) ||
 		(k.SnarkIn == 1 && k.Out == 2) ||
 		(k.SnarkIn == 2 && k.Out == 1) ||
@@ -71,11 +73,13 @@ func (c *ArityCache) GetOrBuild(key ArityKey) (*Bundle, error) {
 	c.mu.Lock()
 	if e, ok := c.entries[key]; ok {
 		c.mu.Unlock()
+
 		return e.bundle, nil
 	}
 	if call, ok := c.inflight[key]; ok {
 		c.mu.Unlock()
 		<-call.done
+
 		return call.bundle, call.err
 	}
 	call := &inflightCall{done: make(chan struct{})}
@@ -116,6 +120,7 @@ func (c *ArityCache) GetOrBuild(key ArityKey) (*Bundle, error) {
 			} else {
 				// Hard cap: do not exceed maxEntries even if all existing entries are pinned.
 				c.mu.Unlock()
+
 				return bundle, nil
 			}
 		}
@@ -125,6 +130,7 @@ func (c *ArityCache) GetOrBuild(key ArityKey) (*Bundle, error) {
 		}
 	}
 	c.mu.Unlock()
+
 	return bundle, err
 }
 
@@ -133,6 +139,7 @@ func (c *ArityCache) Has(key ArityKey) bool {
 	c.mu.Lock()
 	_, ok := c.entries[key]
 	c.mu.Unlock()
+
 	return ok
 }
 
@@ -140,5 +147,6 @@ func (c *ArityCache) Has(key ArityKey) bool {
 func (c *ArityCache) Len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
 	return len(c.entries)
 }

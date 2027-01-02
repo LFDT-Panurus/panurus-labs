@@ -68,19 +68,20 @@ func (c *PublicEvalClaim) CheckNative(ch Channel, publicWords []uint64) error {
 		if word == 0 {
 			continue
 		}
-		wordEval := tables[0][byte(word)].
-			Add(tables[1][byte(word>>8)]).
-			Add(tables[2][byte(word>>16)]).
-			Add(tables[3][byte(word>>24)]).
-			Add(tables[4][byte(word>>32)]).
-			Add(tables[5][byte(word>>40)]).
-			Add(tables[6][byte(word>>48)]).
-			Add(tables[7][byte(word>>56)])
+		wordEval := tables[0][word&0xff].
+			Add(tables[1][(word>>8)&0xff]).
+			Add(tables[2][(word>>16)&0xff]).
+			Add(tables[3][(word>>24)&0xff]).
+			Add(tables[4][(word>>32)&0xff]).
+			Add(tables[5][(word>>40)&0xff]).
+			Add(tables[6][(word>>48)&0xff]).
+			Add(tables[7][word>>56])
 		acc = acc.Add(rYTensor[i].Mul(wordEval))
 	}
 	if acc != claimed {
 		return errors.New("binius64/inner: native public-part evaluation V_0 mismatch")
 	}
+
 	return nil
 }
 
@@ -140,8 +141,8 @@ func buildWiringPlan(indices []uint64, logY int, termToID map[uint32]uint32) wir
 		termBits := uint32(idx & ((1 << 22) - 1))
 		triples[i] = triple{
 			termID: termToID[termBits],
-			x:      uint32(idx >> shiftX),
-			y:      uint32((idx >> 22) & yMask),
+			x:      uint32(idx >> shiftX),       //nolint:gosec // fits in uint32 (logX <= 32)
+			y:      uint32((idx >> 22) & yMask), //nolint:gosec // fits in uint32 (logY <= 32)
 		}
 	}
 	slices.SortFunc(triples, func(a, b triple) int {
@@ -149,12 +150,14 @@ func buildWiringPlan(indices []uint64, logY int, termToID map[uint32]uint32) wir
 			if a.termID < b.termID {
 				return -1
 			}
+
 			return 1
 		}
 		if a.x != b.x {
 			if a.x < b.x {
 				return -1
 			}
+
 			return 1
 		}
 		if a.y < b.y {
@@ -163,6 +166,7 @@ func buildWiringPlan(indices []uint64, logY int, termToID map[uint32]uint32) wir
 		if a.y > b.y {
 			return 1
 		}
+
 		return 0
 	})
 
@@ -177,10 +181,11 @@ func buildWiringPlan(indices []uint64, logY int, termToID map[uint32]uint32) wir
 				ys = append(ys, triples[i].y)
 				i++
 			}
-			xRuns = append(xRuns, wiringXRun{x: x, yEnd: uint32(len(ys))})
+			xRuns = append(xRuns, wiringXRun{x: x, yEnd: uint32(len(ys))}) //nolint:gosec // bounded by circuit wiring entries
 		}
-		terms = append(terms, wiringTermSection{termID: tid, xEnd: uint32(len(xRuns))})
+		terms = append(terms, wiringTermSection{termID: tid, xEnd: uint32(len(xRuns))}) //nolint:gosec // bounded by circuit wiring entries
 	}
+
 	return wiringPlan{terms: terms, xRuns: xRuns, ys: ys}
 }
 
@@ -204,6 +209,7 @@ func cancelMod2(indices []uint64) []uint64 {
 		}
 		i = j
 	}
+
 	return out
 }
 
@@ -231,14 +237,15 @@ func BuildWiringInfo(sys *cs.ConstraintSystem) *WiringInfo {
 			termBits := col | (inIdx << 4) | (outIdx << 13)
 			seg := term.ValueIndex.Segment()
 			idx := uint64(term.ValueIndex.Index())
-			if seg == cs.SegmentConstant || seg == cs.SegmentInOut {
+			switch seg {
+			case cs.SegmentConstant, cs.SegmentInOut:
 				wordIdx := idx
 				if seg == cs.SegmentInOut {
 					wordIdx += uint64(len(sys.Constants))
 				}
 				addr := termBits | (wordIdx << logTermBits) | (cIdx << uint(logTermBits+logPub))
 				pubIdx = append(pubIdx, addr)
-			} else if seg == cs.SegmentPrivate {
+			case cs.SegmentPrivate:
 				addr := termBits | (idx << logTermBits) | (cIdx << uint(logTermBits+logSeg))
 				hidIdx = append(hidIdx, addr)
 			}
@@ -282,7 +289,7 @@ func BuildWiringInfo(sys *cs.ConstraintSystem) *WiringInfo {
 	var activeInKeys []uint16
 	for k := range 512 {
 		if (activeInMask[k>>6]>>uint(k&63))&1 != 0 {
-			inKeyToDense[k] = int16(len(activeInKeys))
+			inKeyToDense[k] = int16(len(activeInKeys)) //nolint:gosec // at most 512 keys
 			activeInKeys = append(activeInKeys, uint16(k))
 		}
 	}
@@ -329,6 +336,7 @@ func (c *WiringEvalClaim) CheckNative(ch Channel) error {
 			}
 			out[i] = v
 		}
+
 		return out, nil
 	}
 	rSeg, err := ch.PublicValue(c.RSegment)
@@ -415,6 +423,7 @@ func (c *WiringEvalClaim) CheckNative(ch Channel) error {
 	if got != claimed {
 		return errors.New("binius64/inner: native shift wiring MLE evaluation mismatch")
 	}
+
 	return nil
 }
 
@@ -443,7 +452,7 @@ func accumulateWiringPlanHY(dst []field.B128, plan *wiringPlan, tTerm, rXTensor 
 				}
 				yStart = yEnd
 			}
-			xIdx += uint32(n)
+			xIdx += uint32(n) //nolint:gosec // n in [1, chunk=64]
 		}
 		xStart = ts.xEnd
 	}
@@ -485,5 +494,6 @@ func evalWiringPlan(plan *wiringPlan, tTerm, tRY, tRX []field.B128) field.B128 {
 		}
 		xStart = ts.xEnd
 	}
+
 	return acc
 }

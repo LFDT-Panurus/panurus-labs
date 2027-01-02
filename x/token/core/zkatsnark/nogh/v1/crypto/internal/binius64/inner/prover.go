@@ -37,6 +37,7 @@ func getSkipGFNIMatrices() (*[64][8]uint64, bool) {
 					lb, found := rev[lag[8*j+t]]
 					if !found {
 						ok = false
+
 						break
 					}
 					// VGF2P8AFFINEQB byte r (0..7) computes output bit (7-r) as parity(row_r & x).
@@ -52,6 +53,7 @@ func getSkipGFNIMatrices() (*[64][8]uint64, bool) {
 		}
 		skipGFNIOK = ok
 	})
+
 	return &skipGFNIMats, skipGFNIOK
 }
 
@@ -62,15 +64,16 @@ func splitWordsToBytePlanes(words []uint64, nPadded int) [8][]byte {
 		planes[j] = flat[j*nPadded : (j+1)*nPadded]
 	}
 	for k, w := range words {
-		planes[0][k] = byte(w)
-		planes[1][k] = byte(w >> 8)
-		planes[2][k] = byte(w >> 16)
-		planes[3][k] = byte(w >> 24)
-		planes[4][k] = byte(w >> 32)
-		planes[5][k] = byte(w >> 40)
-		planes[6][k] = byte(w >> 48)
+		planes[0][k] = byte(w)       //nolint:gosec // intentional byte-plane extraction
+		planes[1][k] = byte(w >> 8)  //nolint:gosec // intentional byte-plane extraction
+		planes[2][k] = byte(w >> 16) //nolint:gosec // intentional byte-plane extraction
+		planes[3][k] = byte(w >> 24) //nolint:gosec // intentional byte-plane extraction
+		planes[4][k] = byte(w >> 32) //nolint:gosec // intentional byte-plane extraction
+		planes[5][k] = byte(w >> 40) //nolint:gosec // intentional byte-plane extraction
+		planes[6][k] = byte(w >> 48) //nolint:gosec // intentional byte-plane extraction
 		planes[7][k] = byte(w >> 56)
 	}
+
 	return planes
 }
 
@@ -99,6 +102,7 @@ func buildByteLUT8(weights []field.B128) [8][256]field.B128 {
 			}
 		}
 	}
+
 	return tables
 }
 
@@ -106,14 +110,15 @@ func evalWordLUT8(tables *[8][256]field.B128, w uint64) field.B128 {
 	if w == 0 {
 		return field.Zero
 	}
-	return tables[0][byte(w)].
-		Add(tables[1][byte(w>>8)]).
-		Add(tables[2][byte(w>>16)]).
-		Add(tables[3][byte(w>>24)]).
-		Add(tables[4][byte(w>>32)]).
-		Add(tables[5][byte(w>>40)]).
-		Add(tables[6][byte(w>>48)]).
-		Add(tables[7][byte(w>>56)])
+
+	return tables[0][w&0xff].
+		Add(tables[1][(w>>8)&0xff]).
+		Add(tables[2][(w>>16)&0xff]).
+		Add(tables[3][(w>>24)&0xff]).
+		Add(tables[4][(w>>32)&0xff]).
+		Add(tables[5][(w>>40)&0xff]).
+		Add(tables[6][(w>>48)&0xff]).
+		Add(tables[7][w>>56])
 }
 
 func evalNativeLagrange(sub *BinarySubspace, z field.B128) []field.B128 {
@@ -129,6 +134,7 @@ func evalNativeLagrange(sub *BinarySubspace, z field.B128) []field.B128 {
 		out[i] = out[i].Mul(suffix)
 		suffix = suffix.Mul(z.Add(sub.Points[i]))
 	}
+
 	return out
 }
 
@@ -142,18 +148,21 @@ func evalShiftOutputBit(s cs.Shift, outBit int) (inBit int, ok bool) {
 		if j >= 0 && j < 64 {
 			return j, true
 		}
+
 		return 0, false
 	case cs.ShiftSlr:
 		j := outBit + amt
 		if j < 64 {
 			return j, true
 		}
+
 		return 0, false
 	case cs.ShiftSar:
 		j := outBit + amt
 		if j >= 64 {
 			return 63, true
 		}
+
 		return j, true
 	case cs.ShiftRotr:
 		return (outBit + amt) & 63, true
@@ -164,6 +173,7 @@ func evalShiftOutputBit(s cs.Shift, outBit int) (inBit int, ok bool) {
 		if j >= 0 {
 			return half | j, true
 		}
+
 		return 0, false
 	case cs.ShiftSrl32:
 		half := outBit & 32
@@ -172,6 +182,7 @@ func evalShiftOutputBit(s cs.Shift, outBit int) (inBit int, ok bool) {
 		if j < 32 {
 			return half | j, true
 		}
+
 		return 0, false
 	case cs.ShiftSra32:
 		half := outBit & 32
@@ -180,10 +191,12 @@ func evalShiftOutputBit(s cs.Shift, outBit int) (inBit int, ok bool) {
 		if j >= 32 {
 			return half | 31, true
 		}
+
 		return half | j, true
 	case cs.ShiftRotr32:
 		half := outBit & 32
 		pos := outBit & 31
+
 		return half | ((pos + (amt & 31)) & 31), true
 	default:
 		return 0, false
@@ -410,6 +423,7 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 			field.FoldSlice(g[:halfElems], g[:halfElems], g[halfElems:n*stride], r)
 			n = half
 		}
+
 		return chals, nil
 	}
 
@@ -514,9 +528,10 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 				outIdx := shiftIndex(term.Outer)
 				if outIdx == 0 {
 					xorMask0 ^= innerWord
+
 					continue
 				}
-				base := int(outIdx) * 64
+				base := int(outIdx) * 64 //nolint:gosec // outIdx in [0, 512)
 				for m := innerWord; m != 0; m &= m - 1 {
 					gOut[base+bits.TrailingZeros64(m)] = gOut[base+bits.TrailingZeros64(m)].Add(wgt)
 				}
@@ -599,7 +614,7 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 				}
 				d := inToDense[shiftIndex(term.Inner)]
 				xorMasks[d] ^= word
-				dirty |= uint64(1) << uint(d)
+				dirty |= uint64(1) << uint(d) //nolint:gosec // d in [0, len(activeKeys)) <= 63
 			}
 			if dirty == 0 {
 				return
@@ -703,6 +718,7 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 				inIdx := shiftIndex(term.Inner)
 				if outIdx == 0 && inIdx == 0 {
 					xorMask00 ^= word
+
 					continue
 				}
 				var w field.B128
@@ -711,7 +727,7 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 				} else {
 					w = baseW.Mul(eqOuter512[outIdx])
 				}
-				base := int(inIdx) * 64
+				base := int(inIdx) * 64 //nolint:gosec // inIdx in [0, 512)
 				for m := word; m != 0; m &= m - 1 {
 					gIn[base+bits.TrailingZeros64(m)] = gIn[base+bits.TrailingZeros64(m)].Add(w)
 				}
@@ -803,6 +819,7 @@ func (v *IOPVerifier) Prove(inout, private []uint64, ch ProverChannel) error {
 			field.FoldSlice(g[:half], g[:half], g[half:n], r)
 			n = half
 		}
+
 		return chals, nil
 	}
 

@@ -104,7 +104,7 @@ func (c *StreamHasherChallenger) SampleBytes(dst []byte) {
 		}
 		n := copy(dst, c.buffer[c.index:])
 		c.index += n
-		c.totalSampled += uint64(n)
+		c.totalSampled += uint64(n) //nolint:gosec // n = copy(...) >= 0
 		dst = dst[n:]
 	}
 }
@@ -113,6 +113,7 @@ func (c *StreamHasherChallenger) SampleBytes(dst []byte) {
 func (c *StreamHasherChallenger) SampleB128() field.B128 {
 	var buf [16]byte
 	c.SampleBytes(buf[:])
+
 	return field.B128{
 		Lo: binary.LittleEndian.Uint64(buf[0:8]),
 		Hi: binary.LittleEndian.Uint64(buf[8:16]),
@@ -131,5 +132,6 @@ func (c *StreamHasherChallenger) SampleBits(bits int) uint64 {
 	if bits >= 32 {
 		return raw
 	}
+
 	return raw & ((uint64(1) << uint(bits)) - 1)
 }

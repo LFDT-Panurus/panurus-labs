@@ -93,7 +93,7 @@ func TestHashSaltedLeaves16Parity(t *testing.T) {
 	rng := rand.New(rand.NewPCG(42, 99))
 	var seed [32]byte
 	for i := range seed {
-		seed[i] = byte(rng.Uint32())
+		seed[i] = byte(rng.Uint32()) //nolint:gosec // random test byte
 	}
 	base := newSaltedLeafBaseWords(seed)
 	for _, leafSize := range []int{1, 2, 3, 4, 8, 16, 32, 64} {
@@ -165,6 +165,6 @@ func TestCanonicalMultiproofBatchedRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, vt.Remaining())
 	for q, idx := range indices {
-		assert.Equal(t, data[int(idx)*leafSize:(int(idx)+1)*leafSize], opened[q*leafSize:(q+1)*leafSize])
+		assert.Equal(t, data[int(idx)*leafSize:(int(idx)+1)*leafSize], opened[q*leafSize:(q+1)*leafSize]) //nolint:gosec // idx < nLeaves (256)
 	}
 }

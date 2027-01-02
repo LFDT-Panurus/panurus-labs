@@ -41,6 +41,7 @@ func loadPublicWords(t *testing.T, path string) []uint64 {
 	for i := range words {
 		words[i] = binary.LittleEndian.Uint64(raw[8*i : 8*(i+1)])
 	}
+
 	return words
 }
 
@@ -63,11 +64,11 @@ func TestCrossVerifyRustGate2BProofs(t *testing.T) {
 
 			// 1. Check C_0^out structural fingerprint & relation_tag match Rust bit-for-bit!
 			assert.Equal(t, meta.OuterNPublic, v.Outer.NPublic, "outer_n_public")
-			assert.Equal(t, meta.OuterNConstants, len(v.Outer.Constants), "outer_n_constants")
+			assert.Len(t, v.Outer.Constants, meta.OuterNConstants, "outer_n_constants")
 			assert.Equal(t, meta.OuterNInOut, v.Outer.NInOut, "outer_n_inout")
 			assert.Equal(t, meta.OuterPrecommitLen, v.Outer.PrecommitLen, "outer_precommit_len")
 			assert.Equal(t, meta.OuterNPrivate, v.Outer.PrivateLen-6, "outer_n_private")
-			assert.Equal(t, meta.OuterNMulConstraints, len(v.Outer.MulConstraints), "outer_n_mul_constraints")
+			assert.Len(t, v.Outer.MulConstraints, meta.OuterNMulConstraints, "outer_n_mul_constraints")
 			fp := v.Outer.StructuralFingerprint()
 			assert.Equal(t, meta.OuterFPSHA256, hex.EncodeToString(fp[:]), "outer_fp_sha256")
 			mcFP := v.Outer.MulConstraintsSHA256()

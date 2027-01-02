@@ -24,20 +24,24 @@ type directProverChannel struct {
 
 func (c *directProverChannel) SendOracle(elems []field.B128) (int, error) {
 	c.traceVec = append([]field.B128(nil), elems...)
+
 	return 0, nil
 }
 func (c *directProverChannel) SendOne(v field.B128) error {
 	c.pt.WriteMessageB128(v)
+
 	return nil
 }
 func (c *directProverChannel) SendMany(vs []field.B128) error {
 	for _, v := range vs {
 		c.pt.WriteMessageB128(v)
 	}
+
 	return nil
 }
 func (c *directProverChannel) SendPublicClaim(v field.B128) error {
 	c.pt.WriteMessageB128(v)
+
 	return nil
 }
 func (c *directProverChannel) Sample() field.B128 { return c.pt.SampleB128() }
@@ -46,11 +50,13 @@ func (c *directProverChannel) SampleMany(n int) []field.B128 {
 	for i := range n {
 		out[i] = c.pt.SampleB128()
 	}
+
 	return out
 }
 func (c *directProverChannel) ProveOracleRelation(_ int, transparentTable []field.B128, claim field.B128) error {
 	c.relTrans = transparentTable
 	c.relClaim = claim
+
 	return nil
 }
 
@@ -66,6 +72,7 @@ func (c *directVerifierChannel) Square(a SymElem) SymElem              { return 
 func (c *directVerifierChannel) RecvOracle(_ int, _ bool) (int, error) { return 0, nil }
 func (c *directVerifierChannel) RecvOne() (SymElem, error) {
 	v, err := c.vt.ReadMessageB128()
+
 	return ConstElem(v), err
 }
 func (c *directVerifierChannel) RecvMany(n int) ([]SymElem, error) {
@@ -77,6 +84,7 @@ func (c *directVerifierChannel) RecvMany(n int) ([]SymElem, error) {
 		}
 		out[i] = ConstElem(v)
 	}
+
 	return out, nil
 }
 func (c *directVerifierChannel) RecvPublicClaim() (SymElem, error) { return c.RecvOne() }
@@ -86,16 +94,19 @@ func (c *directVerifierChannel) SampleMany(n int) []SymElem {
 	for i := range n {
 		out[i] = ConstElem(c.vt.SampleB128())
 	}
+
 	return out
 }
 func (c *directVerifierChannel) AssertZero(v SymElem) error {
 	if !v.Val.IsZero() {
 		return errors.Errorf("assert_zero failed: val=%x:%x", v.Val.Hi, v.Val.Lo)
 	}
+
 	return nil
 }
 func (c *directVerifierChannel) VerifyOracleRelation(_ int, _ TransparentEval, claim SymElem) error {
 	c.relClaim = claim.Val
+
 	return nil
 }
 func (c *directVerifierChannel) PublicValue(e SymElem) (field.B128, error) { return e.Val, nil }
@@ -200,6 +211,7 @@ func eqIndPlain(r []field.B128) []field.B128 {
 			out[i] = out[i].Add(v)
 		}
 	}
+
 	return out
 }
 
@@ -214,14 +226,14 @@ func TestEvalWordsLUT8Parity(t *testing.T) {
 	got := make([]field.B128, len(words))
 	evalWordsLUT8(got, &lut, words)
 	for i, w := range words {
-		want := lut[0][byte(w)].
-			Add(lut[1][byte(w>>8)]).
-			Add(lut[2][byte(w>>16)]).
-			Add(lut[3][byte(w>>24)]).
-			Add(lut[4][byte(w>>32)]).
-			Add(lut[5][byte(w>>40)]).
-			Add(lut[6][byte(w>>48)]).
-			Add(lut[7][byte(w>>56)])
+		want := lut[0][w&0xff].
+			Add(lut[1][(w>>8)&0xff]).
+			Add(lut[2][(w>>16)&0xff]).
+			Add(lut[3][(w>>24)&0xff]).
+			Add(lut[4][(w>>32)&0xff]).
+			Add(lut[5][(w>>40)&0xff]).
+			Add(lut[6][(w>>48)&0xff]).
+			Add(lut[7][w>>56])
 		assert.Equal(t, want, got[i], "word index %d", i)
 	}
 }

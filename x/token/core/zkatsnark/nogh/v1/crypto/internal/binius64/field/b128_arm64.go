@@ -13,6 +13,7 @@ func mulB128(a, b B128) B128 {
 	if usePMULL {
 		return mulB128Asm(a, b)
 	}
+
 	return mulB128Generic(a, b)
 }
 
@@ -20,12 +21,14 @@ func squareB128(a B128) B128 {
 	if usePMULL {
 		return squareB128Asm(a)
 	}
+
 	return squareB128Generic(a)
 }
 
 func nttButterflySlice(u, v []B128, twiddle B128) {
 	if usePMULL {
 		nttButterflySliceAsm(u, v, twiddle)
+
 		return
 	}
 	nttButterflySliceGeneric(u, v, twiddle)
@@ -34,6 +37,7 @@ func nttButterflySlice(u, v []B128, twiddle B128) {
 func nttInvButterflySlice(u, v []B128, twiddle B128) {
 	if usePMULL {
 		nttInvButterflySliceAsm(u, v, twiddle)
+
 		return
 	}
 	nttInvButterflySliceGeneric(u, v, twiddle)
@@ -42,6 +46,7 @@ func nttInvButterflySlice(u, v []B128, twiddle B128) {
 func nttXorSlice(u, v []B128) {
 	if usePMULL {
 		nttXorSliceAsm(u, v)
+
 		return
 	}
 	nttXorSliceGeneric(u, v)
@@ -50,6 +55,7 @@ func nttXorSlice(u, v []B128) {
 func foldSlice(dst, lo, hi []B128, r B128) {
 	if usePMULL {
 		foldSliceAsm(dst, lo, hi, r)
+
 		return
 	}
 	foldSliceGeneric(dst, lo, hi, r)
@@ -59,12 +65,14 @@ func innerProd(a, b []B128) B128 {
 	if usePMULL {
 		return innerProdAsm(a, b)
 	}
+
 	return innerProdGeneric(a, b)
 }
 
 func mulAddSliceScalar(dst, src []B128, c B128) {
 	if usePMULL {
 		mulAddSliceScalarAsm(dst, src, c)
+
 		return
 	}
 	mulAddSliceScalarGeneric(dst, src, c)

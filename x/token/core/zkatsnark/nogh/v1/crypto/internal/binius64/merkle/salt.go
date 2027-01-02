@@ -41,6 +41,7 @@ func DeriveLeafSalt(seed [32]byte, leafIdx uint64) [LeafSaltElems]field.B128 {
 	for i := range 8 {
 		binary.BigEndian.PutUint32(digest[4*i:4*(i+1)], state[i])
 	}
+
 	return [LeafSaltElems]field.B128{
 		{
 			Lo: binary.LittleEndian.Uint64(digest[0:8]),
@@ -88,6 +89,7 @@ func HashSaltedLeaf(salt [LeafSaltElems]field.B128, payload []field.B128) [32]by
 	for i := range 8 {
 		binary.BigEndian.PutUint32(out[4*i:4*(i+1)], state[i])
 	}
+
 	return out
 }
 
@@ -109,6 +111,7 @@ func newSaltedLeafBaseWords(seed [32]byte) saltedLeafBaseWords {
 	}
 	b.w13Prefix = (uint32(seed[29]) << 24) | (uint32(seed[30]) << 16) | (uint32(seed[31]) << 8)
 	clear(blk[:])
+
 	return b
 }
 
@@ -150,13 +153,13 @@ func hashSaltedLeaves16WithScratch(dst *[16][32]byte, base *saltedLeafBaseWords,
 	for lane := range 16 {
 		idx := baseLeafIdx + uint64(lane)
 		blk[13][lane] = base.w13Prefix | uint32(idx&0xFF)
-		blk[14][lane] = (uint32(byte(idx>>8)) << 24) |
-			(uint32(byte(idx>>16)) << 16) |
-			(uint32(byte(idx>>24)) << 8) |
-			uint32(byte(idx>>32))
-		blk[15][lane] = (uint32(byte(idx>>40)) << 24) |
-			(uint32(byte(idx>>48)) << 16) |
-			(uint32(byte(idx>>56)) << 8) |
+		blk[14][lane] = (uint32((idx>>8)&0xFF) << 24) |
+			(uint32((idx>>16)&0xFF) << 16) |
+			(uint32((idx>>24)&0xFF) << 8) |
+			uint32((idx>>32)&0xFF)
+		blk[15][lane] = (uint32((idx>>40)&0xFF) << 24) |
+			(uint32((idx>>48)&0xFF) << 16) |
+			(uint32((idx>>56)&0xFF) << 8) |
 			0x80
 	}
 	hash.CompressBlocks16SoA(saltStates, blk)
@@ -190,9 +193,9 @@ func hashSaltedLeaves16WithScratch(dst *[16][32]byte, base *saltedLeafBaseWords,
 	for ; e < leafSize; e++ {
 		for lane := range 16 {
 			elem := data[lane*leafSize+e]
-			blk[pos][lane] = bits.ReverseBytes32(uint32(elem.Lo))
+			blk[pos][lane] = bits.ReverseBytes32(uint32(elem.Lo)) //nolint:gosec // intentional low-32-bit word split
 			blk[pos+1][lane] = bits.ReverseBytes32(uint32(elem.Lo >> 32))
-			blk[pos+2][lane] = bits.ReverseBytes32(uint32(elem.Hi))
+			blk[pos+2][lane] = bits.ReverseBytes32(uint32(elem.Hi)) //nolint:gosec // intentional low-32-bit word split
 			blk[pos+3][lane] = bits.ReverseBytes32(uint32(elem.Hi >> 32))
 		}
 		pos += 4
@@ -203,9 +206,9 @@ func hashSaltedLeaves16WithScratch(dst *[16][32]byte, base *saltedLeafBaseWords,
 	}
 
 	// FIPS 180-4 padding: pos is always in {0, 4, 8, 12} (< 14), so padding always fits in one block.
-	totalBits := uint64(LeafSaltElems+leafSize) * 128
+	totalBits := uint64(LeafSaltElems+leafSize) * 128 //nolint:gosec // leafSize >= 0
 	hiBits := uint32(totalBits >> 32)
-	loBits := uint32(totalBits)
+	loBits := uint32(totalBits) //nolint:gosec // intentional low-32-bit FIPS 180-4 length word
 	for lane := range 16 {
 		blk[pos][lane] = 0x80000000
 	}
@@ -241,9 +244,9 @@ func hashSaltedLeavesKnownSalt16(dst *[16][32]byte, states *[8][16]uint32, blk *
 	for ; e < saltedLeafSize; e++ {
 		for lane := range 16 {
 			elem := leaves[lane*saltedLeafSize+e]
-			blk[pos][lane] = bits.ReverseBytes32(uint32(elem.Lo))
+			blk[pos][lane] = bits.ReverseBytes32(uint32(elem.Lo)) //nolint:gosec // intentional low-32-bit word split
 			blk[pos+1][lane] = bits.ReverseBytes32(uint32(elem.Lo >> 32))
-			blk[pos+2][lane] = bits.ReverseBytes32(uint32(elem.Hi))
+			blk[pos+2][lane] = bits.ReverseBytes32(uint32(elem.Hi)) //nolint:gosec // intentional low-32-bit word split
 			blk[pos+3][lane] = bits.ReverseBytes32(uint32(elem.Hi >> 32))
 		}
 		pos += 4
@@ -254,9 +257,9 @@ func hashSaltedLeavesKnownSalt16(dst *[16][32]byte, states *[8][16]uint32, blk *
 	}
 
 	// FIPS 180-4 padding: pos is always in {0, 4, 8, 12} (< 14), so padding always fits in one block.
-	totalBits := uint64(saltedLeafSize) * 128
+	totalBits := uint64(saltedLeafSize) * 128 //nolint:gosec // saltedLeafSize >= 0
 	hiBits := uint32(totalBits >> 32)
-	loBits := uint32(totalBits)
+	loBits := uint32(totalBits) //nolint:gosec // intentional low-32-bit FIPS 180-4 length word
 	for lane := range 16 {
 		blk[pos][lane] = 0x80000000
 	}

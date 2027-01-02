@@ -40,6 +40,7 @@ func (d *Domain) ForwardTransform(data []field.B128, skipEarly, skipLate int) er
 			field.NTTButterflySlice(data[start:start+half], data[start+half:start+2*half], t)
 		}
 	}
+
 	return nil
 }
 
@@ -66,6 +67,7 @@ func (d *Domain) InverseTransform(data []field.B128, skipEarly, skipLate int) er
 			field.NTTInvButterflySlice(data[start:start+half], data[start+half:start+2*half], t)
 		}
 	}
+
 	return nil
 }
 
@@ -86,6 +88,7 @@ func ReconstructInfosetCodeword(infoset []field.B128, logInvRate int) ([]field.B
 		for i := range out {
 			out[i] = infoset[0]
 		}
+
 		return out, nil
 	}
 	domain, err := NewDomain(logDim + logInvRate)
@@ -100,5 +103,6 @@ func ReconstructInfosetCodeword(infoset []field.B128, logInvRate int) ([]field.B
 	if err := domain.ForwardTransform(padded, 0, 0); err != nil {
 		return nil, err
 	}
+
 	return padded, nil
 }

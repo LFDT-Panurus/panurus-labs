@@ -178,6 +178,7 @@ func VerifyCanonicalMultiproof(
 		base := pos*saltedLeafSize + LeafSaltElems
 		copy(out[q*leafSize:(q+1)*leafSize], uniqueElems[base:base+leafSize])
 	}
+
 	return out, nil
 }
 
@@ -219,6 +220,7 @@ func VerifySaltedVector(root [32]byte, saltSeed [32]byte, data []field.B128, lea
 	if layer[0] != root {
 		return errors.New("binius64/merkle: salted vector root mismatch")
 	}
+
 	return nil
 }
 
@@ -254,5 +256,6 @@ func RecvCommittedInfoset(
 	if err := VerifySaltedVector(root, saltSeed, codeword, leafSize); err != nil {
 		return nil, err
 	}
+
 	return codeword, nil
 }

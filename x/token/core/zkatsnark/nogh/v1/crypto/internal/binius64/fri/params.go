@@ -100,6 +100,7 @@ func CalculateNTestQueries(securityBits, logInvRate int) (int, error) {
 			return q, nil
 		}
 	}
+
 	return 0, errors.Errorf("binius64/fri: query count exceeded cap for securityBits=%d logInvRate=%d", securityBits, logInvRate)
 }
 
@@ -107,6 +108,7 @@ func log2Ceil(n int) int {
 	if n <= 1 {
 		return 0
 	}
+
 	return bits.Len(uint(n - 1))
 }
 
@@ -118,11 +120,13 @@ func optimalVerifyLayer(nQueries, treeDepth int) int {
 	if d > treeDepth {
 		return treeDepth
 	}
+
 	return d
 }
 
 func merkleProofSizeBytes(logNLeaves, nQueries, layerDepth int) int {
 	const digestBytes = 32
+
 	return ((logNLeaves-layerDepth)*nQueries + (1 << uint(layerDepth))) * digestBytes
 }
 
@@ -132,6 +136,7 @@ func computeLayerReductionSize(logCodeLen, arity, nTestQueries int) int {
 	logNCosets := logCodeLen - arity
 	optLayer := optimalVerifyLayer(nTestQueries, logNCosets)
 	merkleSize := merkleProofSizeBytes(logNCosets, nTestQueries, optLayer)
+
 	return leavesSize + merkleSize
 }
 
@@ -173,6 +178,7 @@ func computeOptimalArities(maxLogMsgLen, logInvRate, nTestQueries int) []dpEntry
 		}
 		minSizes[i] = best
 	}
+
 	return minSizes
 }
 
@@ -229,6 +235,7 @@ func OptimalForBatch(oracles []OracleSpec, logInvRate, nTestQueries int) (*Param
 				nonFixed += computeLayerReductionSize(c.logMsgLen+logInvRate, arity, nTestQueries)
 			}
 		}
+
 		return nonFixed + minSizes[dim].proofSize
 	}
 	bestCost := evalDim(maxReduced)

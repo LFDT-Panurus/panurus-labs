@@ -31,6 +31,7 @@ func decodeHexVec(t *testing.T, xs []string) []field.B128 {
 		require.NoError(t, err)
 		out[i] = v
 	}
+
 	return out
 }
 

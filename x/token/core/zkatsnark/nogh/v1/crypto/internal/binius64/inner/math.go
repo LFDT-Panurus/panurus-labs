@@ -43,6 +43,7 @@ func NewB8Subspace(dim int) *BinarySubspace {
 			evals[j] = evals[j].Mul(evals[j].Add(ei))
 		}
 	}
+
 	return &BinarySubspace{
 		Basis:  basis,
 		Points: points,
@@ -62,6 +63,7 @@ func (s *BinarySubspace) Extrapolate(ch Channel, values []SymElem, z SymElem) Sy
 		acc = nextAcc
 		prod = nextProd
 	}
+
 	return ch.Mul(acc, ConstElem(s.Weight))
 }
 
@@ -80,6 +82,7 @@ func (s *BinarySubspace) LagrangeEvals(ch Channel, z SymElem) []SymElem {
 		out[i] = ch.Mul(out[i], suffix)
 		suffix = ch.Mul(suffix, ch.Add(z, ConstElem(s.Points[i])))
 	}
+
 	return out
 }
 
@@ -89,6 +92,7 @@ func EqIndZero(ch Channel, v []SymElem) SymElem {
 	for _, x := range v {
 		acc = ch.Mul(acc, ch.Add(ConstElem(field.One), x))
 	}
+
 	return acc
 }
 
@@ -98,6 +102,7 @@ func EqInd(ch Channel, a, b []SymElem) SymElem {
 	for i := range a {
 		acc = ch.Mul(acc, EqOneVar(ch, a[i], b[i]))
 	}
+
 	return acc
 }
 
@@ -113,6 +118,7 @@ func EqIndPartialEval(ch Channel, r []SymElem) []SymElem {
 			out[i] = ch.Add(out[i], v)
 		}
 	}
+
 	return out
 }
 
@@ -121,13 +127,13 @@ func EqIndPartialEval(ch Channel, r []SymElem) []SymElem {
 func EvalMultilinearInPlace(ch Channel, vals []SymElem, r []SymElem) SymElem {
 	n := len(vals)
 	for _, rk := range slices.Backward(r) {
-
 		half := n >> 1
 		for i := range half {
 			vals[i] = ch.Add(vals[i], ch.Mul(rk, ch.Add(vals[i+half], vals[i])))
 		}
 		n = half
 	}
+
 	return vals[0]
 }
 
@@ -140,6 +146,7 @@ func EvalUnivariate(ch Channel, coeffs []SymElem, x SymElem) SymElem {
 	for i := len(coeffs) - 2; i >= 0; i-- {
 		acc = ch.Add(ch.Mul(acc, x), coeffs[i])
 	}
+
 	return acc
 }
 
@@ -169,6 +176,7 @@ func EvaluateShiftInds(ch Channel, rI, rJ, rS []SymElem) [8]SymElem {
 			)
 			noCarry, carry = nextNoCarry, nextCarry
 		}
+
 		return noCarry, carry
 	}
 
@@ -184,6 +192,7 @@ func EvaluateShiftInds(ch Channel, rI, rJ, rS []SymElem) [8]SymElem {
 				ai,
 			)
 		}
+
 		return carry
 	}
 
@@ -196,12 +205,14 @@ func EvaluateShiftInds(ch Channel, rI, rJ, rS []SymElem) [8]SymElem {
 		}
 		sra := ch.Add(srl, ch.Mul(signPos, evalOverflow(a, s)))
 		rotr := ch.Add(srl, wrapped)
+
 		return [4]SymElem{sll, srl, sra, rotr}
 	}
 
 	v64 := evalVariants(rI, rJ, rS)
 	v32 := evalVariants(rI[:5], rJ[:5], rS[:5])
 	sameHalf := EqOneVar(ch, rI[5], rJ[5])
+
 	return [8]SymElem{
 		v64[0], v64[1], v64[2], v64[3],
 		ch.Mul(sameHalf, v32[0]),
@@ -222,6 +233,7 @@ func (x u128) bit(i int) bool {
 	if i < 64 {
 		return ((x.lo >> uint(i)) & 1) != 0
 	}
+
 	return ((x.hi >> uint(i-64)) & 1) != 0
 }
 
@@ -287,10 +299,12 @@ func (c *ringSwitchCountChannel) Add(a, b SymElem) SymElem {
 	if c.isPublic(a) && c.isPublic(b) {
 		id := c.derivedAlloc
 		c.derivedAlloc++
+
 		return WireElem(Wire{Kind: WireDerived, ID: id})
 	}
 	id := c.privateAlloc
 	c.privateAlloc++
+
 	return WireElem(Wire{Kind: WirePrivate, ID: id})
 }
 
@@ -304,10 +318,12 @@ func (c *ringSwitchCountChannel) Mul(a, b SymElem) SymElem {
 	if c.isPublic(a) && c.isPublic(b) {
 		id := c.derivedAlloc
 		c.derivedAlloc++
+
 		return WireElem(Wire{Kind: WireDerived, ID: id})
 	}
 	id := c.privateAlloc
 	c.privateAlloc++
+
 	return WireElem(Wire{Kind: WirePrivate, ID: id})
 }
 
@@ -315,6 +331,7 @@ func (c *ringSwitchCountChannel) Square(a SymElem) SymElem {
 	if !a.IsWire {
 		return ConstElem(a.Val.Square())
 	}
+
 	return c.Mul(a, a)
 }
 
@@ -345,11 +362,15 @@ func invertGF2128(m [128]u128) [128]u128 {
 		for r := col; r < 128; r++ {
 			if m[r].bit(col) {
 				pivot = r
+
 				break
 			}
 		}
-		m[col], m[pivot] = m[pivot], m[col]
-		inv[col], inv[pivot] = inv[pivot], inv[col]
+		if pivot < 0 {
+			panic("binius64/inner: singular GF(2^128) normal basis matrix")
+		}
+		m[col], m[pivot] = m[pivot], m[col]         //nolint:gosec // pivot in [col, 128) checked above
+		inv[col], inv[pivot] = inv[pivot], inv[col] //nolint:gosec // pivot in [col, 128) checked above
 		for r := range 128 {
 			if r != col && m[r].bit(col) {
 				m[r] = m[r].xor(m[col])
@@ -357,6 +378,7 @@ func invertGF2128(m [128]u128) [128]u128 {
 			}
 		}
 	}
+
 	return inv
 }
 
@@ -368,6 +390,7 @@ func getNormalBasisTables() *normalBasisTables {
 			b := field.Basis(i)
 			if b.Trace() == 1 {
 				beta = b
+
 				break
 			}
 		}
@@ -430,6 +453,7 @@ func getNormalBasisTables() *normalBasisTables {
 		for j := range 128 {
 			if nbTables.dualBasis[j].IsZero() {
 				allNZ = false
+
 				break
 			}
 		}
@@ -447,6 +471,7 @@ func getNormalBasisTables() *normalBasisTables {
 			nbTables.privateSkipDelta = cntCh.privateAlloc
 		}
 	})
+
 	return &nbTables
 }
 
@@ -460,12 +485,14 @@ type karatsubaArena struct {
 func (ka *karatsubaArena) allocSyms(n int) []SymElem {
 	s := ka.syms[ka.sPos : ka.sPos+n]
 	ka.sPos += n
+
 	return s
 }
 
 func (ka *karatsubaArena) allocB(n int) []field.B128 {
 	s := ka.bBuf[ka.bPos : ka.bPos+n]
 	ka.bPos += n
+
 	return s
 }
 
@@ -475,13 +502,16 @@ func karatsubaConstInto(ch Channel, a []SymElem, b []field.B128, out []SymElem, 
 		c := b[0]
 		if c.IsZero() {
 			out[0] = ConstElem(field.Zero)
+
 			return
 		}
 		if c == field.One {
 			out[0] = a[0]
+
 			return
 		}
 		out[0] = ch.Mul(a[0], ConstElem(c))
+
 		return
 	}
 	half := n / 2
@@ -558,6 +588,7 @@ func contractRingSwitchPrivateSteps(ch Channel, tbl *normalBasisTables, sHatV []
 	for k := 126; k >= 0; k-- {
 		alpha = ch.Add(ch.Square(alpha), ch.Mul(aVec[k], bVec[k]))
 	}
+
 	return alpha
 }
 
@@ -588,6 +619,7 @@ func ContractRingSwitch(ch Channel, sHatV, w []SymElem) SymElem {
 				}
 			}
 			fast3.CommitFastRingSwitchStep3(&aVals, &aVec)
+
 			return skipCh.AdvancePrivate(tbl.privateSkipDelta)
 		}
 	}
@@ -672,6 +704,7 @@ func ContractRingSwitch(ch Channel, sHatV, w []SymElem) SymElem {
 	for k := 126; k >= 0; k-- {
 		alpha = ch.Add(ch.Square(alpha), ch.Mul(aVec[k], bVec[k]))
 	}
+
 	return alpha
 }
 
@@ -747,18 +780,21 @@ func transposeTensor(t *tensor128) tensor128 {
 		out[c] = field.B128{Lo: q00[c], Hi: q10[c]}
 		out[64+c] = field.B128{Lo: q01[c], Hi: q11[c]}
 	}
+
 	return out
 }
 
 func scaleVertical(t *tensor128, s field.B128) tensor128 {
 	var out tensor128
 	field.MulAddSliceScalar(out[:], t[:], s)
+
 	return out
 }
 
 func scaleHorizontal(t *tensor128, s field.B128) tensor128 {
 	tr := transposeTensor(t)
 	sc := scaleVertical(&tr, s)
+
 	return transposeTensor(&sc)
 }
 
@@ -767,6 +803,7 @@ func addTensor(a, b *tensor128) tensor128 {
 	for i := range 128 {
 		out[i] = a[i].Add(b[i])
 	}
+
 	return out
 }
 
@@ -817,5 +854,6 @@ func EvalRSEq(nPack int, zVals, query, expandedRowBatch []field.B128) field.B128
 
 	// fold_vertical(expandedRowBatch) = inner_product(transpose(res), expandedRowBatch).
 	tr := transposeTensor(&res)
+
 	return field.InnerProd(tr[:], expandedRowBatch)
 }

@@ -55,6 +55,7 @@ func makeValidAction(inVals, outVals []uint64, pubDelta uint64) (*PublicInputs, 
 		TokenType: tt,
 		TypeRand:  tr,
 	}
+
 	return pub, wit
 }
 
@@ -143,16 +144,18 @@ func TestArityCacheConcurrentAndBounded(t *testing.T) {
 
 	var wg sync.WaitGroup
 	bundles := make([]*Bundle, 8)
+	errs := make([]error, 8)
 	for i := range 8 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			b, err := cache.GetOrBuild(key)
-			require.NoError(t, err)
-			bundles[idx] = b
+			bundles[idx], errs[idx] = cache.GetOrBuild(key)
 		}(i)
 	}
 	wg.Wait()
+	for i := range 8 {
+		require.NoError(t, errs[i])
+	}
 	for i := 1; i < 8; i++ {
 		require.Same(t, bundles[0], bundles[i], "singleflight must return identical bundle")
 	}
@@ -177,7 +180,7 @@ func TestExportActionProofForRust(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, b2x2.Verify(pub, proof))
 
-	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.MkdirAll(dir, 0o750)) //nolint:gosec // test-only export dir from env
 	vkBytes := cs.MarshalZKVerifierV2(b2x2.Circuit.Inner.CS, DefaultLogInvRate, DefaultSecurityBits)
 	pubWords, err := b2x2.Circuit.PackPublicInputs(pub)
 	require.NoError(t, err)
@@ -185,9 +188,9 @@ func TestExportActionProofForRust(t *testing.T) {
 	for i, w := range pubWords {
 		binary.LittleEndian.PutUint64(pubBytes[8*i:8*i+8], w)
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "vk.bin"), vkBytes, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "pub.bin"), pubBytes, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "proof.bin"), proof, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "vk.bin"), vkBytes, 0o600))   //nolint:gosec // test-only export dir from env
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pub.bin"), pubBytes, 0o600)) //nolint:gosec // test-only export dir from env
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "proof.bin"), proof, 0o600))  //nolint:gosec // test-only export dir from env
 }
 
 func BenchmarkAction2x2Prove(b *testing.B) {
@@ -223,7 +226,7 @@ func BenchmarkAction2x2ThroughputSweep(b *testing.B) {
 	require.NoError(b, err)
 	pub, wit := makeValidAction([]uint64{700, 300}, []uint64{600, 400}, 0)
 	for _, workers := range []int{1, 2, 4, 8} {
-		b.Run("W="+string(rune('0'+workers)), func(b *testing.B) {
+		b.Run("W="+string(rune('0'+workers)), func(b *testing.B) { //nolint:gosec // workers in {1,2,4,8}
 			var count atomic.Int64
 			stop := make(chan struct{})
 			var wg sync.WaitGroup
@@ -237,6 +240,7 @@ func BenchmarkAction2x2ThroughputSweep(b *testing.B) {
 						default:
 							if _, err := bnd.Prove(pub, wit, rand.Reader); err != nil {
 								b.Error(err)
+
 								return
 							}
 							count.Add(1)

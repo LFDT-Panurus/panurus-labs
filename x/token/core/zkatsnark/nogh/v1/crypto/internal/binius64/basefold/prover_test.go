@@ -121,6 +121,7 @@ func TestBaseFoldProverVerifierRoundTrip(t *testing.T) {
 			for i := range a {
 				acc = acc.Mul(field.One.Add(a[i]).Add(b[i]))
 			}
+
 			return acc
 		}
 		rp0 := ZKCommitPoint(rho[nVars-l0.LogLen:])
@@ -136,6 +137,7 @@ func TestBaseFoldProverVerifierRoundTrip(t *testing.T) {
 		for _, x := range rho[:nVars-l1.LogLen] {
 			eqPref1 = eqPref1.Mul(field.One.Add(x))
 		}
+
 		return zetaT[0].Mul(e0).Mul(eqPref0).Add(zetaT[1].Mul(e1).Mul(eqPref1)), nil
 	}
 

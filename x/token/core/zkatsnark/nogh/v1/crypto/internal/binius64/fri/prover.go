@@ -35,8 +35,10 @@ func EncodeMasked(dom *ntt.Domain, msg, mask []field.B128, logInvRate int) ([]fi
 	}
 	if err := dom.ForwardTransform(cw, logInvRate, 1); err != nil {
 		field.PutB128Buf(cw)
+
 		return nil, err
 	}
+
 	return cw, nil
 }
 
@@ -61,6 +63,7 @@ type FoldProver struct {
 // NewFoldProver constructs a FRI FoldProver for a batch of committed input codewords.
 func NewFoldProver(params *Params, dom *ntt.Domain, inputCodewords [][]field.B128, inputTrees []*merkle.SaltedTree) *FoldProver {
 	fv := NewFoldVerifier(params)
+
 	return &FoldProver{
 		params:         params,
 		dom:            dom,
@@ -104,6 +107,7 @@ func (p *FoldProver) ProcessRound(pt *hash.ProverTranscript, rng io.Reader) erro
 			if err != nil {
 				field.PutB128Buf(p.curCodeword)
 				p.curCodeword = nil
+
 				return err
 			}
 			pt.WriteMessage(root[:])
@@ -112,6 +116,7 @@ func (p *FoldProver) ProcessRound(pt *hash.ProverTranscript, rng io.Reader) erro
 		}
 	}
 	p.currRound++
+
 	return nil
 }
 
@@ -159,6 +164,7 @@ func (p *FoldProver) foldInputOracles() []field.B128 {
 			}
 		}
 	}
+
 	return combined
 }
 
@@ -167,6 +173,7 @@ func (p *FoldProver) foldFRILayer(cw []field.B128, _ int, roundChals []field.B12
 	if arity == 0 {
 		out := make([]field.B128, len(cw))
 		copy(out, cw)
+
 		return out
 	}
 	// Each round k halves the contiguous codeword in lockstep with dom.Expanded[:half],
@@ -181,6 +188,7 @@ func (p *FoldProver) foldFRILayer(cw []field.B128, _ int, roundChals []field.B12
 	if arity == 2 {
 		field.FRIFoldLayer(bufB, bufA, p.dom.Expanded[:half>>1], roundChals[1])
 		field.PutB128Buf(bufA)
+
 		return bufB
 	}
 	cur := bufA
@@ -195,6 +203,7 @@ func (p *FoldProver) foldFRILayer(cw []field.B128, _ int, roundChals []field.B12
 	copy(out, cur)
 	field.PutB128Buf(bufA)
 	field.PutB128Buf(bufB)
+
 	return out
 }
 
@@ -239,6 +248,7 @@ func (p *FoldProver) FinishQueries(pt *hash.ProverTranscript) error {
 	termIdx := len(p.roundTrees) - 1
 	kFin := 1 << uint(p.params.LogTerminalDim)
 	p.roundTrees[termIdx].SendCommittedInfoset(pt, p.roundCodewords[termIdx][:kFin])
+
 	return nil
 }
 

@@ -69,6 +69,7 @@ func Basis(i int) B128 {
 	if i < 64 {
 		return B128{Lo: uint64(1) << uint(i)}
 	}
+
 	return B128{Hi: uint64(1) << uint(i-64)}
 }
 
@@ -113,6 +114,7 @@ func (a B128) Inv() B128 {
 		for range k {
 			x = x.Square()
 		}
+
 		return x
 	}
 	// Chain: 1, 2, 3, 6, 7, 14, 28, 56, 63, 126, 127
@@ -127,7 +129,8 @@ func (a B128) Inv() B128 {
 	x63 := sqN(x56, 7).Mul(x7)    // 2^63 - 1
 	x126 := sqN(x63, 63).Mul(x63) // 2^126 - 1
 	x127 := x126.Square().Mul(x1) // 2^127 - 1
-	return x127.Square()          // 2^128 - 2
+
+	return x127.Square() // 2^128 - 2
 }
 
 // Trace returns Tr_{GF(2^128)/GF(2)}(a) = sum_{i=0}^{127} a^(2^i) as 0 or 1.
@@ -139,6 +142,7 @@ func (a B128) Trace() uint8 {
 // AppendBytes appends the 16-byte little-endian encoding of a to dst.
 func (a B128) AppendBytes(dst []byte) []byte {
 	dst = binary.LittleEndian.AppendUint64(dst, a.Lo)
+
 	return binary.LittleEndian.AppendUint64(dst, a.Hi)
 }
 
@@ -153,6 +157,7 @@ func UnmarshalBytes(src []byte) (B128, error) {
 	if len(src) < 16 {
 		return Zero, errors.Errorf("binius64/field: expected 16 bytes for B128, got %d", len(src))
 	}
+
 	return B128{
 		Lo: binary.LittleEndian.Uint64(src[0:8]),
 		Hi: binary.LittleEndian.Uint64(src[8:16]),
@@ -216,6 +221,7 @@ func InnerProd(a, b []B128) B128 {
 	if len(a) == 0 {
 		return Zero
 	}
+
 	return innerProd(a, b)
 }
 
@@ -240,6 +246,7 @@ func SumcheckDeg2(fLo, fHi, gLo, gHi []B128) (c0, p1, c2 B128) {
 	if len(fLo) == 0 {
 		return Zero, Zero, Zero
 	}
+
 	return sumcheckDeg2(fLo, fHi, gLo, gHi)
 }
 
@@ -252,6 +259,7 @@ func MulAddTriple(eq, a, b, c []B128) B128 {
 	if len(eq) == 0 {
 		return Zero
 	}
+
 	return mulAddTriple(eq, a, b, c)
 }
 
@@ -290,6 +298,7 @@ func SumcheckDeg2Interleaved(g, t []B128) (c0, p1, c2 B128) {
 	if len(g) == 0 {
 		return Zero, Zero, Zero
 	}
+
 	return sumcheckDeg2Interleaved(g, t)
 }
 
@@ -316,6 +325,7 @@ func SumcheckDeg3Rerand(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi []B128) (c0, c1
 	if n == 0 {
 		return Zero, Zero, Zero
 	}
+
 	return sumcheckDeg3Rerand(eqLo, eqHi, aLo, aHi, bLo, bHi, cLo, cHi)
 }
 

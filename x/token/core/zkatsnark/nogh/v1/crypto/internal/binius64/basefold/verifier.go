@@ -17,6 +17,7 @@ import (
 // so c2 = sum + c1, and p(r) = c0 + c1*r + c2*r^2.
 func evalDegree2Round(c [2]field.B128, sum, r field.B128) field.B128 {
 	c2 := sum.Add(c[1])
+
 	return c[0].Add(c[1].Mul(r)).Add(c2.Mul(r.Square()))
 }
 
@@ -104,5 +105,6 @@ func VerifySumcheckBaseFoldWithDomain(
 	if sum != finalFRIVal.Mul(mult) {
 		return errors.New("binius64/basefold: final sumcheck-FRI consistency check failed")
 	}
+
 	return nil
 }

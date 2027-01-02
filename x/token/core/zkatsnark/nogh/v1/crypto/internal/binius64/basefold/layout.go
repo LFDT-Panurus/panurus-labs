@@ -48,6 +48,7 @@ func LayoutRound(specs []fri.OracleSpec, padQueries int) RoundLayout {
 		if specs[a].Len < specs[b].Len {
 			return 1
 		}
+
 		return 0
 	})
 
@@ -62,6 +63,7 @@ func LayoutRound(specs []fri.OracleSpec, padQueries int) RoundLayout {
 		for j, ext := range extents {
 			if (offset+1)<<uint(logBlock) <= ext.start {
 				pos = j
+
 				break
 			}
 			offset = (ext.end + blockSize - 1) / blockSize
@@ -79,6 +81,7 @@ func LayoutRound(specs []fri.OracleSpec, padQueries int) RoundLayout {
 	for _, s := range specs {
 		if s.IsZK {
 			isZK = true
+
 			break
 		}
 	}
@@ -98,6 +101,7 @@ func LayoutRound(specs []fri.OracleSpec, padQueries int) RoundLayout {
 	for (1 << uint(logLen)) < end {
 		logLen++
 	}
+
 	return RoundLayout{
 		LogLen:       logLen,
 		IsZK:         isZK,
@@ -113,5 +117,6 @@ func ZKCommitPoint(point []field.B128) []field.B128 {
 	for i, p := range point {
 		out[i] = field.One.Add(p)
 	}
+
 	return out
 }

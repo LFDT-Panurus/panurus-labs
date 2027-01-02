@@ -28,6 +28,7 @@ func NewProverTranscriptWithCap(capBytes int) *ProverTranscript {
 	if capBytes > 0 {
 		buf = make([]byte, 0, capBytes)
 	}
+
 	return &ProverTranscript{
 		buf:        buf,
 		challenger: NewStreamHasherChallenger(),
@@ -113,6 +114,7 @@ func (t *VerifierTranscript) ReadMessage(dst []byte) error {
 	copy(dst, t.buf[t.pos:t.pos+len(dst)])
 	t.pos += len(dst)
 	t.challenger.Observe(dst)
+
 	return nil
 }
 
@@ -122,6 +124,7 @@ func (t *VerifierTranscript) ReadMessageB128() (field.B128, error) {
 	if err := t.ReadMessage(raw[:]); err != nil {
 		return field.Zero, err
 	}
+
 	return field.UnmarshalBytes(raw[:])
 }
 
@@ -141,6 +144,7 @@ func (t *VerifierTranscript) ReadMessageB128Slice(dst []field.B128) error {
 		}
 		dst[i] = v
 	}
+
 	return nil
 }
 
@@ -151,6 +155,7 @@ func (t *VerifierTranscript) ReadDecommitment(dst []byte) error {
 	}
 	copy(dst, t.buf[t.pos:t.pos+len(dst)])
 	t.pos += len(dst)
+
 	return nil
 }
 
@@ -169,6 +174,7 @@ func (t *VerifierTranscript) ReadDecommitmentB128Slice(dst []field.B128) error {
 		}
 		dst[i] = v
 	}
+
 	return nil
 }
 
@@ -187,5 +193,6 @@ func (t *VerifierTranscript) Finalize() error {
 	if t.pos != len(t.buf) {
 		return errors.Errorf("binius64/hash: transcript has %d unconsumed trailing bytes", len(t.buf)-t.pos)
 	}
+
 	return nil
 }

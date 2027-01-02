@@ -122,6 +122,7 @@ func Compress2To1Batch16(dst *[16][32]byte, left, right *[16][32]byte) {
 				dst[base+l] = d4[l]
 			}
 		}
+
 		return
 	}
 	var states [8][16]uint32
@@ -205,6 +206,7 @@ func Compress2To1(left, right [32]byte) [32]byte {
 	for i := range 8 {
 		binary.LittleEndian.PutUint32(out[4*i:4*(i+1)], state[i])
 	}
+
 	return out
 }
 
